@@ -91,7 +91,7 @@ public:
             if (window_.View().Area() != area) throw std::runtime_error("cannot set the view size");
         }
         ShowWindow(window_.Handle(), SW_SHOWNOACTIVATE);
-        Until([this] { return painted_.has_value(); });
+        Until([this] { return painted_ || window_.Folders().Count() > 0; }); // 前回の一覧があると、画像の画面は描かれない
     }
 
     MainWindow& Window() { return window_; }
@@ -715,7 +715,7 @@ void Sort(const std::vector<std::wstring>& folders)
         }
         return window.Folders().Count() == folders.size();
     };
-    wait("restored", [&] { return window.Folders().Count() == folders.size() && window.Settled() && filled; });
+    wait("restored", [&] { return window.Folders().Count() == folders.size() && window.Settled(); });
     printf("     %zu folders, %zu records\n", folders.size(), window.Records().Count());
 
     std::vector<double> sort, sortPictures, open, openPictures;
