@@ -117,9 +117,14 @@ public:
         return true;
     }
 
+    // 登録済みのフォルダーは読み直さないので、開く時間を計る前に一覧から外す
+    void Clear()
+    {
+        while (window_.Folders().Count() > 0) window_.RemoveFolder(0);
+    }
     bool Open(const fs::path& folder)
     {
-        while (window_.Folders().Count() > 0) window_.RemoveFolder(0); // 登録済みだと、読み直さない
+        Clear();
         Reset();
         window_.OpenFolder(folder.wstring());
         return Until([this] { return image_ || window_.State().CurrentScreen() == Screen::Error; });
@@ -270,6 +275,9 @@ void Flip(const fs::path& folder)
 
     std::vector<double> open;
     for (int i = 0; i < 30; ++i) {
+        session.Reset();
+        session.Clear();
+        session.Until([&] { return session.Painted().has_value(); }); // 一覧から外した後の描画は、開く時間に含めない
         const auto begin = Clock::now();
         session.Open(folder);
         open.push_back(Ms(Clock::now() - begin));

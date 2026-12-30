@@ -176,6 +176,17 @@ TEST(ListPlanStartsWithVisibleTiles)
     for (size_t folder = 0; folder < 10; ++folder) CHECK(Decodes(plan, folders[folder].representative, folder));
 }
 
+// 見えているタイルが「読み込み中」のまま残らないように、枠が足りなければ画質を下げて全部用意する
+TEST(ListPlanReducesVisibleTilesWhenTight)
+{
+    const std::vector<PlanFolder> folders(20, Folder(3));
+    const Plan tight = BuildListPlan(folders, {4, 8, 4}, kPage, {kPage, kPage, 100 * kMb});
+    for (size_t folder = 4; folder < 12; ++folder) CHECK(Decodes(tight, 0, folder));
+    CHECK(std::ranges::all_of(tight.items, [](const PlanItem& item) { return !item.decode || item.reduced; }));
+    const Plan enough = BuildListPlan(folders, {4, 8, 4}, kPage, {4 * kPage, 4 * kPage, 100 * kMb});
+    CHECK(std::ranges::none_of(enough.items, &PlanItem::reduced));
+}
+
 TEST(ListPlanEdges)
 {
     CHECK(BuildListPlan({}, {}, kPage, kPlenty).items.empty());

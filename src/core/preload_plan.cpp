@@ -215,21 +215,27 @@ Plan BuildListPlan(const std::vector<PlanFolder>& folders, const ListPosition& p
     const size_t first = std::min(position.first, folders.size() - 1);
     const size_t end = first + std::min(position.count, folders.size() - first);
 
-    for (size_t folder = first; folder < end && !builder.Full(); ++folder) builder.AddRepresentative(folder, left, false);
+    // 見えているタイルが収まらなければ、画質を下げて全部用意する。タイルは小さいので、半分の大きさでも足りる
+    uint64_t visible = 0;
+    for (size_t folder = first; folder < end; ++folder)
+        if (!folders[folder].pages.empty()) visible += builder.Cost(folder, builder.Representative(folder), false);
+    const bool reduced = visible > left;
+
+    for (size_t folder = first; folder < end && !builder.Full(); ++folder) builder.AddRepresentative(folder, left, reduced);
     if (position.selected < folders.size() && !folders[position.selected].pages.empty()) {
         // 開いてすぐめくれるようにする
         const size_t selected = position.selected, page = builder.Representative(selected);
-        if (!builder.Full() && builder.AddRepresentative(selected, left, false))
-            ForEachNearest(folders[selected].pages.size(), page, 1, 2, [&](size_t p) { return builder.Add(selected, p, left, false); });
+        if (!builder.Full() && builder.AddRepresentative(selected, left, reduced))
+            ForEachNearest(folders[selected].pages.size(), page, 1, 2, [&](size_t p) { return builder.Add(selected, p, left, reduced); });
     }
     // 見えている範囲から、下、上の順に広げる
     for (size_t distance = 0; !builder.Full(); ++distance) {
         const bool below = distance < folders.size() - end, above = distance < first;
         if (!below && !above) break;
-        if (below) builder.AddRepresentative(end + distance, left, false);
-        if (above && !builder.Full()) builder.AddRepresentative(first - 1 - distance, left, false);
+        if (below) builder.AddRepresentative(end + distance, left, reduced);
+        if (above && !builder.Full()) builder.AddRepresentative(first - 1 - distance, left, reduced);
     }
-    return {std::move(builder.items)};
+    return {std::move(builder.items), false, reduced};
 }
 
 } // namespace iv
