@@ -44,3 +44,13 @@ TEST(OrientationSwapsSides)
     CHECK(OrientedSize({4000, 3000}, 6) == (Size{3000, 4000}));
     CHECK(OrientedSize({4000, 3000}, 3) == (Size{4000, 3000}));
 }
+
+TEST(PositionLengthShowsProgress)
+{
+    CHECK(PositionLength(0, 0, 1000, 4) == 0 && PositionLength(0, 1, 1000, 4) == 0); // 1ページだけなら出さない
+    CHECK(PositionLength(0, 2, 1000, 4) == 500 && PositionLength(1, 2, 1000, 4) == 1000);
+    CHECK(PositionLength(0, 4, 1000, 4) == 250 && PositionLength(2, 4, 1000, 4) == 750);
+    CHECK(PositionLength(0, 100000, 1000, 4) == 4 && PositionLength(99999, 100000, 1000, 4) == 1000); // 多くても、先頭が見える
+    CHECK(PositionLength(9, 4, 1000, 4) == 1000);
+    CHECK(PositionLength(0, 2, 0, 4) == 0 && PositionLength(0, 9, 3, 4) == 3); // 狭い画面をはみ出さない
+}

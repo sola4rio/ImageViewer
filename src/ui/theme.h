@@ -13,6 +13,9 @@ inline constexpr COLORREF kDarkText = RGB(240, 240, 240);
 inline constexpr COLORREF kFocusOnDark = RGB(96, 205, 255);
 inline constexpr COLORREF kFocusOnLight = RGB(0, 95, 184);
 inline constexpr int kFocusFrameWidth = 3; // 96 DPI 基準
+// 現在位置の横棒。画像の上では、明るい画像でも暗い画像でも見えるように、暗い下地に重ねる
+inline constexpr int kPositionLeast = 4;    // 96 DPI 基準
+inline constexpr COLORREF kPositionTrack = RGB(200, 200, 200);
 
 inline bool HighContrast()
 {

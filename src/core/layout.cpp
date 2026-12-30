@@ -1,6 +1,7 @@
 #include "core/layout.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace iv {
 
@@ -37,5 +38,12 @@ Size DecodeTarget(Size source, Size area, bool reduced)
 }
 
 uint64_t DecodedBytes(Size size) { return uint64_t{size.width} * size.height * 4; }
+
+int PositionLength(size_t index, size_t count, int width, int least)
+{
+    if (count <= 1 || width <= 0) return 0;
+    const double part = static_cast<double>(std::min(index, count - 1) + 1) / static_cast<double>(count);
+    return std::min(width, std::max(least, static_cast<int>(std::lround(part * width))));
+}
 
 } // namespace iv
