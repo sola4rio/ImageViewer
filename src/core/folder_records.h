@@ -4,6 +4,7 @@
 #include "core/saved_state.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -19,6 +20,9 @@ struct FolderRecord {
     bool operator==(const FolderRecord&) const = default;
 };
 
+// 保存日数を過ぎたか。PC の時計を戻したときに消さないよう、now より後の日時は過ぎていないものとする
+constexpr bool Expired(uint64_t viewedAt, uint64_t now, uint64_t days) { return viewedAt < now && now - viewedAt > days * 86400; }
+
 class FolderRecords {
 public:
     explicit FolderRecords(PathKeyFunction pathKey) : pathKey_(std::move(pathKey)) {}
@@ -31,6 +35,12 @@ public:
         return record ? record->viewedAt : 0;
     }
     void SetViewed(std::string_view path, uint64_t at, std::string lastViewed);
+    // 履歴。保存日数を過ぎていないものを、新しい順に返す
+    std::vector<FolderRecord> History(uint64_t now, uint64_t days) const;
+    void Remove(const std::string& key) { records_.erase(key); }
+    void Clear() { records_.clear(); }
+    // 保存日数を過ぎた記録を消し、件数を返す。keep が true のもの(一覧にあるフォルダー)は残す
+    size_t RemoveExpired(uint64_t now, uint64_t days, const std::function<bool(const std::string& key)>& keep);
     // 保存していた記録を加える。同じフォルダーは、新しいほうを残す
     void Merge(std::vector<FolderRecord> saved);
 

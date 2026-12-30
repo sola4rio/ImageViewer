@@ -63,3 +63,16 @@ TEST(FolderOrderIsSaved)
     text.erase(text.find("order\t"), 13); // 前の版で保存した設定
     CHECK(ParseSettings(text).status == StateStatus::Ok);
 }
+
+TEST(HistoryDaysAreKeptWithinRange)
+{
+    CHECK_EQ(ParseSettings("ImageViewer-settings 1\nend\n").settings.historyDays, 30u); // 前の版のファイル
+    for (const auto& [text, days] : {std::pair{"0", 1u}, {"1", 1u}, {"45", 45u}, {"365", 365u}, {"366", 365u}}) {
+        const ParsedSettings parsed = ParseSettings(std::string("ImageViewer-settings 1\nhistory-days\t") + text + "\nend\n");
+        CHECK(parsed.status == StateStatus::Ok);
+        CHECK_EQ(parsed.settings.historyDays, days);
+    }
+    Settings settings;
+    settings.historyDays = 7;
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings);
+}

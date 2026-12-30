@@ -2,6 +2,8 @@
 
 #include "core/text_lines.h"
 
+#include <algorithm>
+
 namespace iv {
 
 namespace {
@@ -36,6 +38,24 @@ void FolderRecords::SetViewed(std::string_view path, uint64_t at, std::string la
     record.path = path;
     record.viewedAt = at;
     record.lastViewed = std::move(lastViewed);
+}
+
+std::vector<FolderRecord> FolderRecords::History(uint64_t now, uint64_t days) const
+{
+    std::vector<const FolderRecord*> shown;
+    shown.reserve(records_.size());
+    for (const auto& [key, record] : records_)
+        if (record.viewedAt && !Expired(record.viewedAt, now, days)) shown.push_back(&record);
+    std::ranges::stable_sort(shown, [](const FolderRecord* a, const FolderRecord* b) { return a->viewedAt > b->viewedAt; }); // 同じ日時は、パスの順
+    std::vector<FolderRecord> history;
+    history.reserve(shown.size());
+    for (const FolderRecord* record : shown) history.push_back(*record);
+    return history;
+}
+
+size_t FolderRecords::RemoveExpired(uint64_t now, uint64_t days, const std::function<bool(const std::string& key)>& keep)
+{
+    return std::erase_if(records_, [&](const auto& item) { return Expired(item.second.viewedAt, now, days) && !keep(item.first); });
 }
 
 void FolderRecords::Merge(std::vector<FolderRecord> saved)

@@ -44,6 +44,7 @@ std::string FormatSettings(const Settings& settings)
     AppendLine(out, "shrink", settings.shrink ? "1" : "0");
     for (const std::string& folder : settings.oldFolders) AppendLine(out, "old-folder", folder);
     AppendLine(out, "order", settings.order == FolderOrder::Newest ? "newest" : settings.order == FolderOrder::Oldest ? "oldest" : "manual");
+    AppendLine(out, "history-days", std::to_string(settings.historyDays));
     out += "end\n";
     return out;
 }
@@ -81,6 +82,7 @@ ParsedSettings ParseSettings(std::string_view text)
         else if (TakePrefix(*line, "copy-days\t")) settings.copyDays = std::clamp(number(*line), kCopyDaysRange.min, kCopyDaysRange.max);
         else if (TakePrefix(*line, "shrink\t")) settings.shrink = number(*line) != 0;
         else if (TakePrefix(*line, "order\t")) settings.order = *line == "newest" ? FolderOrder::Newest : *line == "oldest" ? FolderOrder::Oldest : FolderOrder::Manual;
+        else if (TakePrefix(*line, "history-days\t")) settings.historyDays = std::clamp(number(*line), kHistoryDaysRange.min, kHistoryDaysRange.max);
         else if (TakePrefix(*line, "old-folder\t")) settings.oldFolders.push_back(string(*line));
     }
     return {};

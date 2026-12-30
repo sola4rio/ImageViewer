@@ -79,3 +79,53 @@ TEST(NewerRecordsAreNotMisread)
     const ParsedRecords parsed = ParseRecords(text);
     CHECK(parsed.status == StateStatus::Newer && parsed.records.empty());
 }
+
+TEST(HistoryIsNewestFirstWithinDays)
+{
+    constexpr uint64_t kDay = 86400, kNow = 1000 * kDay;
+    FolderRecords records(Lower);
+    CHECK(records.History(kNow, 30).empty());
+    records.SetViewed("b", kNow - 5, "b.jpg");
+    records.SetViewed("A", kNow - 5, "a.jpg");
+    records.SetViewed("limit", kNow - 30 * kDay, "");
+    records.SetViewed("expired", kNow - 30 * kDay - 1, "");
+    records.SetViewed("future", kNow + kDay, ""); // PC の時計を戻した
+    records.SetViewed("never", 0, "");
+    std::string paths;
+    for (const FolderRecord& record : records.History(kNow, 30)) paths += record.path + " ";
+    CHECK_EQ(paths, "future A b limit ");
+    CHECK_EQ(records.History(kNow, 365).size(), 5u);
+    CHECK_EQ(records.History(0, 30).size(), 5u);
+}
+
+TEST(ExpiredRecordsAreRemovedExceptListed)
+{
+    constexpr uint64_t kDay = 86400, kNow = 1000 * kDay;
+    FolderRecords records(Lower);
+    records.SetViewed("New", kNow, "");
+    records.SetViewed("Limit", kNow - kDay, "");
+    records.SetViewed("Listed", kNow - 2 * kDay, "7.jpg");
+    records.SetViewed("Old", kNow - 2 * kDay, "");
+    records.SetViewed("Future", kNow + 1, "");
+    const auto listed = [](const std::string& key) { return key == "listed"; };
+    CHECK_EQ(records.RemoveExpired(kNow, 1, listed), 1u);
+    CHECK(!records.Find("old") && records.Find("new") && records.Find("limit") && records.Find("future"));
+    CHECK_EQ(records.Find("listed")->lastViewed, "7.jpg");
+    CHECK_EQ(records.History(kNow, 1).size(), 3u); // 登録中でも、期限を過ぎたものは履歴に出さない
+    CHECK_EQ(records.RemoveExpired(kNow, 1, listed), 0u);
+    records.Remove("new");
+    records.Remove("none");
+    CHECK(!records.Find("new") && records.Count() == 3);
+    records.Clear();
+    CHECK_EQ(records.Count(), 0u);
+}
+
+TEST(ManyRecordsAreSortedAndExpired)
+{
+    FolderRecords records(Lower);
+    for (uint64_t i = 0; i < 10000; ++i) records.SetViewed("folder" + std::to_string(i), 1 + i * 7919 % 10000, "");
+    const std::vector<FolderRecord> history = records.History(10000, 1);
+    CHECK_EQ(history.size(), 10000u);
+    CHECK(std::ranges::is_sorted(history, std::ranges::greater(), &FolderRecord::viewedAt));
+    CHECK_EQ(records.RemoveExpired(86400 + 5000, 1, [](const std::string&) { return false; }), 4999u);
+}
