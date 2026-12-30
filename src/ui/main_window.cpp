@@ -3,6 +3,7 @@
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/handles.h"
+#include "ui/confirm.h"
 #include "ui/folder_picker.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
@@ -14,6 +15,7 @@
 #include <commctrl.h>
 
 #include <algorithm>
+#include <numeric>
 
 namespace iv {
 
@@ -112,7 +114,7 @@ struct MainWindow::SignInBox {
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -144,13 +146,13 @@ MainWindow::MainWindow(const Options& options)
     tiles_ = std::make_unique<FolderTiles>(hwnd_, FolderTiles::Handler{
         [this](size_t index) { return DescribeTile(index); },
         guarded([this](size_t index) { ShowFolder(index); }),
-        guarded([this](size_t index) { RemoveFolder(index); }),
+        guarded([this](const std::vector<size_t>& indices) { RemoveSelected(indices); }),
         guarded([this](size_t index) {
             if (library_.At(index).status == FolderStatus::Reading) StopReading(index);
             else Check(index, true, true);
             UpdateNotice();
         }),
-        [this](size_t from, size_t before) { return MoveTile(from, before); },
+        [this](const std::vector<size_t>& indices, size_t before) { return MoveTiles(indices, before); },
         guarded([this] {
             UpdateThumbnails();
             Replan();
@@ -164,6 +166,7 @@ MainWindow::MainWindow(const Options& options)
                 return false;
             }
         },
+        [this](size_t index) { return library_.At(index).id; },
     });
     view_->SetZoomObserver([this] {
         const Zoom& zoom = view_->ZoomState();
@@ -224,7 +227,7 @@ void MainWindow::Recover()
         const size_t shown = CurrentIndex().value_or(tiles_->Selected());
         const uint64_t selected = shown < library_.Count() ? library_.At(shown).id : 0;
         ArrangeFolders(); // 並べ替えの途中で止まった分
-        RefreshTiles(library_.IndexOf(selected).value_or(0));
+        RefreshTiles(library_.IndexOf(selected).value_or(0), true);
         Replan();
         return;
     }
@@ -262,7 +265,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kSignedInMessage: OnSignedIn(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
     case WM_CLOSE:
-        if (editing_ || !ConfirmExit()) return 0; // 設定か履歴の画面を、先に閉じてもらう
+        if (editing_ || !ConfirmExit()) return 0; // 開いている画面を、先に閉じてもらう
         return std::nullopt;
     case WM_DEVICECHANGE: OnDeviceChange(wParam, lParam); return TRUE;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
@@ -513,7 +516,7 @@ void MainWindow::OpenNext(uint64_t batch)
         if (copies_ && copies_->Listing(ToUtf8(path))) { // 前に複製したフォルダー。先に表示し、裏で確かめる
             const size_t index = library_.Add(ToUtf8(path));
             ShowCopy(index);
-            if (listMode_) RefreshTiles(tiles_->Selected());
+            if (listMode_) RefreshTiles(tiles_->Selected(), true);
             if (showing_ == batch) ShowFolder(index, false);
             Check(index, true, false);
             SaveState();
@@ -576,7 +579,7 @@ void MainWindow::OnOpened(LoadedFolder& folder)
         const size_t count = library_.Count(), index = library_.Add(ToUtf8(folder.path));
         if (library_.Count() != count) {
             SetFolderPages(index, error, std::move(folder.pages), folder.readConcurrency);
-            if (listMode_) RefreshTiles(tiles_->Selected());
+            if (listMode_) RefreshTiles(tiles_->Selected(), true);
         }
         if (showing_ == folder.id) ShowFolder(index, false);
         if (keep && library_.At(index).status == FolderStatus::Failed) {
@@ -774,7 +777,7 @@ void MainWindow::OnSubfolder(const LoadedFolder& folder)
     const size_t count = library_.Count(), index = library_.Add(ToUtf8(folder.path));
     if (library_.Count() == count && library_.At(index).status == FolderStatus::Ready) return;
     SetFolderPages(index, folder.error, folder.pages, folder.readConcurrency);
-    if (listMode_) RefreshTiles(tiles_->Selected());
+    if (listMode_) RefreshTiles(tiles_->Selected(), true);
 }
 
 void MainWindow::FinishParent(size_t index)
@@ -789,7 +792,7 @@ void MainWindow::FinishParent(size_t index)
     const uint64_t id = library_.At(index).id;
     library_.Remove(index);
     preloader_->RemoveFolder(id);
-    if (listMode_) RefreshTiles(index);
+    if (listMode_) RefreshTiles(tiles_->Selected() - (tiles_->Selected() > index ? 1 : 0), true);
     SaveState();
     Replan();
 }
@@ -870,17 +873,29 @@ void MainWindow::RefreshPage(size_t page, bool samePage, bool updated)
 
 void MainWindow::Reload()
 {
-    const std::optional<size_t> index = listMode_ ? std::optional(tiles_->Selected()) : CurrentIndex();
-    if (index && *index < library_.Count()) Check(*index, true, true);
+    if (listMode_ && library_.Count() > 0) {
+        std::vector<size_t> selected = tiles_->SelectedAll();
+        if (selected.empty()) selected = {tiles_->Selected()};
+        ReloadFolders(selected, true);
+        return;
+    }
+    if (const std::optional<size_t> index = CurrentIndex()) Check(*index, true, true);
     UpdateNotice();
 }
 
 void MainWindow::ReloadAll()
 {
-    for (size_t i = 0; i < library_.Count(); ++i) {
+    std::vector<size_t> all(library_.Count());
+    std::iota(all.begin(), all.end(), size_t{0});
+    ReloadFolders(all, false);
+}
+
+void MainWindow::ReloadFolders(const std::vector<size_t>& indices, bool urgent)
+{
+    for (const size_t i : indices) {
         ReloadFolder folder = Describe(i);
         retries_.Reset(folder.connection);
-        reloads_.Add(std::move(folder), false, true);
+        reloads_.Add(std::move(folder), urgent, true);
         if (library_.At(i).status != FolderStatus::Failed) continue;
         library_.SetReading(i);
         if (library_.At(i).id == current_ && !listMode_) ApplyFolder();
@@ -1128,15 +1143,46 @@ void MainWindow::MoveFolder(int delta)
     ShowFolder(delta < 0 ? here - 1 : here + 1);
 }
 
-void MainWindow::RemoveFolder(size_t index)
+// 一覧で選んだフォルダーを外す。2件以上なら、件数を示して確認する(docs/spec.md 4.1)。
+void MainWindow::RemoveSelected(const std::vector<size_t>& indices)
 {
-    if (index >= library_.Count()) return;
-    const uint64_t id = library_.At(index).id;
-    reloads_.Cancel(id);
-    loader_->CancelFolder(id);
-    preloader_->RemoveFolder(id);
-    library_.Remove(index);
-    if (id == current_) {
+    if (editing_) return;
+    if (indices.size() < 2) {
+        RemoveFolders(indices);
+        return;
+    }
+    std::vector<uint64_t> ids; // 確認の画面を出している間に、並びが変わることがある
+    ids.reserve(indices.size());
+    for (const size_t index : indices) ids.push_back(library_.At(index).id);
+    {
+        const FlagScope asking(editing_);
+        const bool agreed = confirmRemove_ ? confirmRemove_(hwnd_, ids.size())
+                                           : Confirm(hwnd_, LoadText(IDS_APP_NAME), FormatText(IDS_REMOVE_CONFIRM, {std::to_wstring(ids.size())}),
+                                                     LoadText(IDS_REMOVE_CONFIRM_DETAIL), LoadText(IDS_REMOVE_CONFIRM_REMOVE));
+        if (!agreed || !hwnd_) return; // 後者は、画面を出している間に終了した
+    }
+    std::ranges::sort(ids);
+    std::vector<size_t> now;
+    now.reserve(ids.size());
+    for (size_t i = 0; i < library_.Count(); ++i)
+        if (std::ranges::binary_search(ids, library_.At(i).id)) now.push_back(i);
+    RemoveFolders(now);
+}
+
+// indices は昇順
+void MainWindow::RemoveFolders(const std::vector<size_t>& indices)
+{
+    if (indices.empty() || indices.back() >= library_.Count()) return;
+    std::vector<uint64_t> ids;
+    ids.reserve(indices.size());
+    for (const size_t index : indices) ids.push_back(library_.At(index).id);
+    library_.Remove(indices);
+    for (const uint64_t id : ids) {
+        reloads_.Cancel(id);
+        loader_->CancelFolder(id);
+        preloader_->RemoveFolder(id);
+    }
+    if (std::ranges::find(ids, current_) != ids.end()) {
         EndView();
         current_ = 0;
         pageRequest_ = detailRequest_ = 0;
@@ -1144,17 +1190,18 @@ void MainWindow::RemoveFolder(size_t index)
         ShowState();
         UpdateBar();
     }
-    if (listMode_) RefreshTiles(index);
+    if (listMode_) RefreshTiles(indices.back() + 1 - indices.size()); // 最後に外した位置へ来たタイル
     StartChecks(); // 確認中だったら、同じ接続先の次へ進む
     UpdateNotice();
     SaveState();
     Replan();
 }
 
-size_t MainWindow::MoveTile(size_t from, size_t before)
+std::optional<size_t> MainWindow::MoveTiles(const std::vector<size_t>& indices, size_t before)
 {
-    const size_t landed = library_.Move(from, before);
+    std::optional<size_t> landed;
     try {
+        landed = library_.Move(indices, before);
         SaveState();
         ReplanSoon();
     } catch (const std::bad_alloc&) {
@@ -1196,13 +1243,13 @@ void MainWindow::SetListMode(bool list)
 }
 
 // 一覧の件数が変わったか、一覧を開いた。1件もなければ、案内を表示する。
-void MainWindow::RefreshTiles(size_t selected)
+void MainWindow::RefreshTiles(size_t selected, bool keep)
 {
     if (library_.Count() == 0) {
         state_.Close();
         ShowState();
     }
-    tiles_->Reset(library_.Count(), selected);
+    tiles_->Reset(library_.Count(), selected, keep);
     SetListMode(listMode_);
     UpdateThumbnails();
 }
@@ -1212,8 +1259,9 @@ HWND MainWindow::Content() const { return listMode_ && library_.Count() > 0 ? ti
 
 FolderTiles::Tile MainWindow::DescribeTile(size_t index) const
 {
-    const FolderEntry& entry = library_.At(index);
     FolderTiles::Tile tile;
+    if (index >= library_.Count()) return tile; // 外す途中でメモリが足りなくなり、件数を伝え直す前
+    const FolderEntry& entry = library_.At(index);
     tile.name = FolderName(ToWide(entry.path));
     if (entry.status == FolderStatus::Failed) {
         tile.message = LoadText(ErrorText(entry.error, false));
@@ -1380,7 +1428,7 @@ void MainWindow::OnForgotten(bool viewing)
     if (listMode_ && library_.Count() > 0 && settings_.order != FolderOrder::Manual) {
         const uint64_t selected = library_.At(tiles_->Selected()).id;
         ArrangeFolders();
-        RefreshTiles(library_.IndexOf(selected).value_or(0));
+        RefreshTiles(library_.IndexOf(selected).value_or(0), true);
         Replan();
     }
     SaveState();
@@ -1412,7 +1460,7 @@ void MainWindow::SetOrder(FolderOrder order)
         settings_.order = order;
         if (store_) store_->SaveSettings(settings_);
         ArrangeFolders();
-        RefreshTiles(library_.IndexOf(selected).value_or(0));
+        RefreshTiles(library_.IndexOf(selected).value_or(0), true);
         Replan();
     }
     UpdateNotice();
@@ -1443,6 +1491,7 @@ bool MainWindow::CanMoveTiles()
 
 std::wstring MainWindow::TileTip(size_t index) const
 {
+    if (index >= library_.Count()) return {};
     const FolderEntry& entry = library_.At(index);
     const uint64_t viewedAt = records_.ViewedAt(entry.key);
     return ToWide(entry.path) + L"\r\n" + FormatText(IDS_LAST_VIEWED, {viewedAt ? LocalDateTime(viewedAt) : LoadText(IDS_NEVER_VIEWED)});

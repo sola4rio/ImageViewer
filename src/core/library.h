@@ -45,8 +45,11 @@ public:
     // 末尾に加える。登録済みなら、その位置を返す
     size_t Add(std::string path, std::string lastViewed = {});
     // before の前に移す(Count() なら末尾)。戻り値は移した後の位置。手動の順でないときは動かさない
-    size_t Move(size_t from, size_t before);
-    void Remove(size_t index);
+    size_t Move(size_t from, size_t before) { return Move(std::vector{from}, before); }
+    // まとめて移す。今の並びの順を保って1か所に集める。戻り値は、移した後の先頭の位置。indices は昇順で、1件以上
+    size_t Move(const std::vector<size_t>& indices, size_t before);
+    void Remove(size_t index) { Remove(std::vector{index}); }
+    void Remove(const std::vector<size_t>& indices); // 昇順
     // 並べ直す。最終閲覧日の順では、見ていない(0 の)フォルダーを末尾に置く。同じ日時なら手動の順
     void Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt);
     // 手動の順に並べた、今の位置
@@ -76,6 +79,8 @@ public:
     const std::vector<PlanFolder>& Plans() const { return plans_; }
 
 private:
+    // order の順に並べる。order にないものは除く
+    void Reorder(const std::vector<size_t>& order);
     void Clear(size_t index);
     void UpdateRepresentative(size_t index);
 

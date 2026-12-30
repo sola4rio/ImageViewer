@@ -3,6 +3,7 @@
 #include "core/utf8.h"
 #include "platform/date_time.h"
 #include "platform/folder_reader.h"
+#include "ui/confirm.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
 #include "ui/window.h"
@@ -36,26 +37,8 @@ constexpr Button kCloseButton{IDCANCEL, IDS_HISTORY_CLOSE, 56};
 
 bool ConfirmClear(HWND owner, size_t count)
 {
-    const std::wstring title = LoadText(IDS_HISTORY), text = FormatText(IDS_HISTORY_CONFIRM, {std::to_wstring(count)}),
-                       detail = LoadText(IDS_HISTORY_CONFIRM_DETAIL), clear = LoadText(IDS_HISTORY_CONFIRM_CLEAR);
-    const TASKDIALOG_BUTTON buttons[] = {{IDOK, clear.c_str()}};
-    TASKDIALOGCONFIG config{sizeof config};
-    config.hwndParent = owner;
-    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-    config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    config.pszWindowTitle = title.c_str();
-    config.pszMainIcon = TD_WARNING_ICON;
-    config.pszMainInstruction = text.c_str();
-    config.pszContent = detail.c_str();
-    config.cButtons = static_cast<UINT>(std::size(buttons));
-    config.pButtons = buttons;
-    config.nDefaultButton = IDCANCEL;
-    int pressed = 0;
-    if (const HRESULT hr = TaskDialogIndirect(&config, &pressed, nullptr, nullptr); FAILED(hr)) {
-        LogFailure("TaskDialogIndirect", static_cast<DWORD>(hr));
-        return false; // 確認できなければ、消さない
-    }
-    return pressed == IDOK;
+    return Confirm(owner, LoadText(IDS_HISTORY), FormatText(IDS_HISTORY_CONFIRM, {std::to_wstring(count)}), LoadText(IDS_HISTORY_CONFIRM_DETAIL),
+                   LoadText(IDS_HISTORY_CONFIRM_CLEAR));
 }
 
 class HistoryDialog {

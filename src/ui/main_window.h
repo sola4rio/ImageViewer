@@ -51,6 +51,7 @@ public:
         std::function<uint64_t()> now = UtcSeconds;
         std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory = ShowHistory;
         std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
+        std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -63,7 +64,7 @@ public:
     // すべて追加し、最初の1件を表示する。
     void OpenFolders(std::vector<std::wstring> paths);
     // 一覧から外す。元のフォルダーには触れない。
-    void RemoveFolder(size_t index);
+    void RemoveFolder(size_t index) { RemoveFolders({index}); }
     void ShowList();
     // 一覧モードでは選択中の、それ以外では表示中のフォルダーを再読み込みする。
     void Reload();
@@ -140,9 +141,12 @@ private:
     void RefreshPage(size_t page, bool samePage, bool updated);
     void ResetWaiting();
     void UpdateNotice();
-    size_t MoveTile(size_t from, size_t before);
+    void RemoveFolders(const std::vector<size_t>& indices);
+    void RemoveSelected(const std::vector<size_t>& indices);
+    void ReloadFolders(const std::vector<size_t>& indices, bool urgent);
+    std::optional<size_t> MoveTiles(const std::vector<size_t>& indices, size_t before);
     void SetListMode(bool list);
-    void RefreshTiles(size_t selected);
+    void RefreshTiles(size_t selected, bool keep = false);
     FolderTiles::Tile DescribeTile(size_t index) const;
     void UpdateThumbnails();
     void RememberPosition();
@@ -222,7 +226,7 @@ private:
     std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
     std::function<bool(HWND)> confirmExit_;
     std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory_;
-    std::function<bool(HWND, size_t)> confirmClear_;
+    std::function<bool(HWND, size_t)> confirmClear_, confirmRemove_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;
@@ -248,7 +252,7 @@ private:
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
     bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
     bool exiting_ = false; // 終了の確認画面を出している
-    bool editing_ = false; // 設定か履歴の画面を出している
+    bool editing_ = false; // 設定か履歴か確認の画面を出している
     bool retryTimer_ = false;
     int pageFailures_ = 0; // 表示中のページを、自動で読み直した回数
     bool replanTimer_ = false;

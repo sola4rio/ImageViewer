@@ -6,6 +6,8 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <numeric>
+#include <utility>
 
 namespace iv {
 
@@ -19,17 +21,20 @@ constexpr int kMarkWidth = 4;
 constexpr int kButtonWidth = 96, kButtonHeight = 28, kBadgeSize = 24;
 
 struct Palette {
-    COLORREF background, tile, text, selected, selectedText, inactive, mark, button, buttonText;
+    COLORREF background, tile, text, selected, selectedText, inactive, mark, button, buttonText, focus;
 };
+
+// 間が空いていない
+bool Adjacent(const std::vector<size_t>& indices) { return indices.back() - indices.front() + 1 == indices.size(); }
 
 Palette CurrentPalette()
 {
     if (HighContrast()) {
         const COLORREF window = GetSysColor(COLOR_WINDOW), highlight = GetSysColor(COLOR_HIGHLIGHT);
         return {window, window, GetSysColor(COLOR_WINDOWTEXT), highlight, GetSysColor(COLOR_HIGHLIGHTTEXT), highlight, highlight,
-                GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT)};
+                GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT), GetSysColor(COLOR_WINDOWTEXT)};
     }
-    return {kDarkBackground, RGB(48, 48, 48), kDarkText, RGB(0, 95, 184), RGB(255, 255, 255), RGB(80, 80, 80), RGB(255, 200, 0), RGB(225, 225, 225), RGB(0, 0, 0)};
+    return {kDarkBackground, RGB(48, 48, 48), kDarkText, RGB(0, 95, 184), RGB(255, 255, 255), RGB(80, 80, 80), RGB(255, 200, 0), RGB(225, 225, 225), RGB(0, 0, 0), RGB(255, 255, 255)};
 }
 
 void Fill(HDC dc, const RECT& r, COLORREF color)
@@ -56,7 +61,7 @@ FolderTiles::FolderTiles(HWND parent, Handler handler) : handler_(std::move(hand
 {
     Create(L"ImageViewerTiles", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT, parent, 0, 0);
     list_ = CreateWindowExW(0, WC_LISTVIEWW, LoadText(IDS_FOLDER_LIST).c_str(),
-                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE |
                                 LVS_NOLABELWRAP, // 名前の長さで1件の高さが変わらないようにする
                             0, 0, 0, 0, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!list_) {
@@ -122,14 +127,36 @@ void FolderTiles::FillCells()
     if (missing != 0 && iconHeight_ + missing > 0) SetSpacing(iconHeight_ + missing);
 }
 
-void FolderTiles::Reset(size_t count, size_t selected)
+void FolderTiles::Reset(size_t count, size_t selected, bool keep)
 {
     CancelDrag();
     count_ = std::min<size_t>(count, INT_MAX);
+    std::vector<size_t> kept; // 選んでいたものの、新しい位置
+    try {
+        std::vector<uint64_t> ids = Ids(), chosen;
+        if (keep)
+            for (const size_t index : SelectedAll())
+                if (index < ids_.size()) chosen.push_back(ids_[index]);
+        std::ranges::sort(chosen);
+        for (size_t i = 0; chosen.size() > 1 && i < count_; ++i)
+            if (std::ranges::binary_search(chosen, ids[i])) kept.push_back(i);
+        ids_ = std::move(ids);
+    } catch (const std::bad_alloc&) { // 件数は必ず合わせる。複数の選択はあきらめる
+        ids_.clear();
+        kept.clear();
+    }
     ListView_SetItemCountEx(list_, static_cast<int>(count_), 0);
     FillCells();
-    if (count_ > 0) Select(std::min(selected, count_ - 1));
+    if (!kept.empty()) Select(kept, std::ranges::binary_search(kept, selected) ? selected : kept.front());
+    else if (count_ > 0) Select(std::min(selected, count_ - 1));
     InvalidateRect(list_, nullptr, FALSE);
+}
+
+std::vector<uint64_t> FolderTiles::Ids() const
+{
+    std::vector<uint64_t> ids(count_);
+    for (size_t i = 0; i < count_; ++i) ids[i] = handler_.id(i);
+    return ids;
 }
 
 void FolderTiles::Redraw(size_t index)
@@ -139,19 +166,34 @@ void FolderTiles::Redraw(size_t index)
 
 size_t FolderTiles::Selected() const
 {
-    int index = ListView_GetNextItem(list_, -1, LVNI_SELECTED);
+    int index = ListView_GetNextItem(list_, -1, LVNI_SELECTED | LVNI_FOCUSED);
+    if (index < 0) index = ListView_GetNextItem(list_, -1, LVNI_SELECTED);
     if (index < 0) index = ListView_GetNextItem(list_, -1, LVNI_FOCUSED); // 余白を押して、選択が外れたとき
     return index < 0 ? 0 : static_cast<size_t>(index);
 }
 
-void FolderTiles::Select(size_t index)
+std::vector<size_t> FolderTiles::SelectedAll() const
 {
-    constexpr UINT kState = LVIS_FOCUSED | LVIS_SELECTED;
-    const int item = static_cast<int>(index);
+    std::vector<size_t> indices;
+    indices.reserve(ListView_GetSelectedCount(list_));
+    for (int i = -1; (i = ListView_GetNextItem(list_, i, LVNI_SELECTED)) >= 0;) indices.push_back(static_cast<size_t>(i));
+    return indices;
+}
+
+void FolderTiles::Select(const std::vector<size_t>& indices, size_t focus)
+{
     ListView_SetItemState(list_, -1, 0, LVIS_SELECTED);
-    ListView_SetItemState(list_, item, kState, kState);
+    for (const size_t index : indices) ListView_SetItemState(list_, static_cast<int>(index), LVIS_SELECTED, LVIS_SELECTED);
+    const int item = static_cast<int>(focus);
+    ListView_SetItemState(list_, item, LVIS_FOCUSED, LVIS_FOCUSED);
     ListView_SetSelectionMark(list_, item);
     ListView_EnsureVisible(list_, item, FALSE);
+}
+
+void FolderTiles::SelectEverything()
+{
+    ListView_SetItemState(list_, -1, LVIS_SELECTED, LVIS_SELECTED);
+    InvalidateRect(list_, nullptr, FALSE); // フォーカスの枠は、複数を選んだときだけ出す
 }
 
 POINT FolderTiles::Origin() const
@@ -205,7 +247,7 @@ std::optional<LRESULT> FolderTiles::OnMessage(UINT message, WPARAM wParam, LPARA
         return header.hwndFrom == list_ ? OnNotify(header, lParam) : std::nullopt;
     }
     case WM_MOUSEMOVE:
-        if (dragging_) DragTo({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        if (!dragging_.empty()) DragTo({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         return 0;
     case WM_LBUTTONUP: {
         RECT client{};
@@ -251,6 +293,7 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
     case LVN_BEGINDRAG:
         if (const int index = reinterpret_cast<const NMLISTVIEW*>(lParam)->iItem; valid(index)) BeginDrag(static_cast<size_t>(index));
         return 0;
+    case LVN_MARQUEEBEGIN: return 1; // 囲んで選ぶ操作はない
     case NM_CLICK: {
         const POINT at = reinterpret_cast<const NMITEMACTIVATE*>(lParam)->ptAction;
         const ListPosition visible = Visible();
@@ -262,12 +305,22 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
         }
         return 0;
     }
-    case LVN_ITEMACTIVATE: // ダブルクリックか Enter
-        if (const int index = reinterpret_cast<const NMITEMACTIVATE*>(lParam)->iItem; valid(index)) handler_.open(static_cast<size_t>(index));
+    case LVN_ITEMACTIVATE: { // ダブルクリックか Enter。複数を選んでいても、開くのは1件
+        const int index = reinterpret_cast<const NMITEMACTIVATE*>(lParam)->iItem;
+        if (valid(index)) handler_.open(static_cast<size_t>(index));
+        else if (count_ > 0) handler_.open(Selected());
         return 0;
-    case LVN_KEYDOWN:
-        if (reinterpret_cast<const NMLVKEYDOWN*>(lParam)->wVKey == VK_DELETE && count_ > 0 && !dragging_) handler_.remove(Selected());
+    }
+    case LVN_KEYDOWN: {
+        const WORD key = reinterpret_cast<const NMLVKEYDOWN*>(lParam)->wVKey;
+        if (count_ == 0 || !dragging_.empty()) return 0;
+        if (key == VK_DELETE) {
+            if (const std::vector<size_t> selected = SelectedAll(); !selected.empty()) handler_.remove(selected);
+        } else if (key == 'A' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+            SelectEverything();
+        }
         return 0;
+    }
     default: return std::nullopt;
     }
 }
@@ -302,6 +355,9 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
     const bool selected = (ListView_GetItemState(list_, static_cast<int>(index), LVIS_SELECTED) & LVIS_SELECTED) != 0;
     const bool active = GetFocus() == list_;
     Fill(dc, box, !selected ? palette.tile : active ? palette.selected : palette.inactive);
+    // 矢印の起点が選択の色だけで分からないときは、枠で示す
+    if (active && ListView_GetNextItem(list_, -1, LVNI_FOCUSED) == static_cast<int>(index) && (!selected || ListView_GetSelectedCount(list_) > 1))
+        DrawFrame(dc, box, ScaleForDpi(kFocusFrameWidth, GetDpiForWindow(hwnd_)), selected ? palette.selectedText : palette.focus);
 
     const RECT area{cell.left + margin, cell.top + margin, cell.left + margin + static_cast<LONG>(layout_.picture.width),
                     cell.top + margin + static_cast<LONG>(layout_.picture.height)};
@@ -357,7 +413,8 @@ void FolderTiles::DrawInsertionMark(HDC dc) const
 void FolderTiles::BeginDrag(size_t index)
 {
     if (!handler_.canMove()) return;
-    dragging_ = index;
+    dragging_ = SelectedAll();
+    if (!std::ranges::binary_search(dragging_, index)) dragging_ = {index};
     insertion_.reset();
     SetCapture(hwnd_);
     SetTimer(hwnd_, kScrollTimer, kScrollIntervalMs, nullptr);
@@ -377,7 +434,7 @@ void FolderTiles::DragTo(POINT at)
 
 void FolderTiles::AutoScroll()
 {
-    if (!dragging_) return;
+    if (dragging_.empty()) return;
     POINT at{};
     RECT client{};
     GetCursorPos(&at);
@@ -393,38 +450,50 @@ void FolderTiles::AutoScroll()
 
 void FolderTiles::EndDrag(bool commit)
 {
-    if (!dragging_) return;
-    const size_t from = *dragging_;
+    if (dragging_.empty()) return;
+    const std::vector<size_t> moving = std::exchange(dragging_, {}); // ReleaseCapture で再び呼ばれても、何もしない
     const std::optional<size_t> before = insertion_;
-    dragging_.reset(); // ReleaseCapture で再び呼ばれても、何もしない
     insertion_.reset();
     KillTimer(hwnd_, kScrollTimer);
     ReleaseCapture();
     InvalidateRect(list_, nullptr, FALSE);
-    if (commit && before && *before != from && *before != from + 1) MoveTile(from, *before);
+    if (commit && before && !(Adjacent(moving) && *before >= moving.front() && *before <= moving.back() + 1)) MoveTiles(moving, *before);
 }
 
 bool FolderTiles::CancelDrag()
 {
-    if (!dragging_) return false;
+    if (dragging_.empty()) return false;
     EndDrag(false);
     return true;
 }
 
-void FolderTiles::MoveTile(size_t from, size_t before)
+void FolderTiles::MoveTiles(const std::vector<size_t>& indices, size_t before)
 {
-    Select(handler_.move(from, before));
+    const size_t focus = static_cast<size_t>(std::ranges::find(indices, Selected()) - indices.begin()); // 移すもののうち、何番目か
+    std::vector<size_t> moved(indices.size());
+    const std::optional<size_t> landed = handler_.move(indices, before);
+    if (!landed) return;
+    std::iota(moved.begin(), moved.end(), *landed);
+    Select(moved, *landed + (focus < moved.size() ? focus : 0));
     InvalidateRect(list_, nullptr, FALSE);
+    try {
+        ids_ = Ids();
+    } catch (const std::bad_alloc&) {
+        ids_.clear();
+    }
 }
 
 void FolderTiles::MoveSelected(WPARAM arrowKey)
 {
-    if (count_ == 0 || dragging_ || !handler_.canMove()) return;
-    const size_t from = Selected(), columns = layout_.columns;
-    if (arrowKey == VK_LEFT && from > 0) MoveTile(from, from - 1);
-    else if (arrowKey == VK_RIGHT && from + 1 < count_) MoveTile(from, from + 2);
-    else if (arrowKey == VK_UP && from >= columns) MoveTile(from, from - columns);
-    else if (arrowKey == VK_DOWN && from + 1 < count_) MoveTile(from, std::min(from + columns + 1, count_));
+    if (count_ == 0 || !dragging_.empty() || !handler_.canMove()) return;
+    std::vector<size_t> moving = SelectedAll();
+    if (moving.empty()) moving = {Selected()};
+    const size_t first = moving.front(), last = moving.back(), columns = layout_.columns;
+    const bool gather = !Adjacent(moving); // 端にあっても、集めるために動かす
+    if (arrowKey == VK_LEFT && (first > 0 || gather)) MoveTiles(moving, first - std::min<size_t>(first, 1));
+    else if (arrowKey == VK_RIGHT && (last + 1 < count_ || gather)) MoveTiles(moving, std::min(last + 2, count_));
+    else if (arrowKey == VK_UP && (first >= columns || gather)) MoveTiles(moving, first - std::min<size_t>(first, columns));
+    else if (arrowKey == VK_DOWN && (last + 1 < count_ || gather)) MoveTiles(moving, std::min(last + columns + 1, count_));
 }
 
 } // namespace iv

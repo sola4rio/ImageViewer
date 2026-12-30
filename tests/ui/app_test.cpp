@@ -9,6 +9,7 @@
 #include <dbt.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -1366,7 +1367,7 @@ HWND FocusOf(HWND dialog)
 }
 
 // 設定か履歴の画面を開き、別のスレッドから操作する。開いている間、このスレッドは画面の処理を続ける
-void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use, int command = IDC_SETTINGS)
+void UseDialog(const std::function<void()>& open, const std::function<void(HWND)>& use)
 {
     std::thread user([&] {
         HWND dialog = nullptr;
@@ -1377,8 +1378,12 @@ void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use, int
         }
         if (IsWindow(dialog)) PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });
-    SendMessageW(window.Handle(), WM_COMMAND, command, 0);
+    open();
     user.join();
+}
+void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use, int command = IDC_SETTINGS)
+{
+    UseDialog([&] { SendMessageW(window.Handle(), WM_COMMAND, command, 0); }, use);
 }
 
 std::string FileText(const std::filesystem::path& path)
@@ -2190,4 +2195,224 @@ TEST(HistoryWorksByKeyboardAndAutomation)
     user.join();
     CHECK(handled && opened == 1);
     CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.State().Folder().ends_with("\\2"); }));
+}
+
+namespace {
+
+// Ctrl を押しながらクリックしたときと同じく、indices だけを選ぶ。フォーカスは最後のものに移る
+void Choose(iv::FolderTiles& tiles, const std::vector<int>& indices)
+{
+    ListView_SetItemState(tiles.List(), -1, 0, LVIS_SELECTED);
+    for (const int index : indices) ListView_SetItemState(tiles.List(), index, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+}
+
+void SendWithControl(HWND window, WPARAM key)
+{
+    BYTE keys[256]{}, control[256]{};
+    GetKeyboardState(keys);
+    std::copy(std::begin(keys), std::end(keys), control);
+    control[VK_CONTROL] = 0x80;
+    control[VK_MENU] = 0;
+    SetKeyboardState(control);
+    SendMessageW(window, WM_KEYDOWN, key, 1);
+    SetKeyboardState(keys);
+}
+
+using Indices = std::vector<size_t>;
+
+} // namespace
+
+TEST(SeveralTilesAreRemovedTogether)
+{
+    const Album album(8);
+    iv::MainWindow::Options options;
+    std::vector<size_t> asked;
+    bool answer = false;
+    std::function<void()> meanwhile = [] {};
+    options.confirmRemove = [&](HWND, size_t count) {
+        asked.push_back(count);
+        meanwhile();
+        return answer;
+    };
+    Local app(options);
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 8 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    iv::FolderTiles& tiles = app.window.Tiles();
+    const auto remove = [&] { SendMessageW(tiles.List(), WM_KEYDOWN, VK_DELETE, 1); };
+
+    Choose(tiles, {1, 3});
+    CHECK(tiles.SelectedAll() == Indices({1, 3}) && tiles.Selected() == 3);
+    remove();
+    CHECK(asked == Indices({2}) && app.window.Folders().Count() == 8); // やめたら、何も変わらない
+    CHECK(tiles.SelectedAll() == Indices({1, 3}));
+
+    answer = true;
+    meanwhile = [&] {
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 尋ねている間は、終了しない
+        app.window.RemoveFolder(0); // 並びが変わっても、選んだものだけを外す
+    };
+    remove();
+    meanwhile = [] {};
+    CHECK(IsWindow(app.window.Handle()) && Names(app.window) == L"3 5 6 7 8 ");
+    CHECK(tiles.SelectedAll() == Indices({1})); // 最後に外した位置
+    CHECK(std::filesystem::exists(album.Path(2) + L"\\1.jpg") && std::filesystem::exists(album.Path(4) + L"\\1.jpg"));
+
+    remove(); // 1件なら尋ねない
+    CHECK(asked.size() == 2 && Names(app.window) == L"3 6 7 8 ");
+    Choose(tiles, {});
+    remove(); // 何も選んでいなければ、何もしない
+    CHECK(asked.size() == 2 && app.window.Folders().Count() == 4);
+
+    SendWithControl(tiles.List(), 'A');
+    CHECK(tiles.SelectedAll() == Indices({0, 1, 2, 3}));
+    remove();
+    CHECK(asked.back() == 4 && app.window.Folders().Count() == 0);
+    CHECK(app.Until([&] { return IsWindowVisible(app.window.View().Handle()) && app.window.Preload().UsedBytes() == 0; }));
+}
+
+TEST(RemovalIsConfirmedOnScreen)
+{
+    const Album album(3);
+    Local app;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    const HWND list = app.window.Tiles().List();
+    const auto answer = [&](WPARAM button) {
+        Choose(app.window.Tiles(), {0, 2});
+        UseDialog([&] { SendMessageW(list, WM_KEYDOWN, VK_DELETE, 1); }, [&](HWND dialog) { PostMessageW(dialog, TDM_CLICK_BUTTON, button, 0); });
+    };
+    answer(IDCANCEL);
+    CHECK_EQ(app.window.Folders().Count(), 3u);
+    answer(IDOK);
+    CHECK(Names(app.window) == L"2 ");
+}
+
+TEST(GroupsAreReordered)
+{
+    const Album album(8);
+    Local app;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 8 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    iv::FolderTiles& tiles = app.window.Tiles();
+    RECT client{};
+    GetClientRect(tiles.Handle(), &client);
+    const int width = client.right / 4, height = client.bottom / 4;
+    Choose(tiles, {3, 0});
+    Drag(tiles, 0, {2 * width + width / 4, height / 2}); // 3番目の左側へ
+    CHECK(Names(app.window) == L"2 1 4 3 5 6 7 8 ");
+    CHECK(tiles.SelectedAll() == Indices({1, 2}) && tiles.Selected() == 1);
+    Drag(tiles, 2, {2 * width + width / 4, height / 2}); // 自分たちの間なら、動かない
+    CHECK(Names(app.window) == L"2 1 4 3 5 6 7 8 ");
+    Drag(tiles, 5, {width / 4, height / 2}); // 選んでいないタイルをつかんだら、それだけを動かす
+    CHECK(Names(app.window) == L"6 2 1 4 3 5 7 8 " && tiles.SelectedAll() == Indices({0}));
+
+    const auto alt = [&](WPARAM key) { app.window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, key, 1 << 29}); };
+    Choose(tiles, {0, 1});
+    alt(VK_LEFT); // 端では動かない
+    alt(VK_UP);
+    CHECK(Names(app.window) == L"6 2 1 4 3 5 7 8 ");
+    alt(VK_RIGHT);
+    CHECK(Names(app.window) == L"1 6 2 4 3 5 7 8 " && tiles.SelectedAll() == Indices({1, 2}));
+    alt(VK_DOWN);
+    CHECK(Names(app.window) == L"1 4 3 5 7 6 2 8 ");
+    alt(VK_UP);
+    alt(VK_LEFT);
+    CHECK(Names(app.window) == L"6 2 1 4 3 5 7 8 " && tiles.SelectedAll() == Indices({0, 1}));
+    Choose(tiles, {0, 2, 7});
+    alt(VK_LEFT); // 離れていたら、1か所に集まる
+    CHECK(Names(app.window) == L"6 1 8 2 4 3 5 7 " && tiles.SelectedAll() == Indices({0, 1, 2}));
+}
+
+TEST(SelectionSurvivesBackgroundChanges)
+{
+    const Album album(8);
+    Local app;
+    app.window.OpenFolders({album.Path(1), album.Path(2), album.Path(3)});
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.window.Settled(); }));
+    app.window.OpenFolder(album.root.Path().wstring());
+    app.window.ShowList(); // 残りは、一覧を見ている間に加わる
+    iv::FolderTiles& tiles = app.window.Tiles();
+    Choose(tiles, {2, 0});
+    CHECK_EQ(app.window.Folders().Count(), 3u);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 8 && app.window.Settled(); }));
+    CHECK(tiles.SelectedAll() == Indices({0, 2}) && tiles.Selected() == 0);
+
+    Drag(tiles, 0, {1, 1}, false); // 取り消し
+    app.window.Tiles().CancelDrag();
+    app.window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, VK_RIGHT, 1 << 29}); // 2 と 4 の間ではなく、4 の後ろへ集まる
+    CHECK(Names(app.window) == L"2 4 1 3 5 6 7 8 ");
+    app.window.SetOrder(iv::FolderOrder::Newest);
+    std::wstring chosen;
+    const auto names = [&] {
+        chosen.clear();
+        std::vector<char> found;
+        for (const size_t index : tiles.SelectedAll()) found.push_back(app.window.Folders().At(index).path.back());
+        std::ranges::sort(found);
+        for (const char name : found) chosen += static_cast<wchar_t>(name);
+        return chosen;
+    };
+    CHECK(names() == L"13"); // 並べ替えても、同じフォルダーを選んだまま
+    app.window.SetOrder(iv::FolderOrder::Manual);
+    CHECK(names() == L"13");
+}
+
+TEST(ReloadCoversSelectedFolders)
+{
+    const Album album(4);
+    const auto reads = std::make_shared<std::array<std::atomic<int>, 5>>();
+    iv::MainWindow::Options options;
+    options.readFolder = [reads](const std::wstring& path, const std::stop_token& stop) {
+        if (path.back() >= L'1' && path.back() <= L'4' && path[path.size() - 2] == L'\\') ++(*reads)[static_cast<size_t>(path.back() - L'0')];
+        return iv::ReadFolder(path, stop);
+    };
+    Local app(options);
+    app.window.OpenFolders({album.Path(1), album.Path(2), album.Path(3), album.Path(4)});
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 4 && app.window.Settled(); }));
+    app.window.ShowList();
+    const int before[] = {0, (*reads)[1], (*reads)[2], (*reads)[3], (*reads)[4]};
+    Choose(app.window.Tiles(), {1, 3});
+    app.window.PreTranslate({app.window.Tiles().List(), WM_KEYDOWN, VK_F5, 1});
+    CHECK(app.Until([&] { return (*reads)[2] == before[2] + 1 && (*reads)[4] == before[4] + 1 && app.window.Settled(); }));
+    CHECK((*reads)[1] == before[1] && (*reads)[3] == before[3]);
+    CHECK(app.window.Tiles().SelectedAll() == Indices({1, 3}));
+}
+
+TEST(AllocationFailureWithGroupsIsRecovered)
+{
+    const Album album(6);
+    iv::MainWindow::Options options;
+    options.confirmRemove = [](HWND, size_t) { return true; };
+    Local app(options);
+    iv::FolderTiles& tiles = app.window.Tiles();
+    int injected = 0;
+    const auto inject = [&](int failure, const auto& action) {
+        g_allocationsUntilFailure = failure;
+        action();
+        injected += g_allocationsUntilFailure < 0;
+        g_allocationsUntilFailure = -1;
+    };
+    const auto consistent = [&] {
+        return static_cast<size_t>(ListView_GetItemCount(tiles.List())) == app.window.Folders().Count() && app.window.Folders().ManualOrder().size() == app.window.Folders().Count();
+    };
+    for (int i = 0; i < 40; ++i) {
+        app.window.OpenFolder(album.root.Path().wstring());
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 6 && !app.window.ListShown() && app.window.Settled(); }));
+        app.window.ShowList();
+        Choose(tiles, {0, 2, 3});
+        inject(i, [&] { app.window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, VK_DOWN, 1 << 29}); });
+        CHECK(app.window.Folders().Count() == 6 && consistent());
+        Choose(tiles, {1, 2, 4});
+        inject(i, [&] { SendMessageW(tiles.List(), WM_KEYDOWN, VK_DELETE, 1); });
+        CHECK(app.window.Folders().Count() == 3 || app.window.Folders().Count() == 6); // 一部だけ外れることはない
+        CHECK(app.Until([&] { return consistent() && app.window.Settled(); }));
+        if (app.window.Folders().Count() == 6) {
+            Choose(tiles, {1, 2, 4});
+            SendMessageW(tiles.List(), WM_KEYDOWN, VK_DELETE, 1);
+        }
+        CHECK(app.window.Folders().Count() == 3 && consistent());
+    }
+    CHECK(injected > 20);
 }

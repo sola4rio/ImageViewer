@@ -554,7 +554,9 @@ void MoveCopies(int count)
 // 登録したフォルダーの間の移動と、一覧モード。
 void Folders(const std::vector<std::wstring>& folders)
 {
-    Session session;
+    MainWindow::Options options;
+    options.confirmRemove = [](HWND, size_t) { return true; };
+    Session session(options);
     MainWindow& window = session.Window();
     FolderTiles& tiles = window.Tiles();
     std::optional<Clock::time_point> drawn, last; // 最初の描画と、最後の描画
@@ -584,7 +586,7 @@ void Folders(const std::vector<std::wstring>& folders)
     wait("preloading", [&] { return window.Settled(); });
     printf(", preloaded %.0f ms (%.0f MB)\n", Ms(Clock::now() - begin), static_cast<double>(window.Preload().UsedBytes()) / (1 << 20));
 
-    std::vector<double> move, open, pictures, back, select, reorder;
+    std::vector<double> move, open, pictures, back, select, reorder, group;
     const auto step = [&](WPARAM key) {
         const std::string before = window.State().Folder();
         session.Reset();
@@ -647,11 +649,21 @@ void Folders(const std::vector<std::wstring>& folders)
             wait("open from list", [&] { return !window.ListShown() && session.ImageShown(); });
             back.push_back(Ms(*session.ImageShown() - begin));
         }
+        toList();
+        for (int i = 0; i < 30; ++i) { // 半分のフォルダーを選んで、まとめて動かす
+            for (size_t f = 0; f < folders.size() / 2; ++f) ListView_SetItemState(tiles.List(), static_cast<int>(f + i % 2), LVIS_SELECTED, LVIS_SELECTED);
+            inList(group, [&] { window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, WPARAM(i % 2 ? VK_LEFT : VK_RIGHT), 1 << 29}); });
+        }
+        PostMessageW(tiles.List(), WM_KEYDOWN, VK_HOME, 1);
+        wait("home", [&] { return tiles.Selected() == 0; });
+        PostMessageW(tiles.List(), WM_KEYDOWN, VK_RETURN, 1);
+        wait("open from list", [&] { return !window.ListShown() && session.ImageShown(); });
         JudgeTimes("move to the next folder", move, 100);
         JudgeTimes("open the list, first paint", open, 300);
         JudgeTimes("open the list, all pictures", pictures, 300);
         JudgeTimes("select or scroll in the list", select, 100);
         JudgeTimes("reorder", reorder, 300);
+        JudgeTimes("reorder a group", group, 300);
         JudgeTimes("open a folder from the list", back, 300);
         Judge("longest UI stall", stall.Longest(), 50, "ms");
     }
@@ -683,6 +695,16 @@ void Folders(const std::vector<std::wstring>& folders)
     Judge("GDI growth", growth(&Sample::gdi), 0, "objects");
     Judge("USER growth", growth(&Sample::user), 0, "objects");
     Judge("handle growth", growth(&Sample::handles), 3, "handles");
+
+    PostMessageW(window.Handle(), WM_COMMAND, IDC_LIST, 0);
+    wait("list", [&] { return window.ListShown() && !GetUpdateRect(tiles.List(), nullptr, FALSE); });
+    ListView_SetItemState(tiles.List(), -1, LVIS_SELECTED, LVIS_SELECTED);
+    ListView_SetItemState(tiles.List(), 0, 0, LVIS_SELECTED);
+    wait("selected", [&] { return !GetUpdateRect(tiles.List(), nullptr, FALSE); });
+    begin = Clock::now();
+    SendMessageW(tiles.List(), WM_KEYDOWN, VK_DELETE, 1);
+    wait("removed", [&] { return window.Folders().Count() == 1 && !GetUpdateRect(tiles.List(), nullptr, FALSE); });
+    Judge("remove all folders but one", Ms(Clock::now() - begin), 300, "ms");
 }
 
 // 記録が1万件あるときの、並べ替えと、並べ直しを伴う一覧の表示。
