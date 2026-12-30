@@ -120,7 +120,7 @@ ComPtr<IWICBitmapSource> ToDisplayFormat(IWICImagingFactory* factory, IWICBitmap
 FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop)
 {
     const auto fail = [&path](const char* api, DWORD code) {
-        LogFailure(api, code);
+        LogFailure(api, code, path.c_str());
         throw LoadFailure(ClassifyError(code, GetLocationKind(path)), api);
     };
     const IoCancelScope cancel(stop);

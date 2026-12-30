@@ -9,6 +9,7 @@ add_library(iv_core STATIC
     core/layout.cpp core/layout.h
     core/library.cpp core/library.h
     core/load_error.h
+    core/log_text.cpp core/log_text.h
     core/memory_budget.cpp core/memory_budget.h
     core/navigator.cpp core/navigator.h
     core/notice.cpp core/notice.h
@@ -35,6 +36,7 @@ add_library(iv_platform STATIC
     platform/image_shrinker.cpp platform/image_shrinker.h
     platform/latest_runner.cpp platform/latest_runner.h
     platform/location.cpp platform/location.h
+    platform/log.cpp platform/log.h
     platform/natural_order.cpp platform/natural_order.h
     platform/page_loader.cpp platform/page_loader.h
     platform/preloader.cpp platform/preloader.h

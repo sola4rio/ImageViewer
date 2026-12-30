@@ -9,18 +9,18 @@ namespace {
 
 constexpr uint64_t kMaxTextBytes = 64ull << 20;
 
-DWORD Fail(const char* api)
+DWORD Fail(const char* api, const std::wstring& path)
 {
     const DWORD code = GetLastError();
-    LogFailure(api, code);
+    LogFailure(api, code, path.c_str());
     return code == ERROR_SUCCESS ? ERROR_WRITE_FAULT : code;
 }
 
-DWORD Write(HANDLE file, const void* data, size_t size)
+DWORD Write(HANDLE file, const void* data, size_t size, const std::wstring& path)
 {
     if (size > MAXDWORD) return ERROR_FILE_TOO_LARGE;
     DWORD written = 0;
-    if (!WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr)) return Fail("WriteFile");
+    if (!WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr)) return Fail("WriteFile", path);
     return written == size ? ERROR_SUCCESS : ERROR_DISK_FULL;
 }
 
@@ -32,15 +32,15 @@ ReadStatus ReadTextFile(const std::wstring& path, std::string& text)
     if (!file) {
         const DWORD code = GetLastError();
         if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return ReadStatus::Missing;
-        LogFailure("CreateFileW", code);
+        LogFailure("CreateFileW", code, path.c_str());
         return ReadStatus::Failed;
     }
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file.Get(), &size)) return Fail("GetFileSizeEx"), ReadStatus::Failed;
+    if (!GetFileSizeEx(file.Get(), &size)) return Fail("GetFileSizeEx", path), ReadStatus::Failed;
     if (static_cast<uint64_t>(size.QuadPart) > kMaxTextBytes) return ReadStatus::Ok; // 空の内容は、壊れていると判断される
     text.resize(static_cast<size_t>(size.QuadPart));
     DWORD read = 0;
-    if (!ReadFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &read, nullptr)) return Fail("ReadFile"), ReadStatus::Failed;
+    if (!ReadFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &read, nullptr)) return Fail("ReadFile", path), ReadStatus::Failed;
     text.resize(read);
     return ReadStatus::Ok;
 }
@@ -51,28 +51,28 @@ DWORD ReplaceTextFile(const std::wstring& path, std::string_view text)
     const std::wstring temporary = path + L".tmp";
     {
         const UniqueHandle file(CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (!file) return Fail("CreateFileW");
-        if (const DWORD code = Write(file.Get(), text.data(), text.size()); code != ERROR_SUCCESS) return code;
-        if (!FlushFileBuffers(file.Get())) return Fail("FlushFileBuffers");
+        if (!file) return Fail("CreateFileW", temporary);
+        if (const DWORD code = Write(file.Get(), text.data(), text.size(), temporary); code != ERROR_SUCCESS) return code;
+        if (!FlushFileBuffers(file.Get())) return Fail("FlushFileBuffers", temporary);
     }
     if (ReplaceFileW(path.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) return ERROR_SUCCESS;
     if (const DWORD code = GetLastError(); code != ERROR_FILE_NOT_FOUND) {
-        LogFailure("ReplaceFileW", code);
+        LogFailure("ReplaceFileW", code, path.c_str());
         return code;
     }
-    return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) ? ERROR_SUCCESS : Fail("MoveFileExW");
+    return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) ? ERROR_SUCCESS : Fail("MoveFileExW", path);
 }
 
 DWORD AppendTextFile(const std::wstring& path, std::string_view text)
 {
     const UniqueHandle file(CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    return file ? Write(file.Get(), text.data(), text.size()) : Fail("CreateFileW");
+    return file ? Write(file.Get(), text.data(), text.size(), path) : Fail("CreateFileW", path);
 }
 
 DWORD WriteNewFile(const std::wstring& path, std::span<const uint8_t> data)
 {
     const UniqueHandle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-    return file ? Write(file.Get(), data.data(), data.size()) : Fail("CreateFileW");
+    return file ? Write(file.Get(), data.data(), data.size(), path) : Fail("CreateFileW", path);
 }
 
 } // namespace iv

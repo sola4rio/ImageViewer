@@ -1,8 +1,10 @@
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
+#include "platform/log.h"
 #include "platform/state_store.h"
 #include "ui/main_window.h"
 #include "ui/resource.h"
+#include "version.h"
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -74,6 +76,36 @@ private:
     bool owned_ = false;
 };
 
+// 保存場所がなければ、記録しない。
+std::unique_ptr<iv::Log> StartLog(const std::wstring& folder)
+{
+    if (folder.empty()) return nullptr;
+    iv::Log::Options options;
+    options.folder = iv::JoinPath(folder, L"logs");
+    options.header = "ImageViewer " IV_VERSION_TEXT ", " + iv::DescribeSystem();
+    options.limits = [folder] {
+        const iv::Settings settings = iv::ReadSettings(folder);
+        return iv::Log::Limits{settings.logMb << 20, static_cast<size_t>(settings.logFiles)};
+    };
+    return std::make_unique<iv::Log>(std::move(options));
+}
+
+int RunMessages(iv::MainWindow& window)
+{
+    MSG message;
+    while (true) {
+        const BOOL result = GetMessageW(&message, nullptr, 0, 0);
+        if (result == 0) return static_cast<int>(message.wParam);
+        if (result < 0) {
+            iv::LogFailure("GetMessageW", GetLastError());
+            return 1;
+        }
+        if (window.PreTranslate(message)) continue;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+}
+
 int Run(int show)
 {
     const ComScope com;
@@ -86,20 +118,18 @@ int Run(int show)
     if (!options.stateFolder.empty()) options.copies.folder = iv::JoinPath(options.stateFolder, L"copies");
     const SingleInstance instance(options.stateFolder); // window より後に破棄し、保存が終わってから次を起動させる
     if (!instance.ShouldRun()) return 0;
-    iv::MainWindow window(options);
-    instance.Mark(window.Handle());
-    ShowWindow(window.Handle(), show);
-    MSG message;
-    while (true) {
-        const BOOL result = GetMessageW(&message, nullptr, 0, 0);
-        if (result == 0) return static_cast<int>(message.wParam);
-        if (result < 0) {
-            iv::LogFailure("GetMessageW", GetLastError());
-            return 1;
-        }
-        if (window.PreTranslate(message)) continue;
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    const std::unique_ptr<iv::Log> log = StartLog(options.stateFolder); // window より後に破棄し、終了の処理の失敗も残す
+    iv::LogEvent("started");
+    try {
+        iv::MainWindow window(options);
+        instance.Mark(window.Handle());
+        ShowWindow(window.Handle(), show);
+        const int result = RunMessages(window);
+        iv::LogEvent("exiting: " + std::to_string(result));
+        return result;
+    } catch (const std::exception& e) {
+        iv::LogFailure(e.what(), 0);
+        throw;
     }
 }
 

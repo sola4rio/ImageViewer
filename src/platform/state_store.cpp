@@ -216,6 +216,12 @@ bool StateStore::Flush(std::chrono::milliseconds timeout)
     s.finished.wait_for(lock, timeout, [&] { return s.attempts >= target || (!s.Waiting() && !s.writing); });
     return ok();
 }
+Settings ReadSettings(const std::wstring& folder)
+{
+    std::string text;
+    return ReadTextFile(JoinPath(folder, L"settings.txt"), text) == ReadStatus::Ok ? ParseSettings(text).settings : Settings{};
+}
+
 std::wstring DefaultStateFolder()
 {
     PWSTR path = nullptr;

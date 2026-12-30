@@ -1590,6 +1590,35 @@ TEST(SettingsWorkByKeyboardAndAutomation)
     CHECK_EQ(app.window.CurrentSettings().copyGb, 70u);
 }
 
+TEST(StartFailureAndExitAreLogged)
+{
+    const Album album(1);
+    const TempFolder data;
+    std::ofstream(data.Path() / L"settings.txt", std::ios::binary) << "ImageViewer-settings 1\nlog-files\t2\nend\n";
+    std::ofstream(data.Path() / L"folders.txt", std::ios::binary) << iv::FormatState({{{iv::ToUtf8(album.Path(1)), {}}, {iv::ToUtf8((data.Path() / L"ない").wstring()), {}}}, 0});
+    const auto logs = [&] {
+        std::vector<std::filesystem::path> files;
+        if (std::filesystem::exists(data.Path() / L"logs"))
+            for (const auto& entry : std::filesystem::directory_iterator(data.Path() / L"logs")) files.push_back(entry.path());
+        std::ranges::sort(files);
+        return files;
+    };
+    for (int i = 0; i < 3; ++i) {
+        App app(IV_APP_PATH, data);
+        CHECK(WaitUntil([&] {
+            const auto files = logs();
+            return !files.empty() && FileText(files.back()).find("folder checked: NotFound ") != std::string::npos;
+        }));
+        CHECK_EQ(app.Close(), 0);
+    }
+    CHECK_EQ(logs().size(), 2u); // 設定ファイルの個数を使う
+    const std::string text = FileText(logs().back());
+    for (const char* part : {"ImageViewer 0.", "Windows 10.0.", "] started\n", "log-files=2", "folder checked: ", " images ", "failure: FindFirstFileExW: ", "\\ない\n"}) {
+        if (!CHECK(text.find(part) != std::string::npos)) std::cerr << "  " << part << "\n" << text;
+    }
+    CHECK(text.ends_with("] exiting: 0\n"));
+}
+
 TEST(SecondLaunchBringsSettingsForward)
 {
     const TempFolder data;

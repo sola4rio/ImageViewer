@@ -35,7 +35,7 @@ template <class Visit>
 void ForEachEntry(const std::wstring& path, const std::stop_token& stop, Visit&& visit)
 {
     const auto fail = [&path](const char* api, DWORD code) {
-        LogFailure(api, code);
+        LogFailure(api, code, path.c_str());
         throw LoadFailure(ClassifyError(code, GetLocationKind(path)), api);
     };
 

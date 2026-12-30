@@ -21,4 +21,27 @@ enum class LoadError {
     Cancelled,      // 利用者が中止した
 };
 
+// ログに書く名前
+constexpr const char* ErrorName(LoadError error)
+{
+    switch (error) {
+    case LoadError::None: return "None";
+    case LoadError::Authentication: return "Authentication";
+    case LoadError::Unreachable: return "Unreachable";
+    case LoadError::DriveMissing: return "DriveMissing";
+    case LoadError::Download: return "Download";
+    case LoadError::AccessDenied: return "AccessDenied";
+    case LoadError::NotFound: return "NotFound";
+    case LoadError::InUse: return "InUse";
+    case LoadError::ReadFailed: return "ReadFailed";
+    case LoadError::NotFolder: return "NotFolder";
+    case LoadError::NoImages: return "NoImages";
+    case LoadError::BadImage: return "BadImage";
+    case LoadError::TooLarge: return "TooLarge";
+    case LoadError::OutOfMemory: return "OutOfMemory";
+    case LoadError::Cancelled: return "Cancelled";
+    }
+    return "Unknown";
+}
+
 } // namespace iv

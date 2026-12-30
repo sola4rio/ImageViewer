@@ -1,5 +1,8 @@
 #include "platform/win_error.h"
 
+#include "core/utf8.h"
+#include "platform/log.h"
+
 #include <cstdio>
 
 namespace iv {
@@ -77,11 +80,16 @@ LoadError ClassifyError(DWORD code, LocationKind location)
     }
 }
 
-void LogFailure(const char* api, DWORD code) noexcept
+void LogFailure(const char* api, DWORD code, const wchar_t* path) noexcept
 {
     char text[200];
     _snprintf_s(text, _TRUNCATE, "ImageViewer: %s failed: %lu (0x%08lX)\n", api, code, code);
     OutputDebugStringA(text);
+    try {
+        _snprintf_s(text, _TRUNCATE, "failure: %s: %lu (0x%08lX)", api, code, code);
+        LogEvent(path ? text + (" " + ToUtf8(path)) : std::string(text));
+    } catch (const std::exception&) { // 記録できなくても、呼び出し元の処理は続ける
+    }
 }
 
 } // namespace iv
