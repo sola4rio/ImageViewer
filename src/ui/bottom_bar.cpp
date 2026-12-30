@@ -18,7 +18,7 @@ constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB, 0xE81C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え、履歴
 constexpr int kExitFullscreenIcon = 4;
 
 class SelectScope {
@@ -159,13 +159,14 @@ void BottomBar::Rebuild()
         b.fsStyle = BTNS_SEP;
         return b;
     };
-    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), reload = LoadText(IDS_RELOAD_ALL), order = LoadText(IDS_ORDER), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
+    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), history = LoadText(IDS_HISTORY), reload = LoadText(IDS_RELOAD_ALL), order = LoadText(IDS_ORDER), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
                        zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
                        settings = LoadText(IDS_SETTINGS), full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
     const TBBUTTON buttons[] = {
         button(0, IDC_OPEN, open),
         button(7, IDC_LIST, list),
+        button(11, IDC_HISTORY, history),
         button(8, IDC_RELOAD_ALL, reload),
         button(10, IDC_ORDER, order),
         space(gap, 0),

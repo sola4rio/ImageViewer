@@ -18,6 +18,7 @@
 #include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
 #include "ui/folder_tiles.h"
+#include "ui/history_dialog.h"
 #include "ui/image_view.h"
 #include "ui/notice_bar.h"
 #include "ui/settings_dialog.h"
@@ -48,6 +49,8 @@ public:
         std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings = EditSettings;
         std::chrono::milliseconds viewDelay = std::chrono::seconds(1); // 画像を表示してから、「見た」と数えるまで
         std::function<uint64_t()> now = UtcSeconds;
+        std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory = ShowHistory;
+        std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -66,6 +69,7 @@ public:
     void Reload();
     void ReloadAll();
     void OpenSettings();
+    void OpenHistory();
     // 一覧の並び順を変える。一覧モードでだけ働く
     void SetOrder(FolderOrder order);
 
@@ -144,6 +148,12 @@ private:
     void RememberPosition();
     void RecordView();
     void EndView();
+    std::vector<HistoryEntry> History() const;
+    void RegisterFolders(const std::vector<std::string>& paths, bool urgent);
+    void ForgetFolders(const std::vector<std::string>& paths);
+    void ForgetAll();
+    void OnForgotten(bool viewing);
+    void ExpireHistory();
     void ArrangeFolders();
     void ShowOrderMenu();
     bool CanMoveTiles();
@@ -203,12 +213,16 @@ private:
     std::function<uint64_t()> now_;
     std::chrono::milliseconds viewDelay_;
     bool viewTimer_ = false, viewed_ = false; // 「見た」と数えるのを待っている。もう数えた
+    bool forgotten_ = false; // 閲覧中に履歴から消した。開き直すまで「見た」と数えない
     bool recordsChanged_ = false; // まだ保存していない
+    std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now(), nextExpiry_{}; // 期限の過ぎた履歴を、次に消す時刻
     bool orderLocked_ = false; // 手動の順でないので並べ替えられないと、知らせている
     uint64_t defaultMemory_ = 0;
     std::wstring defaultCopyFolder_; // 複製しないときは空
     std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
     std::function<bool(HWND)> confirmExit_;
+    std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory_;
+    std::function<bool(HWND, size_t)> confirmClear_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;
@@ -234,7 +248,7 @@ private:
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
     bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
     bool exiting_ = false; // 終了の確認画面を出している
-    bool editing_ = false; // 設定画面を出している
+    bool editing_ = false; // 設定か履歴の画面を出している
     bool retryTimer_ = false;
     int pageFailures_ = 0; // 表示中のページを、自動で読み直した回数
     bool replanTimer_ = false;
