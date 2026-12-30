@@ -196,6 +196,27 @@ void FolderTiles::SelectEverything()
     InvalidateRect(list_, nullptr, FALSE); // フォーカスの枠は、複数を選んだときだけ出す
 }
 
+std::optional<size_t> FolderTiles::SelectAt(POINT at)
+{
+    LVHITTESTINFO hit{};
+    hit.pt = at;
+    ScreenToClient(list_, &hit.pt);
+    const int index = ListView_HitTest(list_, &hit);
+    if (index < 0 || static_cast<size_t>(index) >= count_ || !(hit.flags & LVHT_ONITEM)) return std::nullopt;
+    if (!(ListView_GetItemState(list_, index, LVIS_SELECTED) & LVIS_SELECTED)) Select(static_cast<size_t>(index));
+    return static_cast<size_t>(index);
+}
+
+POINT FolderTiles::MenuPosition()
+{
+    const size_t index = Selected();
+    ListView_EnsureVisible(list_, static_cast<int>(index), FALSE);
+    const RECT cell = CellRect(index);
+    POINT at{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
+    ClientToScreen(list_, &at);
+    return at;
+}
+
 POINT FolderTiles::Origin() const
 {
     RECT icon{};

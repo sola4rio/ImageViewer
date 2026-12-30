@@ -586,7 +586,7 @@ void Folders(const std::vector<std::wstring>& folders)
     wait("preloading", [&] { return window.Settled(); });
     printf(", preloaded %.0f ms (%.0f MB)\n", Ms(Clock::now() - begin), static_cast<double>(window.Preload().UsedBytes()) / (1 << 20));
 
-    std::vector<double> move, open, pictures, back, select, reorder, group;
+    std::vector<double> move, open, pictures, back, select, reorder, group, menu;
     const auto step = [&](WPARAM key) {
         const std::string before = window.State().Folder();
         session.Reset();
@@ -650,6 +650,19 @@ void Folders(const std::vector<std::wstring>& folders)
             back.push_back(Ms(*session.ImageShown() - begin));
         }
         toList();
+        static std::optional<Clock::time_point> popup; // 右クリックメニューが出た時刻。出たら閉じる
+        const HWINEVENTHOOK hook = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPSTART, nullptr, [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+            popup = Clock::now();
+            EndMenu();
+        }, GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
+        for (int i = 0; i < 30; ++i) {
+            popup.reset();
+            begin = Clock::now();
+            SendMessageW(tiles.List(), WM_CONTEXTMENU, reinterpret_cast<WPARAM>(tiles.List()), -1);
+            if (!popup) throw std::runtime_error("no menu");
+            menu.push_back(Ms(*popup - begin));
+        }
+        UnhookWinEvent(hook);
         for (int i = 0; i < 30; ++i) { // 半分のフォルダーを選んで、まとめて動かす
             for (size_t f = 0; f < folders.size() / 2; ++f) ListView_SetItemState(tiles.List(), static_cast<int>(f + i % 2), LVIS_SELECTED, LVIS_SELECTED);
             inList(group, [&] { window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, WPARAM(i % 2 ? VK_LEFT : VK_RIGHT), 1 << 29}); });
@@ -664,6 +677,7 @@ void Folders(const std::vector<std::wstring>& folders)
         JudgeTimes("select or scroll in the list", select, 100);
         JudgeTimes("reorder", reorder, 300);
         JudgeTimes("reorder a group", group, 300);
+        JudgeTimes("open the context menu", menu, 100);
         JudgeTimes("open a folder from the list", back, 300);
         Judge("longest UI stall", stall.Longest(), 50, "ms");
     }

@@ -2416,3 +2416,161 @@ TEST(AllocationFailureWithGroupsIsRecovered)
     }
     CHECK(injected > 20);
 }
+
+namespace {
+
+HWND VisibleMenu(DWORD process)
+{
+    for (HWND menu = nullptr; (menu = FindWindowExW(nullptr, menu, L"#32768", nullptr)) != nullptr;) {
+        DWORD id = 0;
+        GetWindowThreadProcessId(menu, &id);
+        if (id == process && IsWindowVisible(menu)) return menu;
+    }
+    return nullptr;
+}
+
+// 右クリックメニューを開き、項目の文字を返して閉じる。使えない項目は括弧で囲む
+std::vector<std::wstring> MenuItems(iv::MainWindow& window, const std::function<void()>& open)
+{
+    std::vector<std::wstring> items;
+    std::atomic<bool> done = false;
+    std::thread user([&] {
+        HWND menu = nullptr;
+        if (!CHECK(WaitUntil([&] { return (menu = VisibleMenu(GetCurrentProcessId())) != nullptr; }))) {
+            done = true;
+            return;
+        }
+        const auto handle = reinterpret_cast<HMENU>(SendMessageW(menu, MN_GETHMENU, 0, 0));
+        for (int i = 0; i < GetMenuItemCount(handle); ++i) {
+            wchar_t text[100]{};
+            if (GetMenuStringW(handle, static_cast<UINT>(i), text, 100, MF_BYPOSITION) == 0) continue; // 区切り線
+            const bool gray = (GetMenuState(handle, static_cast<UINT>(i), MF_BYPOSITION) & 0xFF & MF_GRAYED) != 0; // 上位は、サブメニューの項目数
+            std::wstring name(text);
+            if (const size_t key = name.find(L"(&"); key != std::wstring::npos) name.erase(key, 4);
+            items.push_back(gray ? L"(" + name + L")" : name);
+        }
+        SendMessageW(window.Handle(), WM_CANCELMODE, 0, 0); // 届くのを待つ。残ると、次に開くメニューを閉じてしまう
+        CHECK(WaitUntil([&] { return !IsWindow(menu) || !IsWindowVisible(menu); }));
+        done = true;
+    });
+    open();
+    while (!done) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        std::this_thread::yield();
+    }
+    user.join();
+    return items;
+}
+std::vector<std::wstring> MenuItems(iv::MainWindow& window, HWND from, LPARAM position)
+{
+    return MenuItems(window, [&] { SendMessageW(from, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(from), position); });
+}
+// マウスの右ボタンで開く
+std::vector<std::wstring> MenuItemsByClick(iv::MainWindow& window, HWND target, POINT at)
+{
+    return MenuItems(window, [&] {
+        PostMessageW(target, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(at.x, at.y));
+        PostMessageW(target, WM_RBUTTONUP, 0, MAKELPARAM(at.x, at.y));
+    });
+}
+// Shift+F10 で開く
+std::vector<std::wstring> MenuItemsByKey(iv::MainWindow& window, HWND focus)
+{
+    return MenuItems(window, [&] {
+        BYTE keys[256]{}, shift[256]{};
+        GetKeyboardState(keys);
+        std::copy(std::begin(keys), std::end(keys), shift);
+        shift[VK_SHIFT] = 0x80;
+        SetKeyboardState(shift);
+        const MSG key{focus, WM_SYSKEYDOWN, VK_F10, 1};
+        if (!window.PreTranslate(key)) DispatchMessageW(&key);
+        SetKeyboardState(keys);
+    });
+}
+
+using Lines = std::vector<std::wstring>;
+
+} // namespace
+
+TEST(ViewMenuFollowsState)
+{
+    const Album album(2);
+    Local app;
+    const HWND view = app.window.View().Handle();
+    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"並べ替え", L"(すべて再読み込み\tCtrl+F5)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
+    CHECK(MenuItemsByKey(app.window, view) ==
+          Lines({L"(前のページ\t←)", L"次のページ\t→", L"(先頭のページ\tHome)", L"末尾のページ\tEnd", L"(前のフォルダー\t↑)", L"次のフォルダー\t↓",
+                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+    const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    command(IDC_LAST);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
+    command(IDC_NEXT_FOLDER);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+    command(IDC_NEXT_FOLDER); // 端では動かない
+    command(IDC_LAST);
+    CHECK(app.Until([&] { return app.Shows("4.jpg"); }));
+    app.window.View().ZoomBy(1);
+    command(IDC_FULLSCREEN);
+    const Lines items = MenuItemsByClick(app.window, view, {10, 10});
+    command(IDC_FULLSCREEN);
+    CHECK(items == Lines({L"前のページ\t←", L"(次のページ\t→)", L"先頭のページ\tHome", L"(末尾のページ\tEnd)", L"前のフォルダー\t↑", L"(次のフォルダー\t↓)",
+                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+    command(IDC_FIRST);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    command(IDC_PREVIOUS_FOLDER);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\1"); }));
+}
+
+TEST(TileMenuCoversSelection)
+{
+    const Album album(6);
+    iv::MainWindow::Options options;
+    options.confirmRemove = [](HWND, size_t) { return true; };
+    Local app(options);
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 6 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    iv::FolderTiles& tiles = app.window.Tiles();
+    const auto at = [&](size_t index) {
+        const RECT cell = tiles.CellRect(index);
+        return POINT{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
+    };
+    const Lines one{L"開く\tEnter", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"再読み込み\tF5", L"一覧から外す\tDelete"},
+        blank{L"フォルダーを開く...", L"並べ替え", L"すべて再読み込み\tCtrl+F5", L"全画面\tF11", L"設定...\tCtrl+,"};
+    Choose(tiles, {1, 2});
+    CHECK(MenuItemsByClick(app.window, tiles.List(), at(1)) == several);
+    CHECK(tiles.SelectedAll() == Indices({1, 2})); // 選択中のタイルなら、すべてが対象
+    CHECK(MenuItemsByKey(app.window, tiles.List()) == several);
+    CHECK(MenuItemsByClick(app.window, tiles.List(), at(4)) == one);
+    CHECK(tiles.SelectedAll() == Indices({4})); // 選んでいなければ、それだけを選ぶ
+    const RECT last = tiles.CellRect(5);
+    CHECK(MenuItemsByClick(app.window, tiles.List(), {(3 * last.right - last.left) / 2, (last.top + last.bottom) / 2}) == blank); // 最後のタイルの右隣
+    Choose(tiles, {});
+    CHECK(MenuItems(app.window, tiles.List(), -1) == blank);
+
+    Choose(tiles, {1, 2});
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_REMOVE_TILES, 0);
+    CHECK(Names(app.window) == L"1 4 5 6 ");
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_OPEN_TILE, 0);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_REMOVE_TILES, 0); // 閲覧中は、一覧の選択に触れない
+    CHECK_EQ(app.window.Folders().Count(), 4u);
+}
+
+TEST(ContextMenuWorksByKeyboard)
+{
+    const TempFolder data;
+    const Album album(2);
+    const App app(IV_APP_PATH, data);
+    app.Drop(album.root.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+    PostMessageW(app.View(), WM_CONTEXTMENU, reinterpret_cast<WPARAM>(app.View()), -1);
+    HWND menu = nullptr;
+    CHECK(WaitUntil([&] { return (menu = VisibleMenu(app.ProcessId())) != nullptr; }));
+    for (const WPARAM key : {VK_UP, VK_UP, VK_RETURN}) PostMessageW(app.Main(), WM_KEYDOWN, key, 1); // 下から2番目の「一覧に戻る」
+    CHECK(WaitUntil([&] { return app.ListShown(); }));
+    CHECK_EQ(app.Close(), 0);
+}

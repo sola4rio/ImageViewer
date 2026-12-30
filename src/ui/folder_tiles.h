@@ -52,6 +52,10 @@ public:
     size_t Selected() const;
     // 選んでいるものすべて。昇順
     std::vector<size_t> SelectedAll() const;
+    // 画面上の位置 at にあるタイル。選んでいなければ、それだけを選ぶ。余白なら nullopt
+    std::optional<size_t> SelectAt(POINT at);
+    // キーボードで開くメニューの、画面上の位置。操作の中心のタイルが見えるようにする
+    POINT MenuPosition();
     // 選んでいるタイルを、左右か上下へ1つ分動かす。離れているものは1か所に集める
     void MoveSelected(WPARAM arrowKey);
     ListPosition Visible() const;
