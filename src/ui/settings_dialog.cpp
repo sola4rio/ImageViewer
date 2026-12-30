@@ -162,9 +162,13 @@ private:
         UpdateUsage();
     }
 
-    // 複製の使用量か、全削除の進み具合を示す。
+    // 先読みの使用量と、複製の使用量か全削除の進み具合を示す。
     void UpdateUsage()
     {
+        if (context_.preloadUsed) {
+            const PreloadUsage preload = context_.preloadUsed();
+            SetChangedText(IDC_MEMORY_USAGE, FormatText(IDS_MEMORY_USAGE, {ToWide(FormatBytes(preload.used)), ToWide(FormatBytes(preload.limit))}));
+        }
         const CopyStore::Storage used = context_.copiesUsed ? context_.copiesUsed() : CopyStore::Storage{0, 0, true};
         const std::wstring count = ToWide(FormatCount(used.count));
         SetChangedText(IDC_COPY_USAGE, used.clearing ? FormatText(IDS_CLEARING, {count})

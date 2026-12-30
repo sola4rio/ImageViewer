@@ -431,7 +431,8 @@ std::wstring MainWindow::CopyFolder() const { return settings_.copyFolder.empty(
 void MainWindow::OpenSettings()
 {
     if (editing_ || (store_ && !stateLoaded_)) return; // 前の設定を、まだ読んでいない
-    SettingsContext context{settings_, MemoryMbRange(GetMemoryStatus().installed), defaultMemory_ >> 20, defaultCopyFolder_, {}};
+    SettingsContext context{settings_, MemoryMbRange(GetMemoryStatus().installed), defaultMemory_ >> 20,
+        [this] { return PreloadUsage{preloader_ ? preloader_->UsedBytes() : 0, budget_.Limit()}; }, defaultCopyFolder_, {}};
     for (size_t i = 0; i < library_.Count(); ++i) context.opened.push_back(library_.At(i).key);
     if (copies_) {
         context.copiesUsed = [this] { return copies_ ? copies_->Used() : CopyStore::Storage{}; }; // 画面を出している間に終了すると、なくなる

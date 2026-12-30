@@ -1,4 +1,5 @@
 #include "app_driver.h"
+#include "core/amount_text.h"
 #include "core/copy_index.h"
 #include "core/utf8.h"
 #include "sample_image.h"
@@ -1518,6 +1519,25 @@ void AddCopies(const TempFolder& data, uint64_t count)
 }
 
 } // namespace
+
+TEST(PreloadUsageIsShown)
+{
+    const TempFolder folder;
+    for (int i = 1; i <= 3; ++i) folder.Write(std::to_wstring(i) + L".jpg", MakeJpeg(1200, 900));
+    iv::MainWindow::Options options;
+    options.memoryLimit = 1536ull << 20;
+    Local app(options);
+    const auto usage = [](uint64_t bytes) { return L"使用量 " + iv::ToWide(iv::FormatBytes(bytes)) + L"(今の上限 1.5 GB)"; };
+    app.window.OpenFolder(folder.Path().wstring()); // 読み込みの結果は、設定画面を開いた後に届く
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(WaitUntil([&] {
+            const uint64_t used = app.window.Preload().UsedBytes();
+            return used > 4 << 20 && ItemText(dialog, IDC_MEMORY_USAGE) == usage(used);
+        }));
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled(); }));
+}
 
 TEST(CopiesAreClearedByKeyboard)
 {
