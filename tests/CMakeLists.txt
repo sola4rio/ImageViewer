@@ -38,3 +38,9 @@ target_sources(ui PRIVATE ${IV_UI_RESOURCES} support/app_driver.h)
 target_include_directories(ui PRIVATE ${IV_UI_RESOURCE_DIRS})
 target_compile_definitions(ui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:IV_APP_PATH=L"$<TARGET_FILE:ImageViewer>">)
 add_dependencies(ui ImageViewer)
+
+# 計測用。合否は Release で判定する(scripts/perf.ps1、scripts/stress.ps1)。
+add_executable(perf perf/perf.cpp ${IV_UI_RESOURCES})
+target_include_directories(perf PRIVATE support ${IV_UI_RESOURCE_DIRS})
+target_link_libraries(perf PRIVATE iv_ui)
+iv_asan_runtime(perf)
