@@ -5,6 +5,11 @@
 #include "ui/main_window.h"
 #include "ui/resource.h"
 
+#include <dbt.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -642,4 +647,514 @@ TEST(LastTileIsFullyVisible)
     while (app.window.Folders().Count() > 16) app.window.RemoveFolder(1);
     CHECK((GetWindowLongW(tiles.List(), GWL_STYLE) & WS_VSCROLL) == 0); // 16件なら、ちょうど1画面に収まる
     CHECK(room(15) >= -1);
+}
+namespace {
+
+// 応答や失敗を差し替えられる保存場所。\\nas\名前 を、一時フォルダーの同じ名前のフォルダーに読み替える。
+struct Nas {
+    struct State {
+        std::filesystem::path root;
+        std::atomic<iv::LoadError> folderError = iv::LoadError::None, pageError = iv::LoadError::None;
+        std::atomic<bool> folderStuck = false, pageStuck = false;
+        std::atomic<int> folderReads = 0;
+        HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ~State() { CloseHandle(release); }
+        std::wstring Real(const std::wstring& path) const { return path.starts_with(L"\\\\nas\\") ? root.wstring() + path.substr(5) : path; }
+        void Answer(const std::wstring& path, std::atomic<bool>& stuck, const std::atomic<iv::LoadError>& error)
+        {
+            if (!path.starts_with(L"\\\\nas\\")) return;
+            if (stuck) WaitForSingleObject(release, 20000);
+            if (error != iv::LoadError::None) throw iv::LoadFailure(error, "test");
+        }
+    };
+    explicit Nas(int folders) : album(folders) { state->root = album.root.Path(); }
+    ~Nas() { SetEvent(state->release); }
+
+    iv::MainWindow::Options Options() const
+    {
+        iv::MainWindow::Options options;
+        options.readFolder = [s = state](const std::wstring& path, const std::stop_token& stop) {
+            ++s->folderReads;
+            s->Answer(path, s->folderStuck, s->folderError);
+            return iv::ReadFolder(s->Real(path), stop);
+        };
+        options.pageFunctions.read = [s = state](const std::wstring& path, const std::stop_token& stop) {
+            s->Answer(path, s->pageStuck, s->pageError);
+            return iv::ReadImageFile(s->Real(path), stop);
+        };
+        return options;
+    }
+    std::vector<std::wstring> Paths(int count) const
+    {
+        std::vector<std::wstring> paths;
+        for (int i = 1; i <= count; ++i) paths.push_back(L"\\\\nas\\" + std::to_wstring(i));
+        return paths;
+    }
+
+    Album album;
+    std::shared_ptr<State> state = std::make_shared<State>();
+};
+
+HWND NoticeButton(iv::MainWindow& window, int command)
+{
+    const HWND button = GetDlgItem(window.Notices().Handle(), command);
+    return IsWindowVisible(button) ? button : nullptr;
+}
+
+std::wstring NoticeLine(iv::MainWindow& window)
+{
+    const HWND label = FindWindowExW(window.Notices().Handle(), nullptr, L"Static", nullptr);
+    wchar_t text[300]{};
+    if (IsWindowVisible(label)) GetWindowTextW(label, text, 300);
+    return text;
+}
+
+std::wstring ViewLine(iv::MainWindow& window)
+{
+    wchar_t text[300]{};
+    GetWindowTextW(window.View().Handle(), text, 300);
+    return text;
+}
+
+bool HasError(iv::MainWindow& window, iv::LoadError error)
+{
+    return window.State().CurrentScreen() == iv::Screen::Error && window.State().Error() == error;
+}
+
+} // namespace
+
+TEST(ReloadReflectsOnlyChanges)
+{
+    const Album album(3); // 3番目は5枚
+    Local app;
+    app.window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled(); }));
+    app.Key(VK_RIGHT);
+    app.Key(VK_RIGHT);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
+    app.window.View().ZoomBy(1);
+    const auto shown = app.window.FindImage(2);
+    app.texts = 0;
+    std::filesystem::remove(album.Path(3) + L"\\1.jpg");
+    album.root.Write(L"3\\10.jpg", MakeJpeg(600, 400));
+    album.root.Write(L"3\\11.jpg", MakeJpeg(600, 400));
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.window.State().Position().Count() == 6 && app.window.Settled(); }));
+    CHECK(app.Shows("3.jpg") && app.window.State().Position().Index() == 1);
+    CHECK(app.window.FindImage(1) == shown); // 変わっていないページは、読み直さない
+    CHECK(app.texts == 0 && app.window.View().ZoomState().Percent() == 150);
+
+    album.root.Write(L"3\\3.jpg", MakeJpeg(900, 300)); // 表示中のファイルが更新された
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.window.FindImage(1) && app.window.FindImage(1)->sourceSize == iv::Size{900, 300}; }));
+    CHECK(app.Shows("3.jpg") && app.window.View().ZoomState().Percent() == 100);
+    std::filesystem::remove(album.Path(3) + L"\\3.jpg");
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.Shows("4.jpg"); })); // なくなったら、次のページ
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.window.Settled(); }));
+    CHECK(app.Shows("4.jpg"));
+}
+
+TEST(UnreachableFolderRecoversByItself)
+{
+    const Nas nas(1);
+    nas.state->folderError = iv::LoadError::Unreachable;
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::Unreachable) && NoticeButton(app.window, IDC_RELOAD); }));
+    CHECK(app.window.Folders().Count() == 1 && !NoticeButton(app.window, IDC_SIGN_IN));
+    nas.state->folderError = iv::LoadError::None;
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); })); // 2秒後に、操作なしで直る
+    CHECK(app.Until([&] { return !app.window.Notices().Visible(); }));
+    CHECK_EQ(nas.state->folderReads.load(), 2);
+}
+
+TEST(FailedPageRecoversByItself)
+{
+    const Nas nas(1);
+    nas.state->pageError = iv::LoadError::InUse;
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::InUse); }));
+    nas.state->pageError = iv::LoadError::None;
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+}
+
+TEST(ReloadAllChecksDeadServerOnce)
+{
+    const Nas nas(6);
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(6));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 6 && app.Shows("1.jpg") && app.window.Settled(); }));
+    app.window.OpenFolder(nas.album.Path(2)); // 別の接続先
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 7 && app.window.State().Position().Count() == 4 && app.window.Settled(); }));
+    app.Key(VK_UP);
+    CHECK(app.Until([&] { return app.window.State().Folder() == "\\\\nas\\6" && app.Shows("1.jpg"); }));
+    nas.state->folderError = iv::LoadError::Unreachable;
+    nas.state->folderReads = 0;
+    app.texts = 0;
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+    CHECK(app.Until([&] { return app.window.Folders().At(5).error == iv::LoadError::Unreachable && app.window.Settled(); }));
+    CHECK_EQ(nas.state->folderReads.load(), 2); // 接続先ごとに1回
+    CHECK(app.window.Folders().At(6).error == iv::LoadError::None);
+    CHECK(app.texts == 0 && app.Shows("1.jpg")); // 前の内容を表示し続ける
+    CHECK(NoticeLine(app.window).find(L"保存場所に接続できません") == 0 && NoticeButton(app.window, IDC_RELOAD));
+
+    app.window.ShowList();
+    CHECK(app.Until([&] { return app.window.FindThumbnail(0) != nullptr; }));
+    CHECK(!app.window.Notices().Visible());
+    nas.state->folderError = iv::LoadError::None;
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+    CHECK(app.Until([&] { return app.window.Settled(); }));
+    for (size_t i = 0; i < 7; ++i) CHECK(app.window.Folders().At(i).error == iv::LoadError::None);
+}
+
+TEST(UnresponsiveFolderCanBeCancelled)
+{
+    const Nas nas(2);
+    nas.state->folderStuck = true;
+    iv::MainWindow::Options options = nas.Options();
+    options.slowDelay = std::chrono::milliseconds(300);
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(2));
+    CHECK(app.Until([&] { return ViewLine(app.window) == L"読み込み中" && NoticeButton(app.window, IDC_CANCEL_LOADING); }));
+    CHECK(app.Until([&] { return ViewLine(app.window).find(L"保存場所から応答がありません") == 0; }));
+    const auto begin = std::chrono::steady_clock::now();
+    SendMessageW(NoticeButton(app.window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(HasError(app.window, iv::LoadError::Cancelled) && std::chrono::steady_clock::now() - begin < std::chrono::seconds(1));
+    CHECK(app.window.Folders().Count() == 1 && NoticeButton(app.window, IDC_RELOAD));
+
+    app.window.OpenFolder(nas.album.Path(1)); // 応答しない場所があっても、ほかは開ける
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    app.Key(VK_UP);
+    CHECK(app.Until([&] { return app.window.State().Folder() == "\\\\nas\\1"; }));
+    nas.state->folderStuck = false;
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+}
+
+TEST(UnresponsivePageCanBeCancelled)
+{
+    const Nas nas(1);
+    nas.state->pageStuck = true;
+    iv::MainWindow::Options options = nas.Options();
+    options.slowDelay = std::chrono::milliseconds(300);
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return ViewLine(app.window) == L"読み込み中"; }));
+    CHECK(app.Until([&] { return NoticeButton(app.window, IDC_CANCEL_LOADING) != nullptr; }));
+    nas.state->pageStuck = false;
+    SendMessageW(NoticeButton(app.window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(HasError(app.window, iv::LoadError::Cancelled));
+    CHECK(ViewLine(app.window) == L"読み込みを中止しました\n1.jpg");
+    app.Key(VK_RIGHT);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    app.Key(VK_LEFT);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+}
+
+TEST(SignInReadsFolderAgain)
+{
+    const Nas nas(2);
+    nas.state->folderError = iv::LoadError::Authentication;
+    iv::MainWindow::Options options = nas.Options();
+    const auto answer = std::make_shared<std::atomic<iv::SignInResult>>(iv::SignInResult::Cancelled);
+    const auto asked = std::make_shared<std::atomic<int>>(0);
+    options.signIn = [=, s = nas.state](HWND owner, const std::wstring& path) {
+        CHECK(IsWindow(owner) && path == L"\\\\nas\\1");
+        ++*asked;
+        if (*answer == iv::SignInResult::Connected) s->folderError = iv::LoadError::None;
+        return answer->load();
+    };
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(2));
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::Authentication) && app.window.Folders().Count() == 2 && app.window.Settled(); }));
+    const int reads = nas.state->folderReads;
+    CHECK(reads <= 2);
+    app.Key(VK_DOWN); // 移動するだけでは、試し直さない
+    app.Key(VK_UP);
+    CHECK(app.Until([&] { return app.window.State().Folder() == "\\\\nas\\1"; }));
+    SendMessageW(NoticeButton(app.window, IDC_SIGN_IN), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return *asked == 1 && IsWindowEnabled(NoticeButton(app.window, IDC_SIGN_IN)); }));
+    CHECK(HasError(app.window, iv::LoadError::Authentication));
+    CHECK_EQ(nas.state->folderReads.load(), reads); // 取り消したら、何もしない
+    app.window.ShowList(); // 一覧からもサインインできる
+    CHECK(NoticeLine(app.window) == L"保存場所にサインインできません");
+    *answer = iv::SignInResult::Connected;
+    SendMessageW(NoticeButton(app.window, IDC_SIGN_IN), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return app.window.FindThumbnail(0) && app.window.FindThumbnail(1); }));
+    CHECK(app.Until([&] { return !app.window.Notices().Visible(); }));
+}
+
+namespace {
+
+double Light(COLORREF color)
+{
+    const auto linear = [](BYTE value) { return std::pow(value / 255.0, 2.2); };
+    return 0.2126 * linear(GetRValue(color)) + 0.7152 * linear(GetGValue(color)) + 0.0722 * linear(GetBValue(color)) + 0.05;
+}
+
+// 背景との明暗の比が3以上ある枠が、ボタンの四方を囲む太さ。一番細い辺の値を返す
+int FocusRing(iv::MainWindow& window, HWND button)
+{
+    const HWND notice = window.Notices().Handle();
+    RECT client{}, area{};
+    GetClientRect(notice, &client);
+    GetWindowRect(button, &area);
+    MapWindowPoints(nullptr, notice, reinterpret_cast<POINT*>(&area), 2);
+    const HDC screen = GetDC(nullptr);
+    const iv::UniqueMemoryDc dc(CreateCompatibleDC(screen));
+    const iv::UniqueBitmap bitmap(CreateCompatibleBitmap(screen, client.right, client.bottom));
+    ReleaseDC(nullptr, screen);
+    const HGDIOBJ previous = SelectObject(dc.Get(), bitmap.Get());
+    SendMessageW(notice, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc.Get()), 0);
+    const auto light = [&](LONG x, LONG y) { return Light(GetPixel(dc.Get(), x, y)); };
+    const double background = light(0, 0);
+    const auto thickness = [&](LONG x, LONG y, LONG dx, LONG dy) {
+        int count = 0;
+        for (; x >= 0 && y >= 0 && x < client.right && y < client.bottom; x += dx, y += dy) {
+            const double value = light(x, y);
+            if (std::max(value, background) / std::min(value, background) >= 3) ++count;
+            else if (count > 0) break;
+        }
+        return count;
+    };
+    const LONG x = (area.left + area.right) / 2, y = (area.top + area.bottom) / 2;
+    const int result = std::min({thickness(area.left - 1, y, -1, 0), thickness(area.right, y, 1, 0), thickness(x, area.top - 1, 0, -1), thickness(x, area.bottom, 0, 1)});
+    SelectObject(dc.Get(), previous);
+    return result;
+}
+
+} // namespace
+
+TEST(FocusedNoticeButtonHasThickFrame)
+{
+    const Nas nas(1);
+    nas.state->folderError = iv::LoadError::Authentication;
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(1));
+    for (const bool centered : {true, false}) { // 暗い背景の中央と、明るい帯
+        if (!centered) app.window.ShowList();
+        CHECK(app.Until([&] { return NoticeButton(app.window, IDC_SIGN_IN) && app.window.Settled() && app.window.Notices().Centered() == centered; }));
+        std::vector<HWND> buttons{NoticeButton(app.window, IDC_SIGN_IN)};
+        if (centered) buttons.insert(buttons.begin(), NoticeButton(app.window, IDC_RELOAD)); // 一覧では、サインインだけが出る
+        const int thick = iv::ScaleForDpi(3, GetDpiForWindow(app.window.Handle()));
+        const int reads = nas.state->folderReads;
+        for (const HWND button : buttons) CHECK_EQ(FocusRing(app.window, button), 0);
+        for (const HWND button : buttons) {
+            app.Key(VK_TAB);
+            CHECK(app.Until([&] { return GetFocus() == button; }));
+            CHECK(FocusRing(app.window, button) >= thick);
+        }
+        app.Key(VK_ESCAPE);
+        CHECK(app.Until([&] { return !app.window.Notices().HasFocus(); }));
+        for (const HWND button : buttons) CHECK_EQ(FocusRing(app.window, button), 0);
+        CHECK_EQ(nas.state->folderReads.load(), reads); // 選ぶだけでは、実行しない
+    }
+}
+TEST(FocusedBarButtonHasThickFrame)
+{
+    const TempFolder folder;
+    FillFolder(folder);
+    Local app;
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page && app.window.Settled(); }));
+    const HWND bar = FindWindowExW(app.window.Handle(), nullptr, L"ImageViewerBar", nullptr), toolbar = FindWindowExW(bar, nullptr, TOOLBARCLASSNAMEW, nullptr);
+    const int thick = iv::ScaleForDpi(3, GetDpiForWindow(bar));
+    // ボタンの内側の縁に沿って、背景との明暗の比が3以上ある太さ。一番細い辺の値を返す
+    const auto frame = [&](int command) {
+        RECT client{}, button{};
+        GetClientRect(toolbar, &client);
+        SendMessageW(toolbar, TB_GETRECT, command, reinterpret_cast<LPARAM>(&button));
+        const HDC screen = GetDC(nullptr);
+        const iv::UniqueMemoryDc dc(CreateCompatibleDC(screen));
+        const iv::UniqueBitmap bitmap(CreateCompatibleBitmap(screen, client.right, client.bottom));
+        ReleaseDC(nullptr, screen);
+        const HGDIOBJ previous = SelectObject(dc.Get(), bitmap.Get());
+        FillRect(dc.Get(), &client, GetSysColorBrush(COLOR_BTNFACE));
+        SendMessageW(toolbar, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc.Get()), PRF_CLIENT | PRF_ERASEBKGND);
+        const double background = Light(GetSysColor(COLOR_BTNFACE));
+        const auto thickness = [&](LONG x, LONG y, LONG dx, LONG dy) {
+            int count = 0;
+            for (; count < 8; x += dx, y += dy, ++count) {
+                const double value = Light(GetPixel(dc.Get(), x, y));
+                if (std::max(value, background) / std::min(value, background) < 3) break;
+            }
+            return count;
+        };
+        const LONG x = (button.left + button.right) / 2, y = (button.top + button.bottom) / 2;
+        const int result = std::min({thickness(button.left, y, 1, 0), thickness(button.right - 1, y, -1, 0), thickness(x, button.top, 0, 1), thickness(x, button.bottom - 1, 0, -1)});
+        SelectObject(dc.Get(), previous);
+        return result;
+    };
+    CHECK(frame(IDC_OPEN) == 0 && frame(IDC_LIST) == 0);
+    app.Key(VK_TAB);
+    CHECK(app.Until([&] { return GetFocus() == toolbar; }));
+    CHECK(frame(IDC_OPEN) >= thick && frame(IDC_LIST) == 0);
+    PostMessageW(toolbar, WM_KEYDOWN, VK_RIGHT, 1);
+    CHECK(app.Until([&] { return SendMessageW(toolbar, TB_GETHOTITEM, 0, 0) == 1; }));
+    CHECK(frame(IDC_OPEN) == 0 && frame(IDC_LIST) >= thick);
+    app.Until([&] { return !GetUpdateRect(toolbar, nullptr, FALSE); });
+    app.Key(VK_ESCAPE);
+    app.Until([&] { return GetFocus() != toolbar; });
+    CHECK(frame(IDC_OPEN) == 0 && frame(IDC_LIST) == 0);
+}
+
+TEST(ReturnedDriveIsReadAgain)
+{
+    const Album album(1);
+    const auto missing = std::make_shared<std::atomic<bool>>(true);
+    iv::MainWindow::Options options;
+    options.readFolder = [=](const std::wstring& path, const std::stop_token& stop) {
+        if (*missing) throw iv::LoadFailure(iv::LoadError::DriveMissing, "test");
+        return iv::ReadFolder(path, stop);
+    };
+    Local app(options);
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::DriveMissing) && app.window.Settled(); }));
+    *missing = false;
+    DEV_BROADCAST_VOLUME volume{sizeof volume, DBT_DEVTYP_VOLUME};
+    const int letter = towlower(album.Path(1)[0]) - L'a';
+    volume.dbcv_unitmask = 1u << ((letter + 1) % 26);
+    SendMessageW(app.window.Handle(), WM_DEVICECHANGE, DBT_DEVICEARRIVAL, reinterpret_cast<LPARAM>(&volume)); // 別のドライブ
+    CHECK(app.window.Settled() && HasError(app.window, iv::LoadError::DriveMissing));
+    volume.dbcv_unitmask = 1u << letter;
+    SendMessageW(app.window.Handle(), WM_DEVICECHANGE, DBT_DEVICEARRIVAL, reinterpret_cast<LPARAM>(&volume));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+}
+
+TEST(FailedParentExpandsOnReload)
+{
+    const Nas nas(3);
+    nas.state->folderError = iv::LoadError::DriveMissing;
+    Local app(nas.Options());
+    app.window.OpenFolder(L"\\\\nas\\");
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::DriveMissing) && app.window.Folders().Count() == 1; }));
+    // 親の中を調べる処理は実際のフォルダーを読むので、一時フォルダーの親で確かめる
+    app.window.RemoveFolder(0);
+    const auto fail = std::make_shared<std::atomic<bool>>(true);
+    iv::MainWindow::Options options;
+    options.readFolder = [=](const std::wstring& path, const std::stop_token& stop) {
+        if (*fail) throw iv::LoadFailure(iv::LoadError::DriveMissing, "test");
+        return iv::ReadFolder(path, stop);
+    };
+    Local other(options);
+    other.window.OpenFolder(nas.album.root.Path().wstring());
+    CHECK(other.Until([&] { return HasError(other.window, iv::LoadError::DriveMissing); }));
+    *fail = false;
+    other.Key(VK_F5);
+    CHECK(other.Until([&] { return other.window.Folders().Count() == 3 && other.Shows("1.jpg") && other.window.Settled(); }));
+    CHECK(Names(other.window) == L"1 2 3 ");
+}
+
+TEST(TileButtonReloads)
+{
+    const Nas nas(5);
+    nas.state->folderError = iv::LoadError::NotFound;
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(5));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 5 && app.window.Settled(); }));
+    app.window.ShowList();
+    iv::FolderTiles& tiles = app.window.Tiles();
+    nas.state->folderError = iv::LoadError::None;
+    const RECT button = tiles.ButtonRect(3);
+    CHECK(!IsRectEmpty(&button));
+    NMITEMACTIVATE click{};
+    click.hdr = {tiles.List(), 0, static_cast<UINT>(NM_CLICK)};
+    click.iItem = 3;
+    click.ptAction = {(button.left + button.right) / 2, button.top - 20}; // ボタンの外
+    SendMessageW(tiles.Handle(), WM_NOTIFY, 0, reinterpret_cast<LPARAM>(&click));
+    CHECK(app.window.Settled());
+    click.ptAction.y = (button.top + button.bottom) / 2;
+    SendMessageW(tiles.Handle(), WM_NOTIFY, 0, reinterpret_cast<LPARAM>(&click));
+    CHECK(app.Until([&] { return app.window.FindThumbnail(3) != nullptr; }));
+    CHECK(app.window.ListShown() && app.window.Folders().At(2).error == iv::LoadError::NotFound);
+    app.Key(VK_HOME);
+    app.Key(VK_F5); // 選択中のフォルダー
+    CHECK(app.Until([&] { return app.window.FindThumbnail(0) != nullptr; }));
+    CHECK(app.window.Folders().At(1).error == iv::LoadError::NotFound);
+}
+
+TEST(ReloadAllShowsProgressAndStops)
+{
+    const Nas nas(6);
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(6));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 6 && app.window.Settled(); }));
+    app.window.ShowList();
+    RECT before{}, during{};
+    GetWindowRect(app.window.Tiles().Handle(), &before);
+    nas.state->folderStuck = true;
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"0/6 完了、失敗 0"; }));
+    GetWindowRect(app.window.Tiles().Handle(), &during);
+    RECT notice{};
+    GetWindowRect(app.window.Notices().Handle(), &notice);
+    CHECK(during.bottom <= notice.top && during.bottom < before.bottom); // 最下段を隠さない
+    SendMessageW(NoticeButton(app.window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(!app.window.Notices().Visible() && app.window.Settled());
+    GetWindowRect(app.window.Tiles().Handle(), &during);
+    CHECK_EQ(during.bottom, before.bottom);
+    for (size_t i = 0; i < 6; ++i) CHECK(app.window.Folders().At(i).status == iv::FolderStatus::Ready);
+}
+
+TEST(AllocationFailureOnReloadIsRecovered)
+{
+    const Nas nas(3);
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(3));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.Shows("1.jpg") && app.window.Settled(); }));
+    int injected = 0;
+    for (int i = 0; i < 60; ++i) {
+        nas.state->folderError = i % 3 == 1 ? iv::LoadError::AccessDenied : iv::LoadError::None;
+        const auto inject = [&](int failure, const auto& action) {
+            g_allocationsUntilFailure = failure;
+            action();
+            injected += g_allocationsUntilFailure < 0;
+            g_allocationsUntilFailure = -1;
+        };
+        if (i % 2) inject(i / 2, [&] { SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0); });
+        else {
+            SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+            inject(i / 2, [&] { // 結果を受け取る途中で失敗させる
+                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+                MSG message;
+                while (std::chrono::steady_clock::now() < until)
+                    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                        if (!app.window.PreTranslate(message)) DispatchMessageW(&message);
+            });
+        }
+        CHECK(app.Until([&] { return app.window.Settled() && app.window.State().CurrentScreen() == iv::Screen::Page; }));
+    }
+    CHECK(injected > 20);
+    nas.state->folderError = iv::LoadError::None;
+    app.window.ReloadAll();
+    CHECK(app.Until([&] { return app.window.Settled(); }));
+    for (size_t i = 0; i < 3; ++i) CHECK(app.window.Folders().At(i).status == iv::FolderStatus::Ready && app.window.Folders().At(i).error == iv::LoadError::None);
+}
+
+TEST(ReloadButtonWorksByKeyboardAndAutomation)
+{
+    const TempFolder data;
+    const Album album(2);
+    const Automation automation;
+    std::filesystem::rename(album.Path(1), album.Path(9));
+    const App app(IV_APP_PATH, data);
+    app.Drop({album.Path(1), album.Path(2)});
+    CHECK(WaitUntil([&] { return app.ViewText().find(L"フォルダーが見つかりません") == 0; }));
+    CHECK(WaitUntil([&] { return automation.Find(app.Main(), L"再読み込み") != nullptr; }));
+    CHECK(!automation.Find(app.Main(), L"すべて再読み込み")); // 一覧モードだけ
+    std::filesystem::rename(album.Path(9), album.Path(1));
+    app.Key(VK_TAB);
+    const HWND button = GetDlgItem(FindWindowExW(app.Main(), nullptr, L"ImageViewerNotice", nullptr), IDC_RELOAD);
+    PostMessageW(button, WM_KEYDOWN, VK_RETURN, 1);
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg" && app.PageText() == L"1/3"; }));
+    std::filesystem::rename(album.Path(2), album.Path(9));
+    CHECK(automation.Press(app.Bar(), L"一覧"));
+    CHECK(WaitUntil([&] { return automation.Find(app.Main(), L"すべて再読み込み") != nullptr; }));
+    CHECK(automation.Press(app.Bar(), L"すべて再読み込み"));
+    // 前の画像を残し、印と理由を付ける
+    CHECK(WaitUntil([&] { return automation.Find(app.Tiles(), L"2 (フォルダーが見つかりません。移動または削除された可能性があります)") != nullptr; }));
+    CHECK_EQ(app.Close(), 0);
 }

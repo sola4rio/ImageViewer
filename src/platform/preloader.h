@@ -49,7 +49,8 @@ public:
     Preloader& operator=(const Preloader&) = delete;
 
     // フォルダーを加える。同じ番号があれば、中身を捨てて置き換える。readThreads は、接続先ごとに最初の値を使う。
-    void SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads);
+    // previous を渡すと、ページごとに前の番号の中身を引き継ぐ。範囲外の番号なら引き継がない。その後、計画を渡し直す。
+    void SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads, const std::vector<size_t>& previous = {});
     // 処理を中止し、待たずに切り離す。
     void RemoveFolder(uint64_t id);
     void Clear();
@@ -57,7 +58,12 @@ public:
     // ids は、計画の中のフォルダーの位置に対応する番号。加えていないフォルダーのページは無視する。
     void SetPlan(const Plan& plan, const std::vector<uint64_t>& ids, Size area, uint64_t limit);
     // 失敗したページを、もう一度読む対象に戻す。
+    // 認証エラーの後は、RetryFolder を呼ぶまで、読まずに失敗させる(アカウントのロックを防ぐため)。
     void Retry(PageKey key);
+    // フォルダーのすべての失敗を取り消す。接続先も、もう一度試す。
+    void RetryFolder(uint64_t id);
+    // フォルダーの読み込みをいったん打ち切り、key のページを「中止」にする。その後、計画を渡し直す。
+    void Interrupt(PageKey key);
 
     // なければ null。大きさや画質が計画と違っていても、差し替えるまでは今あるものを返す。
     std::shared_ptr<const Image> Find(PageKey key) const;

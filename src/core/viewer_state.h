@@ -18,6 +18,8 @@ public:
     uint64_t BeginOpen(std::string folder);
     // start のページから始める。受け付けたら true。古い要求の結果なら false
     bool FinishOpen(uint64_t request, LoadError error, PageList pages, size_t start = 0);
+    // 開いているフォルダーのページを差し替え、index を表示する。samePage なら今の画像を残す。失敗の表示は、読み直しに変える
+    void Refresh(PageList pages, size_t index, bool samePage);
     // 何も開いていない状態に戻す
     void Close();
 

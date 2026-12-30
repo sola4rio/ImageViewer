@@ -53,3 +53,27 @@ TEST(ThumbnailsAreMadeOnceAndReleased)
     cache.Update({}, {100, 100}, source);
     CHECK_EQ(cache.Bytes(), 0u);
 }
+
+TEST(InvalidatedThumbnailIsRemade)
+{
+    const auto finished = std::make_shared<std::atomic<int>>(0);
+    ThumbnailCache cache([finished] { ++*finished; }, 0);
+    const auto source = [](uint8_t value) {
+        auto image = std::make_shared<Image>();
+        image->size = image->sourceSize = {8, 8};
+        image->pixels = std::make_unique<uint8_t[]>(static_cast<size_t>(image->ByteCount()));
+        std::fill_n(image->pixels.get(), image->ByteCount(), value);
+        return image;
+    };
+    const auto update = [&](uint8_t value) { cache.Update({{1, 0}}, {4, 4}, [&](PageKey) { return source(value); }); };
+    update(255);
+    CHECK(WaitUntil([&] { return !cache.TakeFinished().empty(); }));
+    const auto old = cache.Find(1);
+    update(100);
+    CHECK(cache.Find(1) == old && *finished == 1); // 同じページなら、作り直さない
+    cache.Invalidate(1);
+    CHECK(cache.Find(1) == old); // できるまでは、前のものを見せる
+    update(100);
+    CHECK(WaitUntil([&] { return !cache.TakeFinished().empty(); }));
+    CHECK(cache.Find(1) != old);
+}

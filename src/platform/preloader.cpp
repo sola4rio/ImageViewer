@@ -1,5 +1,6 @@
 #include "platform/preloader.h"
 
+#include "core/reload_queue.h"
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/location.h"
@@ -91,6 +92,8 @@ struct Preloader::Session {
         std::wstring name;
         size_t folders = 0;
         bool closed = false;
+        int threads = 1;
+        LoadError error = LoadError::None; // 接続先が使えない。読めるまで、表示中のページだけを試す
     };
     struct Folder {
         uint64_t id = 0;
@@ -149,6 +152,12 @@ struct Preloader::Session {
     bool IsCurrent(size_t index) const { return hasCurrent && index == 0; }
     bool IsCurrent(const Ref& ref) const { return hasCurrent && ref == order.front(); }
 
+    // 接続先が使えないので、読むのを見合わせている
+    bool Blocked(const Ref& ref, bool current) const
+    {
+        return !current && ref.folder->connection->error != LoadError::None && !ref.Get().file;
+    }
+
     bool PictureReady(const Entry& e, bool current) const
     {
         if (!e.picture) return false;
@@ -173,14 +182,15 @@ struct Preloader::Session {
             const Ref& ref = order[i];
             const Entry& e = ref.Get();
             const bool current = IsCurrent(i);
-            if (Complete(e, current)) continue;
+            if (Complete(e, current) || Blocked(ref, current)) continue;
             const bool mine = work == Work::Decode || ref.folder->connection.get() == connection;
             const bool unread = !e.file && !e.reading && !e.decoding;
             const bool eligible = work == Work::Read ? mine && unread : e.file && !e.decoding && e.wantDecode && !PictureReady(e, current);
             if (eligible) {
                 // 元ファイルだけで枠が埋まって展開できなくならないよう、展開の分も空いてから読む。
                 const uint64_t need = work == Work::Decode ? DecodeBytes(e) : promised + ref.Info().bytes + (e.wantDecode ? DecodeBytes(e) : 0);
-                if (current || meter->Used() + need <= limit) return ref;
+                // 表示中のページは上限の例外。ただし、手放した分の解放が済むまで待ち、超過が何枚も重ならないようにする。
+                if (meter->Used() + need <= limit || (current && garbage.empty() && !reaping)) return ref;
                 waitingForRoom = true; // 解放が進めば始められる。後ろの小さいものに先を越させない
                 if (work == Work::Decode && decoding == 0 && garbage.empty() && !reaping) MakeRoom(i);
                 return std::nullopt;
@@ -229,6 +239,7 @@ struct Preloader::Session {
     void OnFailure(const Ref& ref, LoadError error)
     {
         Entry& e = ref.Get();
+        if (IsConnectionError(error)) ref.folder->connection->error = error;
         if (error == LoadError::OutOfMemory && ++e.memoryFailures < kMaxMemoryFailures) {
             stalled = true;
             Post({Event::Kind::OutOfMemory, ref.Key()});
@@ -298,6 +309,7 @@ struct Preloader::Session {
     bool Read(const Ref& ref, std::unique_lock<std::mutex>& lock)
     {
         const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id); // 途中で外されても残す
+        if (folder->connection->error == LoadError::Authentication) return OnFailure(ref, LoadError::Authentication), true;
         ref.Get().reading = true;
         ++reading;
         ++folder->reading;
@@ -326,6 +338,7 @@ struct Preloader::Session {
         e.reading = false;
         if (closed) return true;
         if (error != LoadError::None) return OnFailure(ref, error), true;
+        folder->connection->error = LoadError::None;
         if (e.source != source) {
             e.source = source;
             Post({Event::Kind::Measured, ref.Key(), source});
@@ -490,7 +503,7 @@ void Preloader::RemoveFolder(uint64_t id)
     session_->Remove(session_, id);
 }
 
-void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads)
+void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads, const std::vector<size_t>& previous)
 {
     if (!session_) { // 使い始めるまで、スレッドを作らない
         auto session = std::make_shared<Session>();
@@ -522,6 +535,22 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
 
     Session& s = *session_;
     const std::scoped_lock lock(s.mutex);
+    size_t carried = 0;
+    if (const std::shared_ptr<Session::Folder> old = previous.empty() ? nullptr : s.FindFolder(id)) {
+        for (size_t i = 0; i < std::min(previous.size(), folder->entries->size()); ++i) {
+            if (previous[i] >= old->entries->size()) continue;
+            const Session::Entry& from = (*old->entries)[previous[i]];
+            Session::Entry& to = (*folder->entries)[i];
+            to.file = from.file;
+            to.picture = from.picture;
+            to.source = from.source;
+            to.wantFile = from.wantFile;
+            to.wantDecode = from.wantDecode;
+            to.wantReduced = from.wantReduced;
+            carried += to.file || to.picture;
+        }
+        s.order.reserve(s.order.size() + carried);
+    }
     s.Remove(session_, id);
     s.folders.reserve(s.folders.size() + 1);
     const auto existing = std::ranges::find(s.connections, name, &Session::Connection::name);
@@ -529,9 +558,10 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
         folder->connection = *existing;
     } else {
         folder->connection = std::make_shared<Session::Connection>(name);
+        folder->connection->threads = std::max(1, readThreads);
         s.connections.push_back(folder->connection);
         try {
-            for (int i = 0; i < std::max(1, readThreads); ++i) Session::Start(session_, Session::Work::Read, folder->connection);
+            for (int i = 0; i < folder->connection->threads; ++i) Session::Start(session_, Session::Work::Read, folder->connection);
         } catch (...) {
             folder->connection->closed = true;
             s.connections.pop_back();
@@ -539,7 +569,11 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
             throw;
         }
     }
+    folder->connection->error = LoadError::None;
     ++folder->connection->folders;
+    // 引き継いだものを、次の計画で手放せるようにする
+    for (size_t i = 0; carried > 0 && i < folder->entries->size(); ++i)
+        if ((*folder->entries)[i].file || (*folder->entries)[i].picture) s.order.push_back({folder.get(), i});
     s.folders.push_back(std::move(folder));
 }
 
@@ -605,6 +639,46 @@ void Preloader::Retry(PageKey key)
     session_->wake.notify_all();
 }
 
+void Preloader::RetryFolder(uint64_t id)
+{
+    if (!session_) return;
+    {
+        const std::scoped_lock lock(session_->mutex);
+        const std::shared_ptr<Session::Folder> folder = session_->FindFolder(id);
+        if (!folder) return;
+        bool failed = std::exchange(folder->connection->error, LoadError::None) != LoadError::None;
+        for (Session::Entry& e : *folder->entries) {
+            failed |= std::exchange(e.error, LoadError::None) != LoadError::None;
+            e.memoryFailures = 0;
+        }
+        if (!failed) return; // 多数のフォルダーを続けて確かめるとき、そのたびにスレッドを起こさない
+        session_->firstPending = 0;
+    }
+    session_->wake.notify_all();
+}
+
+void Preloader::Interrupt(PageKey key)
+{
+    if (!session_) return;
+    std::wstring path;
+    PageList pages;
+    int threads = 1;
+    std::vector<size_t> same;
+    {
+        const std::scoped_lock lock(session_->mutex);
+        const std::shared_ptr<Session::Folder> folder = session_->FindFolder(key.folder);
+        if (!folder || key.page >= folder->pages->size()) return;
+        path = folder->path;
+        pages = folder->pages;
+        threads = folder->connection->threads;
+        same.resize(pages->size());
+        for (size_t i = 0; i < same.size(); ++i) same[i] = i;
+    }
+    SetFolder(key.folder, std::move(path), std::move(pages), threads, same);
+    const std::scoped_lock lock(session_->mutex);
+    if (Session::Entry* e = session_->FindEntry(key); e && !e->picture) e->error = LoadError::Cancelled;
+}
+
 std::shared_ptr<const Image> Preloader::Find(PageKey key) const
 {
     if (!session_) return nullptr;
@@ -655,7 +729,7 @@ bool Preloader::Idle() const
     const Session& s = *session_;
     if (s.reading > 0 || s.decoding > 0 || s.stalled || s.reaping || !s.garbage.empty()) return false;
     for (size_t i = 0; i < s.order.size(); ++i)
-        if (!s.Complete(s.order[i].Get(), s.IsCurrent(i))) return false;
+        if (!s.Complete(s.order[i].Get(), s.IsCurrent(i)) && !s.Blocked(s.order[i], s.IsCurrent(i))) return false;
     return true;
 }
 

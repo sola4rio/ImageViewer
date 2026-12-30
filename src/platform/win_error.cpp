@@ -18,6 +18,7 @@ LoadError ClassifyError(DWORD code, LocationKind location)
     case ERROR_PASSWORD_MUST_CHANGE:
     case ERROR_INVALID_PASSWORD:
     case ERROR_NO_SUCH_USER:
+    case ERROR_SMB_GUEST_LOGON_BLOCKED:
     case ERROR_LOGON_TYPE_NOT_GRANTED: return LoadError::Authentication;
 
     case ERROR_BAD_NETPATH:

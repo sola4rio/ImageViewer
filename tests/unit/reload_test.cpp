@@ -1,0 +1,203 @@
+#include "core/folder_diff.h"
+#include "core/notice.h"
+#include "core/reload_queue.h"
+#include "test.h"
+
+using namespace iv;
+using namespace std::chrono_literals;
+
+namespace {
+
+std::vector<PageInfo> Pages(std::initializer_list<PageInfo> pages) { return pages; }
+constexpr size_t kNone = FolderDiff::kNone;
+
+using Ids = std::vector<uint64_t>;
+
+ReloadQueue Make(std::initializer_list<std::pair<uint64_t, const char*>> folders, bool shown = true)
+{
+    ReloadQueue queue;
+    for (const auto& [id, connection] : folders) queue.Add({id, connection}, false, shown);
+    return queue;
+}
+
+} // namespace
+
+TEST(DiffFindsAddedRemovedAndUpdated)
+{
+    const auto before = Pages({{"1", 10, false, 5}, {"2", 10, false, 5}, {"3", 10, false, 5}, {"4", 10, false, 5}});
+    const auto after = Pages({{"0", 10, false, 5}, {"1", 10, false, 5}, {"3", 10, false, 6}, {"4", 11, false, 5}});
+    const FolderDiff diff = CompareFolders(before, after);
+    CHECK(diff.previous == (std::vector<size_t>{kNone, 0, kNone, kNone}));
+    CHECK(!diff.same);
+}
+
+TEST(DiffOfSameFolder)
+{
+    const auto pages = Pages({{"1", 10, false, 5}, {"2", 10, false, 5}});
+    CHECK(CompareFolders(pages, pages).same);
+    CHECK(CompareFolders({}, {}).same);
+    CHECK(!CompareFolders(pages, Pages({{"1", 10, false, 5}})).same); // 末尾の削除だけ
+    CHECK(!CompareFolders(pages, {}).same);
+    // クラウドのファイルが手元に来ても、中身は変わらない。先読みの対象は変わる
+    const FolderDiff downloaded = CompareFolders(Pages({{"1", 10, true, 5}}), Pages({{"1", 10, false, 5}}));
+    CHECK(!downloaded.same && downloaded.previous == (std::vector<size_t>{0}));
+}
+
+TEST(EachConnectionIsCheckedOnceFirst)
+{
+    ReloadQueue queue = Make({{1, "nas"}, {2, "nas"}, {3, "nas"}, {4, "c:"}, {5, "c:"}});
+    CHECK(queue.TakeReady() == (Ids{1, 4})); // 接続先ごとに1件だけ確かめる
+    CHECK(queue.TakeReady().empty());
+    CHECK(queue.Finish(1, LoadError::Unreachable) == (Ids{2, 3})); // 同じ接続先の残りは試さない
+    CHECK(queue.Finish(4, LoadError::NotFound).empty()); // フォルダーがないだけなら、接続先は使える
+    CHECK(queue.TakeReady() == (Ids{5}));
+    const auto p = queue.ShownProgress();
+    CHECK(p.total == 5 && p.done == 4 && p.failed == 4);
+    CHECK(queue.Finish(5, LoadError::None).empty());
+    CHECK_EQ(queue.ShownProgress().total, 0u); // 終わったら、次は最初から数える
+}
+
+TEST(FailureAfterCheckGivesUpTheRest)
+{
+    ReloadQueue queue = Make({{1, "nas"}, {2, "nas"}, {3, "nas"}});
+    CHECK(queue.TakeReady() == (Ids{1}));
+    CHECK(queue.Finish(1, LoadError::None).empty());
+    CHECK(queue.TakeReady() == (Ids{2, 3}));
+    CHECK(queue.Finish(2, LoadError::Authentication) == (Ids{3}));
+    CHECK(!queue.Active(3));
+    CHECK(queue.Finish(3, LoadError::None).empty()); // あきらめた後に届いた結果
+    queue.Add({4, "nas"}, false, true); // 次は、もう一度1件だけ確かめる
+    queue.Add({5, "nas"}, false, true);
+    CHECK(queue.TakeReady() == (Ids{4}));
+}
+
+TEST(UrgentFolderDoesNotWait)
+{
+    ReloadQueue queue = Make({{1, "nas"}, {2, "nas"}}, false);
+    CHECK(queue.TakeReady() == (Ids{1}));
+    queue.Add({2, "nas"}, true, true); // 待っているものを、急ぐものに変える
+    CHECK(queue.TakeReady() == (Ids{2}));
+    CHECK(queue.Shown(2) && !queue.Shown(1));
+    CHECK_EQ(queue.ShownProgress().total, 1u);
+    queue.Add({1, "nas"}, true, true); // 裏での確認は応答を待っていることがあるので、始め直す
+    CHECK(queue.TakeReady() == (Ids{1}) && queue.Shown(1));
+    queue.Add({1, "nas"}, true, true); // もう一度求めても、二重に始めない
+    CHECK(queue.TakeReady().empty());
+    CHECK_EQ(queue.ShownProgress().total, 2u);
+}
+
+TEST(CancelKeepsQuietWork)
+{
+    ReloadQueue queue = Make({{1, "nas"}, {2, "nas"}, {3, "c:"}});
+    queue.Add({9, "d:"}, false, false);
+    queue.TakeReady();
+    CHECK(queue.CancelShown() == (Ids{1, 2, 3}));
+    CHECK(!queue.Active(1) && queue.Active(9));
+    CHECK_EQ(queue.ShownProgress().total, 0u);
+    CHECK(queue.Cancel(9) && !queue.Cancel(9));
+    queue.Add({2, "nas"}, false, true); // 中止した後も、もう一度始められる
+    CHECK(queue.TakeReady() == (Ids{2}));
+}
+
+TEST(CancelledCheckLetsNextOneStart)
+{
+    ReloadQueue queue = Make({{1, "nas"}, {2, "nas"}});
+    CHECK(queue.TakeReady() == (Ids{1}));
+    queue.Cancel(1); // 確認中のフォルダーを一覧から外した
+    CHECK(queue.TakeReady() == (Ids{2}));
+    const auto p = queue.ShownProgress();
+    CHECK(p.total == 1 && p.done == 0);
+}
+
+TEST(RetriesAreLimited)
+{
+    const auto start = std::chrono::steady_clock::time_point{} + 100s;
+    RetrySchedule retry;
+    retry.Failed({1, "nas"}, LoadError::Unreachable, start);
+    retry.Failed({2, "nas"}, LoadError::Unreachable, start); // 同じ接続先は、まとめて1回と数える
+    CHECK(retry.Pending() && retry.TakeDue(start + 1900ms).empty());
+    CHECK_EQ(retry.TakeDue(start + 2s).size(), 2u);
+    CHECK(!retry.Pending());
+    retry.Failed({1, "nas"}, LoadError::Unreachable, start + 3s);
+    CHECK(retry.TakeDue(start + 7900ms).empty());
+    CHECK_EQ(retry.TakeDue(start + 8s).size(), 1u);
+    retry.Failed({1, "nas"}, LoadError::Unreachable, start + 9s);
+    CHECK(!retry.Pending()); // 2回であきらめる
+    retry.Reset("nas"); // 利用者が再読み込みしたら、また2回試す
+    retry.Failed({1, "nas"}, LoadError::Unreachable, start + 20s);
+    CHECK(retry.Pending());
+}
+
+TEST(OnlyTemporaryFailuresAreRetried)
+{
+    CHECK(RetryDelay(LoadError::Unreachable, 0) == 2s && RetryDelay(LoadError::Unreachable, 1) == 5s && !RetryDelay(LoadError::Unreachable, 2));
+    CHECK(RetryDelay(LoadError::InUse, 0) == 2s && !RetryDelay(LoadError::InUse, 1));
+    for (const LoadError error : {LoadError::None, LoadError::Authentication, LoadError::DriveMissing, LoadError::Download, LoadError::AccessDenied,
+                                  LoadError::NotFound, LoadError::ReadFailed, LoadError::BadImage, LoadError::Cancelled})
+        CHECK(!RetryDelay(error, 0)); // 認証エラーを繰り返すと、アカウントがロックされる
+}
+
+TEST(SuccessStopsRetryOfThatFolder)
+{
+    const auto start = std::chrono::steady_clock::time_point{} + 100s;
+    RetrySchedule retry;
+    retry.Failed({1, "c:"}, LoadError::InUse, start);
+    retry.Succeeded({2, "c:"}); // ほかのフォルダーの成功では、取り消さない
+    CHECK(retry.Pending());
+    retry.Succeeded({1, "c:"});
+    CHECK(!retry.Pending());
+}
+
+TEST(NoticeForViewer)
+{
+    NoticeState s;
+    s.registered = true;
+    s.screen = Screen::Page;
+    CHECK(MakeNotice(s) == Notice{});
+    s.folderError = LoadError::Unreachable; // 前の内容を表示し続けている
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Reason, LoadError::Unreachable, false, true, false, false}));
+    s.folderError = LoadError::Authentication;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Reason, LoadError::Authentication, false, true, true, false}));
+    s.reloading = true;
+    s.progress = {0, 1, 0};
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Reloading, LoadError::None, false, false, false, true}));
+    s.progress = {3, 9, 1};
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Progress, LoadError::None, false, false, false, true}));
+}
+
+TEST(NoticeForErrorAndLoading)
+{
+    NoticeState s;
+    s.screen = Screen::Error;
+    s.pageError = LoadError::NoImages;
+    CHECK(MakeNotice(s) == Notice{}); // 一覧にないフォルダーは、読み直せない
+    s.registered = true;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::None, LoadError::None, true, true, false, false}));
+    s.pageError = LoadError::Authentication;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::None, LoadError::None, true, true, true, false}));
+    s.screen = Screen::Loading;
+    CHECK(MakeNotice(s) == Notice{}); // めくるたびにボタンを点滅させない
+    s.waitingForFolder = true;
+    CHECK(MakeNotice(s) == Notice{}); // 「読み込み中」を出すまでは待つ
+    s.loadingShown = true;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::None, LoadError::None, true, false, false, true}));
+    s.waitingForFolder = false;
+    CHECK(MakeNotice(s) == Notice{});
+    s.slow = true;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::None, LoadError::None, true, false, false, true}));
+}
+
+TEST(NoticeForList)
+{
+    NoticeState s;
+    s.list = true;
+    s.screen = Screen::Error;
+    s.pageError = LoadError::NotFound;
+    s.registered = true;
+    CHECK(MakeNotice(s) == Notice{}); // タイルに理由が出る
+    s.signInNeeded = true;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Reason, LoadError::Authentication, false, false, true, false}));
+    s.reloading = true;
+    s.progress = {0, 12, 0};
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Progress, LoadError::None, false, false, false, true}));
+}

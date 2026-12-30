@@ -20,13 +20,15 @@ public:
     struct Tile {
         std::wstring name;
         std::wstring path;    // ツールチップに出す
-        std::wstring message; // 画像の代わりに出す文。読み上げにも使う
+        std::wstring message; // 画像の代わりに出す文。画像があれば、印だけを付ける。読み上げにも使う
         std::shared_ptr<const Image> picture; // なければ null
+        std::wstring action; // タイルの中に出すボタンの文字。空なら出さない
     };
     struct Handler {
         std::function<Tile(size_t index)> tile;
         std::function<void(size_t index)> open;
         std::function<void(size_t index)> remove;
+        std::function<void(size_t index)> action; // タイルの中のボタンが押された
         // before の前に移す。移した後の位置を返す
         std::function<size_t(size_t from, size_t before)> move;
         // 見えている範囲か選択が変わった
@@ -47,6 +49,8 @@ public:
     ListPosition Visible() const;
     // 余白を含む、タイル1つ分の範囲
     RECT CellRect(size_t index) const;
+    // タイルの中のボタンの範囲。狭くて置けなければ空
+    RECT ButtonRect(size_t index) const;
     Size PictureSize() const { return layout_.picture; }
 
     HWND List() const { return list_; }

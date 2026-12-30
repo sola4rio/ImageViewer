@@ -478,6 +478,29 @@ TEST(LimitIsSharedByFolders)
     CHECK(WaitUntil([&] { return p.UsedBytes() == 0 && p.Idle(); }));
 }
 
+// 解放に時間がかかっている間に次々とページを変えると、上限の例外が何枚分も重なっていた
+TEST(CurrentPagesDoNotPileUpOverLimit)
+{
+    constexpr Size kLarge{5600, 5600};
+    constexpr uint64_t kBytes = 5600ull * 5600 * 4;
+    auto f = Fake();
+    f.measure = [](std::span<const uint8_t>) { return Size{5600, 5600}; };
+    f.decode = [](std::span<const uint8_t> file, Size target) {
+        Image image;
+        image.size = image.sourceSize = target;
+        image.pixels = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(image.ByteCount()));
+        if (file[0] == 0) std::fill_n(image.pixels.get(), image.ByteCount(), uint8_t{1}); // 最初の1枚だけ、解放に時間がかかる
+        return image;
+    };
+    Single p(kIgnore, f, 2);
+    p.SetFolder(L"C:\\x", Pages(10), 1);
+    for (size_t page = 0; page < 10; ++page) {
+        p.SetPlan(Items({page}), kLarge, kBytes);
+        CHECK(WaitUntil([&] { return p.Find(page) != nullptr; }));
+    }
+    CHECK(p.PeakBytes() <= 2 * kBytes + kFile);
+}
+
 TEST(RapidFolderChangesAreSafe)
 {
     Preloader p(kIgnore, Fake(), 8);
@@ -500,4 +523,103 @@ TEST(ConnectionNames)
     CHECK_EQ(ConnectionName(L"\\\\?\\UNC\\Nas\\a"), std::wstring(L"\\\\nas"));
     CHECK_EQ(ConnectionName(L"c:\\a"), std::wstring(L"c:"));
     CHECK_EQ(ConnectionName(L"\\\\?\\C:\\a"), std::wstring(L"c:"));
+}
+TEST(ChangedFolderKeepsUnchangedPages)
+{
+    const auto log = std::make_shared<Log>();
+    Preloader p(kIgnore, Fake(log), 2);
+    p.SetFolder(1, L"C:\\x", Pages(4), 2);
+    p.SetPlan({{Item(0, 0, true), Item(0, 1, true), Item(0, 2, true)}, true}, {1}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Idle(); }));
+    const auto first = p.Find({1, 0});
+    log->decoded.clear();
+    // 0 はそのまま、1 は更新、2 は末尾へ移った
+    p.SetFolder(1, L"C:\\x", Pages(3), 2, {0, SIZE_MAX, 2});
+    CHECK(p.Find({1, 0}) == first && !p.Find({1, 1}) && p.Find({1, 2})); // 計画を渡す前から表示できる
+    p.SetPlan({{Item(0, 0), Item(0, 1)}, true}, {1}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Idle() && p.UsedBytes() == 2 * kDecoded; })); // 計画にない引き継ぎ分は手放す
+    CHECK(log->Decoded() == std::vector<int>{1} && p.Find({1, 0}) == first && !p.Find({1, 2}));
+}
+
+TEST(DeadConnectionIsNotReadRepeatedly)
+{
+    // 切断中に全部のページを試すと、1件ごとに長い待ちが起きる
+    const auto dead = std::make_shared<std::atomic<bool>>(true);
+    const auto reads = std::make_shared<std::atomic<int>>(0);
+    auto f = Fake();
+    f.read = [=, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        if (path.starts_with(L"\\\\nas")) {
+            ++*reads;
+            if (*dead) throw LoadFailure(LoadError::Unreachable, "test");
+        }
+        return read(path, stop);
+    };
+    Preloader p(kIgnore, f, 2);
+    p.SetFolder(1, L"\\\\nas\\a", Pages(50), 2);
+    p.SetFolder(2, L"C:\\x", Pages(3), 2);
+    const auto plan = [&](size_t current) {
+        Plan plan{{Item(0, current)}, true};
+        for (size_t i = 0; i < 50; ++i) if (i != current) plan.items.push_back(Item(0, i));
+        plan.items.push_back(Item(1, 0));
+        p.SetPlan(plan, {1, 2}, kArea, kPlenty);
+    };
+    plan(0);
+    CHECK(WaitUntil([&] { return p.Idle() && p.Find({2, 0}); })); // ほかの接続先は続ける
+    CHECK(p.Error({1, 0}) == LoadError::Unreachable && *reads <= 4);
+    plan(7); // 表示しようとしたページは試す
+    CHECK(WaitUntil([&] { return p.Error({1, 7}) == LoadError::Unreachable; }));
+    *dead = false;
+    p.Retry({1, 7});
+    CHECK(WaitUntil([&] { return p.Idle() && p.Find({1, 7}) && p.Find({1, 40}); })); // 読めたら、残りも再開する
+    CHECK(p.Error({1, 0}) == LoadError::Unreachable);
+    p.RetryFolder(1);
+    CHECK(WaitUntil([&] { return p.Find({1, 0}) != nullptr; }));
+}
+
+TEST(AuthenticationFailureIsNotRepeated)
+{
+    const auto reads = std::make_shared<std::atomic<int>>(0);
+    auto f = Fake();
+    f.read = [=](const std::wstring&, const std::stop_token&) -> FileBytes {
+        ++*reads;
+        throw LoadFailure(LoadError::Authentication, "test");
+    };
+    Single p(kIgnore, f, 1);
+    p.SetFolder(L"\\\\nas\\a", Pages(5), 1);
+    for (size_t page = 0; page < 5; ++page) {
+        p.SetPlan(Items({page}), kArea, kPlenty);
+        p.Retry(page);
+        CHECK(WaitUntil([&] { return p.Error(page) == LoadError::Authentication; }));
+    }
+    CHECK_EQ(reads->load(), 1); // めくるたびに試すと、アカウントがロックされる
+    p.RetryFolder(1);
+    CHECK(WaitUntil([&] { return *reads == 2; }));
+}
+
+TEST(InterruptedPageGivesUpStuckRead)
+{
+    const auto started = std::make_shared<Event>(), release = std::make_shared<Event>();
+    const auto stuck = std::make_shared<std::atomic<bool>>(true);
+    auto f = Fake();
+    f.read = [=, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        if (stuck->exchange(false)) {
+            started->Set();
+            release->Wait();
+            throw LoadFailure(LoadError::ReadFailed, "late");
+        }
+        return read(path, stop);
+    };
+    Single p(kIgnore, f, 1);
+    p.SetFolder(L"\\\\nas\\a", Pages(3), 1);
+    p.SetPlan(Items({0, 1}), kArea, kPlenty);
+    CHECK(started->Wait());
+    p.Interrupt({1, 0});
+    CHECK(p.Error(0) == LoadError::Cancelled);
+    p.SetPlan(Items({0, 1}), kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Find(1) != nullptr; })); // 応答を待っているスレッドの代わりが読む
+    p.Retry(0);
+    CHECK(WaitUntil([&] { return p.Find(0) != nullptr; }));
+    release->Set();
+    std::this_thread::sleep_for(50ms);
+    CHECK(p.Find(0) && p.Error(0) == LoadError::None); // 遅れて届いた結果は捨てる
 }

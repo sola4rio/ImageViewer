@@ -410,6 +410,179 @@ void Folders(const std::vector<std::wstring>& folders)
     Judge("handle growth", growth(&Sample::handles), 3, "handles");
 }
 
+// 再読み込みと、応答しない保存場所。\\nas\名前 を parent の中のフォルダーに読み替え、途中から応答を止める。
+void Reload(const fs::path& parent, size_t count)
+{
+    struct Place {
+        std::wstring root;
+        std::atomic<bool> stuck = false;
+        const UniqueHandle release{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        std::wstring Answer(const std::wstring& path) const
+        {
+            if (stuck) WaitForSingleObject(release.Get(), 60000); // 中止の要求にも応じない、最も悪い場合
+            return root + path.substr(5);
+        }
+    };
+    const auto place = std::make_shared<Place>();
+    place->root = parent.wstring();
+    std::vector<std::wstring> paths;
+    for (const std::wstring& folder : Subfolders(parent, count)) paths.push_back(L"\\\\nas\\" + fs::path(folder).filename().wstring());
+    MainWindow::Options options;
+    options.readFolder = [place](const std::wstring& path, const std::stop_token& stop) { return ReadFolder(place->Answer(path), stop); };
+    options.pageFunctions.read = [place](const std::wstring& path, const std::stop_token& stop) { return ReadImageFile(place->Answer(path), stop); };
+    std::vector<double> move, flip, list, select, cancel, cancelPage;
+    const auto session = std::make_unique<Session>(options);
+    {
+        MainWindow& window = session->Window();
+        FolderTiles& tiles = window.Tiles();
+        std::optional<Clock::time_point> drawn;
+        tiles.SetPaintObserver([&] { if (!drawn) drawn = Clock::now(); });
+        const auto wait = [&](const char* what, auto condition) {
+            if (!session->Until(condition, std::chrono::seconds(20))) throw std::runtime_error(std::string("timed out: ") + what);
+        };
+        window.OpenFolders(paths);
+        wait("all folders", [&] { return window.Folders().Count() == paths.size() && window.Settled(); });
+
+        struct Sample { double mb; DWORD gdi, user, handles; };
+        std::vector<Sample> samples;
+        std::vector<double> reload;
+        const int rounds = count > 100 ? 10 : 100;
+        const StallWatch stall(window.Handle());
+        for (int i = 0; i < rounds; ++i) {
+            const auto begin = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+            wait("reload starts", [&] { return !window.Settled(); });
+            wait("reload", [&] { return window.Settled(); });
+            reload.push_back(Ms(Clock::now() - begin));
+            Sample s{PrivateMb() - static_cast<double>(window.Preload().UsedBytes()) / (1 << 20), GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+                     GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS), 0};
+            GetProcessHandleCount(GetCurrentProcess(), &s.handles);
+            samples.push_back(s);
+        }
+        printf("     reload %zu folders: n=%zu median %.0f p95 %.0f max %.0f ms\n", paths.size(), reload.size(), Percentile(reload, 50),
+               Percentile(reload, 95), Percentile(reload, 100));
+        Expect("no folder failed", [&] {
+            for (size_t i = 0; i < window.Folders().Count(); ++i)
+                if (window.Folders().At(i).error != LoadError::None) return false;
+            return true;
+        }());
+        Judge("longest UI stall while reloading", stall.Longest(), 50, "ms");
+        if (rounds >= 100) {
+            const auto growth = [&samples](auto field) {
+                std::vector<double> early, late;
+                for (size_t i = 10; i < 30; ++i) early.push_back(static_cast<double>(samples[i].*field));
+                for (size_t i = 80; i < 100; ++i) late.push_back(static_cast<double>(samples[i].*field));
+                return Percentile(late, 50) - Percentile(early, 50);
+            };
+            Judge("other private bytes growth over 70 reloads", growth(&Sample::mb), 5, "MB");
+            Judge("GDI growth", growth(&Sample::gdi), 0, "objects");
+            Judge("USER growth", growth(&Sample::user), 0, "objects");
+            Judge("handle growth", growth(&Sample::handles), 3, "handles");
+        }
+    }
+    {
+        MainWindow& window = session->Window();
+        FolderTiles& tiles = window.Tiles();
+        std::optional<Clock::time_point> drawn;
+        tiles.SetPaintObserver([&] { if (!drawn) drawn = Clock::now(); });
+        const auto wait = [&](const char* what, auto condition) {
+            if (!session->Until(condition, std::chrono::seconds(20))) throw std::runtime_error(std::string("timed out: ") + what);
+        };
+        puts("     the location stops responding");
+        place->stuck = true;
+        const StallWatch stall(window.Handle());
+        const auto button = [&]() -> HWND {
+            const HWND found = GetDlgItem(window.Notices().Handle(), IDC_CANCEL_LOADING);
+            return IsWindowVisible(found) ? found : nullptr;
+        };
+        const auto key = [&](std::vector<double>& times, WPARAM code) {
+            wait("idle view", [&] { return !GetUpdateRect(window.View().Handle(), nullptr, FALSE); });
+            const ViewerState& state = window.State();
+            const std::string folder = state.Folder();
+            const size_t page = state.Position().Index();
+            // 用意できていれば画像、なければ「読み込み中」が表示されるまで。同じ画像に戻ると描画されないので、表示の内容で判断する
+            // 直前の画像を描き直すことがあるので、最後の描画までを測る
+            std::optional<Clock::time_point> last;
+            session->observer = [&last](bool, Clock::time_point now) { last = now; };
+            const auto begin = Clock::now();
+            session->Key(code);
+            wait("reaction", [&] {
+                if (state.Folder() == folder && state.Position().Index() == page) return false;
+                wchar_t line[100]{};
+                GetWindowTextW(window.View().Handle(), line, 100);
+                const bool image = std::wstring_view(line).ends_with(L".jpg");
+                return image == (state.CurrentScreen() == Screen::Page) && !GetUpdateRect(window.View().Handle(), nullptr, FALSE);
+            });
+            session->observer = nullptr;
+            times.push_back(Ms(last.value_or(Clock::now()) - begin));
+        };
+        for (int i = 0; i < 30; ++i) {
+            // すべて再読み込みを始めたまま操作し、中止する
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+            wait("cancel button", [&] { return button() != nullptr; });
+            key(move, i % 2 ? VK_UP : VK_DOWN);
+            key(flip, VK_RIGHT);
+            key(flip, VK_LEFT);
+            drawn.reset();
+            auto begin = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_LIST, 0);
+            wait("list", [&] { return drawn.has_value(); });
+            list.push_back(Ms(*drawn - begin));
+            wait("idle list", [&] { return !GetUpdateRect(tiles.List(), nullptr, FALSE); });
+            drawn.reset();
+            begin = Clock::now();
+            PostMessageW(tiles.List(), WM_KEYDOWN, i % 2 ? VK_LEFT : VK_RIGHT, 1);
+            wait("select", [&] { return drawn.has_value(); });
+            select.push_back(Ms(*drawn - begin));
+            wait("cancel button in the list", [&] { return button() != nullptr; });
+            begin = Clock::now();
+            PostMessageW(button(), BM_CLICK, 0, 0);
+            wait("reload is cancelled", [&] { return button() == nullptr; });
+            cancel.push_back(Ms(Clock::now() - begin));
+            PostMessageW(tiles.List(), WM_KEYDOWN, VK_RETURN, 1);
+            wait("view", [&] { return !window.ListShown(); });
+        }
+        JudgeTimes("unresponsive: move to the next folder", move, 100);
+        JudgeTimes("unresponsive: flip, first paint", flip, 100);
+        JudgeTimes("unresponsive: open the list", list, 300);
+        JudgeTimes("unresponsive: select in the list", select, 100);
+        JudgeTimes("unresponsive: cancel reloading", cancel, 1000);
+        Judge("unresponsive: longest UI stall", stall.Longest(), 50, "ms");
+        Judge("peak memory without preloading", session->OtherPeakMb(), 300, "MB");
+        tiles.SetPaintObserver(nullptr);
+    }
+    {
+        // 先読みのない状態で開き、読めないページの読み込みを中止する
+        MainWindow::Options slow = options;
+        slow.slowDelay = std::chrono::milliseconds(150); // 中止のボタンが出るまで、毎回10秒待たない
+        const auto fresh = std::make_shared<Place>();
+        fresh->root = place->root;
+        slow.readFolder = [fresh](const std::wstring& path, const std::stop_token& stop) { return ReadFolder(fresh->root + path.substr(5), stop); };
+        slow.pageFunctions.read = [fresh](const std::wstring& path, const std::stop_token& stop) { return ReadImageFile(fresh->Answer(path), stop); };
+        fresh->stuck = true;
+        auto other = std::make_unique<Session>(slow);
+        MainWindow& window = other->Window();
+        window.OpenFolders({paths.front()});
+        for (int i = 0; i < 30; ++i) {
+            const auto button = [&] { return GetDlgItem(window.Notices().Handle(), IDC_CANCEL_LOADING); };
+            if (!other->Until([&] { return window.State().CurrentScreen() == Screen::Loading && IsWindowVisible(button()); }, std::chrono::seconds(20)))
+                throw std::runtime_error("timed out: loading page");
+            const auto begin = Clock::now();
+            PostMessageW(button(), BM_CLICK, 0, 0);
+            if (!other->Until([&] { return window.State().CurrentScreen() == Screen::Error; }, std::chrono::seconds(20)))
+                throw std::runtime_error("timed out: cancel page");
+            cancelPage.push_back(Ms(Clock::now() - begin));
+            other->Key(i % 2 ? VK_LEFT : VK_RIGHT);
+        }
+        JudgeTimes("unresponsive: cancel loading a page", cancelPage, 1000);
+        const auto begin = Clock::now();
+        other.reset();
+        Judge("unresponsive: close", Ms(Clock::now() - begin), 1000, "ms");
+        SetEvent(fresh->release.Get());
+    }
+    SetEvent(place->release.Get());
+}
+
 // キーを押し続けたときと同じ間隔で入力を送る。
 class KeyRepeat {
 public:
@@ -688,6 +861,7 @@ int wmain(int argc, wchar_t** argv)
         if (command == L"startup") Startup(argv[2], argc == 5 ? Subfolders(argv[3], static_cast<size_t>(_wtoi(argv[4]))) : std::vector<std::wstring>{});
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));
+        else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));
         else if (command == L"flip") Flip(argv[2]);
         else if (command == L"cycles") Cycles(argv[2]);
         else if (command == L"large" && argc == 4) Large(argv[2], _wtoi(argv[3]));
@@ -698,7 +872,7 @@ int wmain(int argc, wchar_t** argv)
             Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
-            fputs("usage: perf startup <exe> [<parent folder> <folders>] | folders <parent folder> <folders> | manyfolders <work folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
+            fputs("usage: perf startup <exe> [<parent folder> <folders>] | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
                   "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
             return 2;
         }

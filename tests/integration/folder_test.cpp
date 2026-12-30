@@ -1,4 +1,5 @@
 #include "core/utf8.h"
+#include "core/folder_diff.h"
 #include "platform/folder_reader.h"
 #include "platform/natural_order.h"
 #include "platform/win_error.h"
@@ -83,6 +84,16 @@ TEST(LocationProperties)
     CHECK(local == 8 || local == 2 || local == 4);
     const MemoryStatus memory = GetMemoryStatus();
     CHECK(memory.installed > memory.available && memory.available > 0);
+}
+
+TEST(ReadFolderDetectsOverwrite)
+{
+    const TempFolder folder;
+    const std::wstring path = folder.Write(L"1.jpg", std::vector<uint8_t>(10));
+    const auto before = ReadFolder(folder.Path().wstring(), {});
+    CHECK(before[0].modified != 0 && CompareFolders(before, ReadFolder(folder.Path().wstring(), {})).same);
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(2)); // 大きさは同じ
+    CHECK(!CompareFolders(before, ReadFolder(folder.Path().wstring(), {})).same);
 }
 
 TEST(ReadFolderEmpty)

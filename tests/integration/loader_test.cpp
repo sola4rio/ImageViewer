@@ -1,5 +1,7 @@
 #include "platform/handles.h"
 #include "platform/page_loader.h"
+#include "platform/sign_in.h"
+#include "platform/win_error.h"
 #include "sample_image.h"
 #include "temp_folder.h"
 #include "test.h"
@@ -193,4 +195,29 @@ TEST(LoaderFindsSubfoldersWithImages)
     CHECK(single.size() == 1 && single[0].pages && single[0].pages->size() == 1 && single[0].path == parent.Path().wstring());
     const auto none = open(3, (parent.Path() / L"empty").wstring());
     CHECK(none.size() == 1 && none[0].error == LoadError::NoImages);
+}
+TEST(LoaderUsesGivenFolderReader)
+{
+    const Signal signal;
+    PageLoader loader(signal.Notify(), LoadImageFile, [](const std::wstring& path, const std::stop_token&) -> std::vector<PageInfo> {
+        if (path.starts_with(L"\\\\nas")) throw LoadFailure(LoadError::Authentication, "test");
+        return {{"1.jpg", 1}};
+    });
+    loader.OpenFolder(1, L"\\\\nas\\a", {true, true});
+    CHECK(signal.Wait());
+    auto folders = loader.TakeFolders();
+    CHECK(folders.size() == 1 && folders[0].error == LoadError::Authentication);
+    loader.OpenFolder(2, L"C:\\a");
+    CHECK(signal.Wait());
+    folders = loader.TakeFolders();
+    CHECK(folders.size() == 1 && folders[0].pages && folders[0].pages->size() == 1);
+}
+
+TEST(ShareNames)
+{
+    CHECK(ShareName(L"\\\\nas\\photos\\2026\\a") == L"\\\\nas\\photos");
+    CHECK(ShareName(L"\\\\nas\\photos") == L"\\\\nas\\photos");
+    CHECK(ShareName(L"\\\\?\\UNC\\nas\\photos\\a") == L"\\\\nas\\photos");
+    CHECK(ShareName(L"C:\\photos").empty()); // ネットワークドライブではない
+    CHECK(SignIn(nullptr, L"C:\\photos") == SignInResult::Failed);
 }

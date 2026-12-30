@@ -16,18 +16,20 @@ constexpr UINT_PTR kScrollTimer = 1;
 constexpr UINT kScrollIntervalMs = 100;
 constexpr int kScrollEdge = 40; // 96 DPI 基準。並べ替え中に、上下の端からこの範囲で自動スクロールする
 constexpr int kMarkWidth = 4;
+constexpr int kButtonWidth = 96, kButtonHeight = 28, kBadgeSize = 24;
 
 struct Palette {
-    COLORREF background, tile, text, selected, selectedText, inactive, mark;
+    COLORREF background, tile, text, selected, selectedText, inactive, mark, button, buttonText;
 };
 
 Palette CurrentPalette()
 {
     if (HighContrast()) {
         const COLORREF window = GetSysColor(COLOR_WINDOW), highlight = GetSysColor(COLOR_HIGHLIGHT);
-        return {window, window, GetSysColor(COLOR_WINDOWTEXT), highlight, GetSysColor(COLOR_HIGHLIGHTTEXT), highlight, highlight};
+        return {window, window, GetSysColor(COLOR_WINDOWTEXT), highlight, GetSysColor(COLOR_HIGHLIGHTTEXT), highlight, highlight,
+                GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT)};
     }
-    return {kDarkBackground, RGB(48, 48, 48), kDarkText, RGB(0, 95, 184), RGB(255, 255, 255), RGB(80, 80, 80), RGB(255, 200, 0)};
+    return {kDarkBackground, RGB(48, 48, 48), kDarkText, RGB(0, 95, 184), RGB(255, 255, 255), RGB(80, 80, 80), RGB(255, 200, 0), RGB(225, 225, 225), RGB(0, 0, 0)};
 }
 
 void Fill(HDC dc, const RECT& r, COLORREF color)
@@ -168,6 +170,16 @@ RECT FolderTiles::CellRect(size_t index) const
     return {left, icon.top, left + width, icon.top + static_cast<LONG>(layout_.cell.height)};
 }
 
+RECT FolderTiles::ButtonRect(size_t index) const
+{
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    const LONG width = ScaleForDpi(kButtonWidth, dpi), height = ScaleForDpi(kButtonHeight, dpi);
+    if (static_cast<LONG>(layout_.picture.height) < 2 * height || static_cast<LONG>(layout_.picture.width) < width) return {};
+    const RECT cell = CellRect(index);
+    const LONG left = (cell.left + cell.right - width) / 2, bottom = cell.top + layout_.margin + static_cast<LONG>(layout_.picture.height);
+    return {left, bottom - height, left + width, bottom};
+}
+
 ListPosition FolderTiles::Visible() const
 {
     if (count_ == 0 || layout_.cell.height == 0) return {};
@@ -239,6 +251,17 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
     case LVN_BEGINDRAG:
         if (const int index = reinterpret_cast<const NMLISTVIEW*>(lParam)->iItem; valid(index)) BeginDrag(static_cast<size_t>(index));
         return 0;
+    case NM_CLICK: {
+        const POINT at = reinterpret_cast<const NMITEMACTIVATE*>(lParam)->ptAction;
+        const ListPosition visible = Visible();
+        for (size_t i = visible.first; i < visible.first + visible.count; ++i) {
+            const RECT button = ButtonRect(i);
+            if (!PtInRect(&button, at)) continue;
+            if (!handler_.tile(i).action.empty()) handler_.action(i);
+            break;
+        }
+        return 0;
+    }
     case LVN_ITEMACTIVATE: // ダブルクリックか Enter
         if (const int index = reinterpret_cast<const NMITEMACTIVATE*>(lParam)->iItem; valid(index)) handler_.open(static_cast<size_t>(index));
         return 0;
@@ -285,15 +308,33 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
     const HGDIOBJ previous = SelectObject(dc, font_.Get());
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, selected ? palette.selectedText : palette.text);
+    const RECT button = tile.action.empty() ? RECT{} : ButtonRect(index);
     if (tile.picture) {
         DrawPicture(dc, area, *tile.picture);
+        if (!tile.message.empty()) { // 前の内容を表示している
+            const int size = ScaleForDpi(kBadgeSize, GetDpiForWindow(hwnd_));
+            RECT badge{area.right - size, area.top, area.right, area.top + size};
+            Fill(dc, badge, palette.button);
+            SetTextColor(dc, palette.buttonText);
+            DrawTextW(dc, L"!", 1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SetTextColor(dc, selected ? palette.selectedText : palette.text);
+        }
     } else if (!tile.message.empty()) {
         // 複数行の文字は、高さを測ってから上下の中央に置く。
-        RECT text = area;
+        RECT room = area;
+        if (!IsRectEmpty(&button)) room.bottom = button.top - margin / 2;
+        RECT text = room;
         DrawTextW(dc, tile.message.c_str(), -1, &text, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
-        RECT place = area;
-        place.top += std::max(0L, (area.bottom - area.top - (text.bottom - text.top)) / 2);
+        RECT place = room;
+        place.top += std::max(0L, (room.bottom - room.top - (text.bottom - text.top)) / 2);
         DrawTextW(dc, tile.message.c_str(), -1, &place, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    if (!IsRectEmpty(&button)) {
+        RECT face = button;
+        Fill(dc, face, palette.button);
+        SetTextColor(dc, palette.buttonText);
+        DrawTextW(dc, tile.action.c_str(), -1, &face, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SetTextColor(dc, selected ? palette.selectedText : palette.text);
     }
     RECT caption{area.left, area.bottom, area.right, area.bottom + layout_.caption};
     DrawTextW(dc, tile.name.c_str(), -1, &caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);

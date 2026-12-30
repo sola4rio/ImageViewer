@@ -2,6 +2,7 @@
 
 #include "core/layout.h"
 #include "ui/resource.h"
+#include "ui/theme.h"
 
 #include <algorithm>
 #include <iterator>
@@ -17,7 +18,7 @@ constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み
 constexpr int kExitFullscreenIcon = 4;
 
 class SelectScope {
@@ -158,13 +159,14 @@ void BottomBar::Rebuild()
         b.fsStyle = BTNS_SEP;
         return b;
     };
-    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
+    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), reload = LoadText(IDS_RELOAD_ALL), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
                        zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
                        full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
     const TBBUTTON buttons[] = {
         button(0, IDC_OPEN, open),
         button(7, IDC_LIST, list),
+        button(8, IDC_RELOAD_ALL, reload),
         space(gap, 0),
         button(1, IDC_PREVIOUS, previous),
         space(widthOf(L"000000/000000") + 2 * gap, kPageCommand),
@@ -186,6 +188,7 @@ void BottomBar::Rebuild()
     };
     pageLabel_ = label(page_); // 読み上げの順になるよう、画面の並びどおりに作る
     zoomLabel_ = label(zoom_);
+    SendMessageW(toolbar_, TB_HIDEBUTTON, IDC_RELOAD_ALL, !reloadAll_);
     Enable(IDC_LIST, canOpenList_);
     Enable(IDC_PREVIOUS, canMoveBack_);
     Enable(IDC_NEXT, canMoveForward_);
@@ -250,6 +253,14 @@ void BottomBar::SetList(bool canOpen)
     canOpenList_ = canOpen;
 }
 
+void BottomBar::SetReloadAll(bool visible)
+{
+    if (visible == reloadAll_) return;
+    reloadAll_ = visible;
+    SendMessageW(toolbar_, TB_HIDEBUTTON, IDC_RELOAD_ALL, !visible);
+    Center();
+}
+
 void BottomBar::SetFullscreen(bool fullscreen)
 {
     fullscreen_ = fullscreen;
@@ -278,6 +289,17 @@ std::optional<LRESULT> BottomBar::OnMessage(UINT message, WPARAM wParam, LPARAM 
         GetClientRect(hwnd_, &client);
         FillRect(reinterpret_cast<HDC>(wParam), &client, GetSysColorBrush(COLOR_BTNFACE));
         return 1;
+    }
+    case WM_NOTIFY: {
+        const auto& header = *reinterpret_cast<const NMHDR*>(lParam);
+        if (header.hwndFrom != toolbar_ || header.code != NM_CUSTOMDRAW) return std::nullopt;
+        const NMCUSTOMDRAW& draw = reinterpret_cast<const NMTBCUSTOMDRAW*>(lParam)->nmcd;
+        if (draw.dwDrawStage == CDDS_PREPAINT) return HasFocus() ? CDRF_NOTIFYITEMDRAW : CDRF_DODEFAULT;
+        if (draw.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYPOSTPAINT;
+        // キーボードで選んでいるボタンは、標準の色の変化が淡いので、太い枠で示す。
+        if (draw.dwDrawStage == CDDS_ITEMPOSTPAINT && (draw.uItemState & CDIS_HOT))
+            DrawFrame(draw.hdc, draw.rc, ScaleForDpi(kFocusFrameWidth, GetDpiForWindow(hwnd_)), HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : kFocusOnLight);
+        return CDRF_DODEFAULT;
     }
     case WM_COMMAND: return SendMessageW(GetParent(hwnd_), message, wParam, lParam);
     default: return std::nullopt;

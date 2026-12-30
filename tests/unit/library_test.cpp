@@ -118,3 +118,26 @@ TEST(LibraryTracksCosts)
     CHECK_EQ(library.Plans()[1].pages[1].decodedBytes, 200u * 100 * 4);
     library.SetSource(1, 9, {1, 1}); // 範囲外は無視する
 }
+
+TEST(LibraryKeepsPagesWhenCheckFails)
+{
+    Library library = Make({"a"});
+    library.SetPages(0, Pages({"1", "2"}));
+    library.SetCheckResult(0, LoadError::Unreachable);
+    CHECK(library.At(0).status == FolderStatus::Ready && library.At(0).pages && library.At(0).error == LoadError::Unreachable);
+    library.SetPages(0, Pages({"1"}));
+    CHECK(library.At(0).error == LoadError::None);
+}
+
+TEST(LibraryUpdateKeepsKnownSizes)
+{
+    Library library = Make({"a"});
+    library.SetArea({100, 100});
+    library.SetPages(0, Pages({"1", "3", "5"}));
+    library.SetLastViewed(0, "3");
+    for (size_t page = 0; page < 3; ++page) library.SetSource(0, page, {400, 200});
+    const PageList next = Pages({"0", "1", "5"});
+    library.UpdatePages(0, next, CompareFolders(*library.At(0).pages, *next));
+    CHECK_EQ(library.Representative(0), 2u); // 見ていたページがなくなったら、次のページ
+    CHECK(library.Plans()[0].pages[0].decodedBytes == 0 && library.Plans()[0].pages[1].decodedBytes > 0 && library.Plans()[0].pages[2].decodedBytes > 0);
+}

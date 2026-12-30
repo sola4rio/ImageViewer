@@ -29,6 +29,16 @@ bool ViewerState::FinishOpen(uint64_t request, LoadError error, PageList pages, 
     return true;
 }
 
+void ViewerState::Refresh(PageList pages, size_t index, bool samePage)
+{
+    pages_ = std::move(pages);
+    navigator_.Reset(pages_->size(), index);
+    if (samePage && screen_ == Screen::Page) return;
+    screen_ = Screen::Loading;
+    error_ = LoadError::None;
+    pageRequest_ = 0;
+}
+
 void ViewerState::Close()
 {
     const uint64_t last = lastRequest_; // 番号は使い回さない
