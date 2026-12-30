@@ -166,6 +166,12 @@ BEGIN
     IDS_EXPORTED "{0}件の評価を書き出しました"
     IDS_EXPORT_FAILED "評価を書き出せません。ファイルをほかのアプリで開いていないか、保存先に書き込めるかを確認してください"
     IDS_SAVE_DIALOG_FAILED "保存先の選択画面を開けませんでした"
+    IDS_MENU_RESET "最初のページに戻す(&H)"
+    IDS_MENU_RESET_ALL "すべて最初のページに戻す(&H)..."
+    IDS_RESET_CONFIRM "{0}件のフォルダーを、すべて最初のページに戻しますか?"
+    IDS_RESET_CONFIRM_DETAIL "最後に見た位置を消します。元に戻せません。\n画像と最終閲覧日は変わりません。"
+    IDS_RESET_CONFIRM_HIDDEN "{0}\n絞り込みで隠れている{1}件も含みます。"
+    IDS_RESET_CONFIRM_RESET "最初のページに戻す"
 END
 
 // 文字は、上の STRINGTABLE から実行時に入れる。FONT の 128 は SHIFTJIS_CHARSET

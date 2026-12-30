@@ -2498,7 +2498,7 @@ TEST(ViewMenuFollowsState)
     const Album album(2);
     Local app;
     const HWND view = app.window.View().Handle();
-    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"(絞り込み...)", L"(すべて再読み込み\tCtrl+F5)", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
+    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"(絞り込み...)", L"(すべて再読み込み\tCtrl+F5)", L"(すべて最初のページに戻す...)", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
     app.window.OpenFolder(album.root.Path().wstring());
     CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
     CHECK(MenuItemsByKey(app.window, view) ==
@@ -2538,8 +2538,8 @@ TEST(TileMenuCoversSelection)
         const RECT cell = tiles.CellRect(index);
         return POINT{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
     };
-    const Lines one{L"開く\tEnter", L"評価", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"再読み込み\tF5", L"一覧から外す\tDelete"},
-        blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"};
+    const Lines one{L"開く\tEnter", L"評価", L"最初のページに戻す", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"最初のページに戻す", L"再読み込み\tF5", L"一覧から外す\tDelete"},
+        blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"すべて最初のページに戻す...", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"};
     Choose(tiles, {1, 2});
     CHECK(MenuItemsByClick(app.window, tiles.List(), at(1)) == several);
     CHECK(tiles.SelectedAll() == Indices({1, 2})); // 選択中のタイルなら、すべてが対象
@@ -2980,4 +2980,82 @@ TEST(RatingsAreExported)
     command(IDC_EXPORT_RATINGS);
     CHECK(app.Until([&] { return NoticeLine(window) == L"1件の評価を書き出しました"; }));
     CHECK(std::distance(std::filesystem::directory_iterator(out.Path()), std::filesystem::directory_iterator()) == 1);
+}
+
+TEST(FoldersReturnToFirstPage)
+{
+    const TempFolder data;
+    const Album album(4);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    options.viewDelay = std::chrono::milliseconds(0);
+    std::vector<std::pair<size_t, size_t>> asked;
+    bool answer = false;
+    std::function<void()> meanwhile = [] {};
+    options.confirmReset = [&](HWND, size_t count, size_t hidden) {
+        asked.emplace_back(count, hidden);
+        meanwhile();
+        return answer;
+    };
+    Local app(options);
+    iv::MainWindow& window = app.window;
+    ListFolders(app, album, 4);
+    const auto command = [&](int id) { SendMessageW(window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    const auto position = [&](int number) { return window.Folders().At(*window.Folders().Find(iv::ToUtf8(album.Path(number)))).lastViewed; };
+    const auto representative = [&](int number) { return window.Folders().Representative(*window.Folders().Find(iv::ToUtf8(album.Path(number)))); };
+    const auto view = [&] { // どのフォルダーも、2ページ目まで見る
+        for (int i = 0; i < 4; ++i) {
+            Choose(window.Tiles(), {i});
+            Press(app, VK_RETURN);
+            CHECK(app.Until([&] { return window.State().CurrentScreen() == iv::Screen::Page; }));
+            Press(app, VK_HOME);
+            Press(app, VK_RIGHT);
+            CHECK(app.Until([&] { return app.Shows("2.jpg") && ViewedAt(window, iv::ToWide(window.State().Folder())) != 0; }));
+            window.ShowList();
+        }
+    };
+    CHECK(app.Until([&] { return FileText(data.Path() / L"folders.txt").find("\\\\4") != std::string::npos; })); // 前の記録を読み終えた
+    view();
+    CHECK(position(1) == "2.jpg" && representative(4) == 1);
+    Choose(window.Tiles(), {0, 2});
+    command(IDC_RESET_TILES); // 選んだものは、尋ねずに戻す
+    CHECK(asked.empty() && position(1).empty() && position(3).empty() && position(2) == "2.jpg" && representative(1) == 0 && representative(2) == 1);
+    const uint64_t viewed = ViewedAt(window, album.Path(1));
+    CHECK(viewed != 0 && window.Tiles().SelectedAll() == Indices({0, 2}));
+
+    Choose(window.Tiles(), {1});
+    Press(app, '5');
+    window.SetFilter(Ratings({5}));
+    command(IDC_RESET_ALL);
+    CHECK((asked.back() == std::pair<size_t, size_t>(4, 3)) && position(2) == "2.jpg"); // 取り消したら、何も変わらない
+    answer = true;
+    meanwhile = [&] { window.RemoveFolder(0); }; // 尋ねている間に減っても、残りを戻す
+    command(IDC_RESET_ALL);
+    CHECK(window.Folders().Count() == 3 && position(4).empty() && representative(4) == 0); // 隠れているものも戻す
+    window.SetFilter({});
+    CHECK(app.Until([&] { return window.Settled() && window.FindThumbnail(2) != nullptr; }));
+    CHECK(app.Until([&] { return FileText(data.Path() / L"folders.txt").find("2.jpg") == std::string::npos; }));
+    Choose(window.Tiles(), {2});
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+}
+
+TEST(ResetIsConfirmedOnScreen)
+{
+    const Album album(3);
+    Local app;
+    ListFolders(app, album, 3);
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const auto position = [&] { return app.window.Folders().At(0).lastViewed; };
+    app.window.ShowList();
+    CHECK_EQ(position(), "1.jpg");
+    const auto answer = [&](WPARAM button) {
+        UseDialog(app.window, [&](HWND dialog) { PostMessageW(dialog, TDM_CLICK_BUTTON, button, 0); }, IDC_RESET_ALL);
+    };
+    answer(IDCANCEL);
+    CHECK_EQ(position(), "1.jpg");
+    answer(IDOK);
+    CHECK(position().empty());
 }

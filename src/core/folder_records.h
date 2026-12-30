@@ -56,6 +56,8 @@ public:
     std::vector<FolderRecord> Rated() const;
     // 履歴。保存日数を過ぎていないものを、新しい順に返す
     std::vector<FolderRecord> History(uint64_t now, uint64_t days) const;
+    // 最後に見た位置だけを消す
+    void ResetPosition(const std::string& key);
     // 最終閲覧日時と、最後に見た位置を消す
     void Remove(const std::string& key);
     void Clear();

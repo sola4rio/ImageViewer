@@ -119,6 +119,10 @@ TEST(RatingsOutliveHistory)
     CHECK(records.Rating("c:\\a") == 5 && records.Rating("c:\\b") == 3);
     records.SetRating("C:\\A", 0);
     CHECK_EQ(records.Rated().size(), 1u);
+    records.SetViewed("C:\\B", kNow, "9.jpg");
+    records.ResetPosition("c:\\b"); // 位置だけを消す
+    records.ResetPosition("c:\\none");
+    CHECK(records.Find("c:\\b")->lastViewed.empty() && records.ViewedAt("c:\\b") == kNow && records.Rating("c:\\b") == 3 && !records.Find("c:\\none"));
 
     FolderRecords current(Lower);
     current.SetViewed("a", 200, "new");

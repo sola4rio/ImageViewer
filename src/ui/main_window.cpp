@@ -153,7 +153,7 @@ struct MainWindow::ExportBox {
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -462,6 +462,10 @@ void MainWindow::OnCommand(int command)
     case IDC_CLEAR_FILTER: SetFilter({}); SetFocus(Content()); break;
     case IDC_ADD_RATED: AddRated(); break;
     case IDC_EXPORT_RATINGS: ExportRatings(); break;
+    case IDC_RESET_TILES:
+        if (listMode_ && library_.Shown() > 0) ResetPositions(tiles_->SelectedAll());
+        break;
+    case IDC_RESET_ALL: ResetAllPositions(); break;
     case IDC_REMOVE_TILES:
         if (listMode_) RemoveSelected(tiles_->SelectedAll());
         break;
@@ -1724,6 +1728,45 @@ void MainWindow::EndExport(ExportState state)
     UpdateNotice();
 }
 
+// 最後に見た位置を消し、代表画像を最初のページにする(docs/spec.md 4.4)。
+void MainWindow::ResetPositions(const std::vector<size_t>& indices)
+{
+    if (indices.empty() || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
+    recordsChanged_ = true;
+    SaveSoon(); // 途中で止まっても、戻した分は保存する
+    for (const size_t index : indices) {
+        records_.ResetPosition(library_.At(index).key); // 履歴から開き直したときも、先頭にする
+        library_.SetLastViewed(index, {});
+        tiles_->Redraw(index);
+    }
+    UpdateThumbnails();
+    Replan();
+}
+
+void MainWindow::ResetAllPositions()
+{
+    if (editing_ || !listMode_ || library_.Count() == 0 || (store_ && !stateLoaded_)) return;
+    std::vector<uint64_t> ids; // 確認の画面を出している間に、並びが変わることがある
+    ids.reserve(library_.Count());
+    for (size_t i = 0; i < library_.Count(); ++i) ids.push_back(library_.At(i).id);
+    const size_t hidden = library_.Count() - library_.Shown();
+    {
+        const FlagScope asking(editing_);
+        std::wstring detail = LoadText(IDS_RESET_CONFIRM_DETAIL);
+        if (hidden) detail = FormatText(IDS_RESET_CONFIRM_HIDDEN, {detail, std::to_wstring(hidden)});
+        const bool agreed = confirmReset_ ? confirmReset_(hwnd_, ids.size(), hidden)
+                                          : Confirm(hwnd_, LoadText(IDS_APP_NAME), FormatText(IDS_RESET_CONFIRM, {std::to_wstring(ids.size())}), detail,
+                                                    LoadText(IDS_RESET_CONFIRM_RESET));
+        if (!agreed || !hwnd_) return; // 後者は、画面を出している間に終了した
+    }
+    std::ranges::sort(ids);
+    std::vector<size_t> now;
+    now.reserve(ids.size());
+    for (size_t i = 0; i < library_.Count(); ++i)
+        if (std::ranges::binary_search(ids, library_.At(i).id)) now.push_back(i);
+    ResetPositions(now);
+}
+
 // 閲覧中のフォルダーの名前と評価
 void MainWindow::UpdateTitle()
 {
@@ -1814,12 +1857,13 @@ void MainWindow::OnContextMenu(HWND from, LPARAM position)
         InsertSubmenu(menu, 11, MakeRateMenu(index ? std::vector{*index} : std::vector<size_t>()), IDS_MENU_RATE, index && (!store_ || stateLoaded_));
     } else if (library_.Shown() > 0 && (byKey ? !tiles_->SelectedAll().empty() : tiles_->SelectAt(at).has_value())) {
         if (byKey) at = tiles_->MenuPosition();
-        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
+        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {IDC_RESET_TILES, IDS_MENU_RESET, !store_ || stateLoaded_}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
         if (menu) SetMenuDefaultItem(menu.Get(), IDC_OPEN_TILE, FALSE);
         InsertSubmenu(menu, 1, MakeRateMenu(tiles_->SelectedAll()), IDS_MENU_RATE, !store_ || stateLoaded_);
     } else {
         const bool loaded = !store_ || stateLoaded_;
         menu = MakeMenu({{IDC_OPEN, IDS_MENU_OPEN}, {IDC_ADD_RATED, IDS_MENU_ADD_RATED, loaded}, {0}, {IDC_FILTER, IDS_MENU_FILTER, loaded && library_.Count() > 0}, {IDC_RELOAD_ALL, IDS_MENU_RELOAD_ALL, library_.Count() > 0},
+                         {IDC_RESET_ALL, IDS_MENU_RESET_ALL, loaded && library_.Count() > 0},
                          {IDC_EXPORT_RATINGS, IDS_MENU_EXPORT, loaded && export_ != ExportState::Running && !records_.Rated().empty()}, {0}, fullscreen, settings});
         InsertSubmenu(menu, 3, MakeOrderMenu(), IDS_MENU_ORDER);
     }
