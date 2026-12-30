@@ -21,9 +21,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $parent 'folder30'))) {
 }
 Invoke-Step 'startup with 30 folders' $perf @('startup', $app, $parent, '30')
 Invoke-Step 'startup with 30 folders and 50,000 copies' $perf @('startup', $app, $parent, '30', 'copies')
+Invoke-Step 'startup with 30 folders and 10,000 records' $perf @('startup', $app, $parent, '30', 'records')
 Invoke-Step 'settings: open, apply' $perf @('settings', $app)
 Invoke-Step 'copies: flip while copying, reopen' $perf @('copies', $Images)
 Invoke-Step '30 folders: move, list, reorder' $perf @('folders', $parent, '30')
+Invoke-Step '30 folders, 10,000 records: sort' $perf @('sort', $parent, '30')
 Invoke-Step '30 folders: reload, unresponsive location' $perf @('reload', $parent, '30')
 Invoke-Step 'flip' $perf @('flip', $Images)
 foreach ($case in @(1920, 1080, 0), @(3840, 2160, 0), @(1920, 1080, 256), @(3840, 2160, 512), @(3840, 2160, 256)) {

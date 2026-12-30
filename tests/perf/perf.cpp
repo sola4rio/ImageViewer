@@ -223,18 +223,33 @@ void MakeCopies(const fs::path& root, int folders, int pages, uint64_t accessed)
         });
 }
 
+// 一覧、並び順、記録を、アプリと同じ形で書く。記録は count 件で、folders の分は、日時がすべて違う
+void WriteState(const test::TempFolder& data, const std::vector<std::wstring>& folders, size_t count, FolderOrder order)
+{
+    SavedState state;
+    std::vector<FolderRecord> records;
+    for (const std::wstring& folder : folders) {
+        state.folders.push_back({ToUtf8(folder), {}});
+        if (records.size() < count) records.push_back({ToUtf8(folder), 1'700'000'000 + records.size() * 7919 % 10007, "1.jpg"});
+    }
+    while (records.size() < count) records.push_back({"\\\\nas\\removed\\" + std::to_string(records.size()), 1'600'000'000 + records.size(), "1.jpg"});
+    Settings settings;
+    settings.order = order;
+    const auto write = [&data](const wchar_t* name, const std::string& text) { data.Write(name, {reinterpret_cast<const uint8_t*>(text.data()), text.size()}); };
+    write(L"folders.txt", FormatState(state));
+    write(L"settings.txt", FormatSettings(settings));
+    if (count) write(L"records.txt", FormatRecords(records));
+}
+
 uint64_t UnixTime() { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()); }
 
-// 登録済みのフォルダーを渡すと、一覧が表示されるまでを測る。copies なら、5万件の複製の記録がある状態にする。
-void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders = {}, bool copies = false)
+// 登録済みのフォルダーを渡すと、一覧が表示されるまでを測る。copies なら5万件の複製の記録、records なら1万件のフォルダーの記録がある状態にする。
+void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders = {}, bool copies = false, bool records = false)
 {
     const test::TempFolder data; // 利用者のデータに触れない
     if (copies) MakeCopies(data.Path() / L"copies", 100, 500, UnixTime());
     if (!folders.empty()) {
-        SavedState state;
-        for (const std::wstring& folder : folders) state.folders.push_back({ToUtf8(folder), {}});
-        const std::string text = FormatState(state);
-        data.Write(L"folders.txt", {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+        WriteState(data, folders, records ? 10000 : 0, records ? FolderOrder::Newest : FolderOrder::Manual);
         printf("     %zu folders registered\n", folders.size());
     }
     std::vector<double> times, memory;
@@ -293,6 +308,7 @@ void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders =
         return window.Folders().Count() == folders.size() && window.FindThumbnail(0) && window.Settled() && (!copies || window.Copies()->Idle());
     }));
     if (copies) printf("     %zu copies on record\n", window.Copies()->Count());
+    if (records) Expect("10,000 records are read", window.Records().Count() == 10000);
     Judge("private bytes after startup without preloading", PrivateMb() - static_cast<double>(window.Preload().UsedBytes()) / (1 << 20), 50, "MB");
 }
 
@@ -662,6 +678,83 @@ void Folders(const std::vector<std::wstring>& folders)
     Judge("GDI growth", growth(&Sample::gdi), 0, "objects");
     Judge("USER growth", growth(&Sample::user), 0, "objects");
     Judge("handle growth", growth(&Sample::handles), 3, "handles");
+}
+
+// 記録が1万件あるときの、並べ替えと、並べ直しを伴う一覧の表示。
+void Sort(const std::vector<std::wstring>& folders)
+{
+    const test::TempFolder data;
+    WriteState(data, folders, 10000, FolderOrder::Manual);
+    MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(100); // 記録の保存も、計測の間に行わせる
+    options.viewDelay = std::chrono::milliseconds(0);
+    uint64_t clock = 1'800'000'000;
+    options.now = [&clock] { return ++clock; };
+    Session session(options);
+    MainWindow& window = session.Window();
+    FolderTiles& tiles = window.Tiles();
+    const StallWatch stall(window.Handle()); // 記録を読み終えた後の処理も含める
+    std::optional<Clock::time_point> drawn, filled;
+    tiles.SetPaintObserver([&] {
+        const auto now = Clock::now();
+        if (!drawn) drawn = now;
+        const ListPosition visible = tiles.Visible();
+        bool complete = visible.count > 0;
+        for (size_t i = visible.first; complete && i < visible.first + visible.count; ++i) complete = window.FindThumbnail(i) != nullptr;
+        if (complete && !filled) filled = now;
+    });
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition, std::chrono::seconds(60))) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    const auto sorted = [&](FolderOrder order) {
+        for (size_t i = 1; i < window.Folders().Count(); ++i) {
+            const FolderEntry &a = window.Folders().At(i - 1), &b = window.Folders().At(i);
+            const uint64_t before = window.Records().ViewedAt(a.key), after = window.Records().ViewedAt(b.key);
+            if (order == FolderOrder::Manual ? a.manual > b.manual : order == FolderOrder::Newest ? before < after : before > after) return false;
+        }
+        return window.Folders().Count() == folders.size();
+    };
+    wait("restored", [&] { return window.Folders().Count() == folders.size() && window.Settled() && filled; });
+    printf("     %zu folders, %zu records\n", folders.size(), window.Records().Count());
+
+    std::vector<double> sort, sortPictures, open, openPictures;
+    bool ok = true;
+    const auto measure = [&](std::vector<double>& first, std::vector<double>& pictures, auto action) {
+        wait("idle list", [&] { return !GetUpdateRect(tiles.List(), nullptr, FALSE); });
+        drawn.reset();
+        filled.reset();
+        const auto begin = Clock::now();
+        action();
+        wait("list pictures", [&] { return filled.has_value(); });
+        first.push_back(Ms(*drawn - begin));
+        pictures.push_back(Ms(*filled - begin));
+    };
+    for (int i = 0; i < 33; ++i) {
+        const FolderOrder order = i % 3 == 0 ? FolderOrder::Newest : i % 3 == 1 ? FolderOrder::Oldest : FolderOrder::Manual;
+        measure(sort, sortPictures, [&] { PostMessageW(window.Handle(), WM_COMMAND, IDC_ORDER_MANUAL + static_cast<int>(order), 0); });
+        ok = ok && window.CurrentSettings().order == order && sorted(order);
+    }
+    PostMessageW(window.Handle(), WM_COMMAND, IDC_ORDER_NEWEST, 0);
+    for (int i = 0; i < 30; ++i) {
+        PostMessageW(tiles.List(), WM_KEYDOWN, VK_END, 1);
+        wait("end", [&] { return tiles.Selected() + 1 == folders.size(); });
+        const std::string key = window.Folders().At(folders.size() - 1).key;
+        session.Reset();
+        PostMessageW(tiles.List(), WM_KEYDOWN, VK_RETURN, 1);
+        wait("open from list", [&] { return !window.ListShown() && session.ImageShown(); });
+        const uint64_t before = clock;
+        wait("viewed", [&] { return clock != before || window.Records().ViewedAt(key) >= 1'800'000'000; });
+        measure(open, openPictures, [&] { PostMessageW(window.Handle(), WM_COMMAND, IDC_LIST, 0); });
+        ok = ok && window.Folders().At(0).key == key && sorted(FolderOrder::Newest);
+    }
+    Expect("the order is correct", ok);
+    JudgeTimes("sort, first paint", sort, 300);
+    JudgeTimes("sort, all pictures", sortPictures, 300);
+    JudgeTimes("open the sorted list, first paint", open, 300);
+    JudgeTimes("open the sorted list, all pictures", openPictures, 300);
+    Judge("longest UI stall", stall.Longest(), 50, "ms");
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
 // 再読み込みと、応答しない保存場所。\\nas\名前 を parent の中のフォルダーに読み替え、途中から応答を止める。
@@ -1112,12 +1205,14 @@ int wmain(int argc, wchar_t** argv)
         const INITCOMMONCONTROLSEX controls{sizeof controls, ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&controls);
         const std::wstring command = argc >= 3 ? argv[1] : L"";
-        if (command == L"startup") Startup(argv[2], argc >= 5 ? Subfolders(argv[3], static_cast<size_t>(_wtoi(argv[4]))) : std::vector<std::wstring>{}, argc == 6);
+        if (command == L"startup") Startup(argv[2], argc >= 5 ? Subfolders(argv[3], static_cast<size_t>(_wtoi(argv[4]))) : std::vector<std::wstring>{},
+                                                argc == 6 && std::wstring_view(argv[5]) == L"copies", argc == 6 && std::wstring_view(argv[5]) == L"records");
         else if (command == L"copies") Copies(argv[2]);
         else if (command == L"cleanup") Cleanup(_wtoi(argv[2]));
         else if (command == L"settings") SettingsScreen(argv[2]);
         else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
+        else if (command == L"sort" && argc == 4) Sort(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));
         else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));
         else if (command == L"flip") Flip(argv[2]);
@@ -1130,7 +1225,7 @@ int wmain(int argc, wchar_t** argv)
             Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
-            fputs("usage: perf startup <exe> [<parent folder> <folders> [copies]] | copies <folder> | cleanup <count> | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
+            fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
                   "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
             return 2;
         }
