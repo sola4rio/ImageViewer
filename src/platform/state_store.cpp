@@ -28,9 +28,10 @@ struct StateStore::Shared {
 
     std::mutex mutex;
     std::condition_variable wake, finished;
-    File state, settings;
+    File state, settings, records;
     std::optional<SavedState> loadedState;
     std::optional<Settings> loadedSettings;
+    std::optional<std::vector<FolderRecord>> loadedRecords;
     bool closing = false, done = false, writing = false;
     uint64_t flushes = 0, attempts = 0; // Flush の回数と、書き込みを試した回数
 
@@ -64,7 +65,10 @@ struct StateStore::Shared {
     {
         Settings savedSettings = Load(settings, ParseSettings).settings;
         SavedState savedState = Load(state, ParseState).state;
+        ParsedRecords savedRecords = Load(records, ParseRecords);
         std::unique_lock lock(mutex);
+        if (savedRecords.status == StateStatus::Damaged && !savedRecords.records.empty()) records.pending = FormatRecords(savedRecords.records); // 読めた分を書き直す
+        loadedRecords = std::move(savedRecords.records);
         loadedSettings = std::move(savedSettings);
         loadedState = std::move(savedState);
         lock.unlock();
@@ -78,7 +82,7 @@ struct StateStore::Shared {
             }
             writing = true;
             bool ok = true;
-            for (File* file : {&settings, &state}) {
+            for (File* file : {&settings, &state, &records}) {
                 if (!file->Waiting()) continue;
                 const std::string text = std::move(*file->pending);
                 file->pending.reset();
@@ -99,7 +103,7 @@ struct StateStore::Shared {
     }
 
     // mutex を持って呼ぶ
-    bool Waiting() const { return settings.Waiting() || state.Waiting(); }
+    bool Waiting() const { return settings.Waiting() || state.Waiting() || records.Waiting(); }
     void Save(File& file, std::string text)
     {
         const std::scoped_lock lock(mutex);
@@ -115,6 +119,8 @@ StateStore::StateStore(std::wstring folder, std::function<void()> loaded, std::c
     shared_->state.damaged = JoinPath(folder, L"folders.damaged.txt");
     shared_->settings.path = JoinPath(folder, L"settings.txt");
     shared_->settings.damaged = JoinPath(folder, L"settings.damaged.txt");
+    shared_->records.path = JoinPath(folder, L"records.txt");
+    shared_->records.damaged = JoinPath(folder, L"records.damaged.txt");
     shared_->folder = std::move(folder);
     shared_->loadedCallback = std::move(loaded);
     shared_->retryInterval = retryInterval;
@@ -151,7 +157,15 @@ std::optional<Settings> StateStore::TakeSettings()
     return std::exchange(shared_->loadedSettings, std::nullopt);
 }
 
+std::optional<std::vector<FolderRecord>> StateStore::TakeRecords()
+{
+    const std::scoped_lock lock(shared_->mutex);
+    return std::exchange(shared_->loadedRecords, std::nullopt);
+}
+
 void StateStore::Save(const SavedState& state) { shared_->Save(shared_->state, FormatState(state)); }
+
+void StateStore::SaveRecords(const std::vector<FolderRecord>& records) { shared_->Save(shared_->records, FormatRecords(records)); }
 
 void StateStore::SaveSettings(const Settings& settings) { shared_->Save(shared_->settings, FormatSettings(settings)); }
 
@@ -167,11 +181,17 @@ bool StateStore::SettingsFailing() const
     return shared_->settings.failing;
 }
 
+bool StateStore::RecordsFailing() const
+{
+    const std::scoped_lock lock(shared_->mutex);
+    return shared_->records.failing;
+}
+
 bool StateStore::Flush(std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(shared_->mutex);
     Shared& s = *shared_;
-    const auto ok = [&s] { return !s.Waiting() && !s.writing && !s.state.failing && !s.settings.failing; };
+    const auto ok = [&s] { return !s.Waiting() && !s.writing && !s.state.failing && !s.settings.failing && !s.records.failing; };
     if (!s.Waiting() && !s.writing) return ok();
     const uint64_t target = s.attempts + (s.writing && s.Waiting() ? 2 : 1);
     ++s.flushes;

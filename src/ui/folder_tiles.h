@@ -19,7 +19,6 @@ class FolderTiles : public Window<FolderTiles> {
 public:
     struct Tile {
         std::wstring name;
-        std::wstring path;    // ツールチップに出す
         std::wstring badge = L"!"; // 画像と message の両方があるときに、画像の隅に出す印
         std::wstring message; // 画像の代わりに出す文。画像があれば、印だけを付ける。読み上げにも使う
         std::shared_ptr<const Image> picture; // なければ null
@@ -34,6 +33,8 @@ public:
         std::function<size_t(size_t from, size_t before)> move;
         // 見えている範囲か選択が変わった
         std::function<void()> viewChanged;
+        std::function<std::wstring(size_t index)> tip; // ツールチップの文
+        std::function<bool()> canMove; // 並べ替えられるか。始めるときに尋ねる
     };
 
     FolderTiles(HWND parent, Handler handler);

@@ -32,6 +32,12 @@ struct MemoryDcTraits {
     static void Close(HDC h) { DeleteDC(h); }
 };
 
+struct MenuTraits {
+    using Type = HMENU;
+    static bool Valid(HMENU h) { return h != nullptr; }
+    static void Close(HMENU h) { DestroyMenu(h); }
+};
+
 template <class Traits>
 class Unique {
 public:
@@ -64,5 +70,6 @@ using UniqueFind = Unique<FindHandleTraits>;   // FindClose
 using UniqueFont = Unique<GdiObjectTraits<HFONT>>;
 using UniqueBitmap = Unique<GdiObjectTraits<HBITMAP>>;
 using UniqueMemoryDc = Unique<MemoryDcTraits>; // DeleteDC
+using UniqueMenu = Unique<MenuTraits>; // DestroyMenu
 
 } // namespace iv

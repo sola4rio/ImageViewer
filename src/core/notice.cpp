@@ -21,6 +21,10 @@ Notice MakeNotice(const NoticeState& state)
         notice.cancel = true;
         return notice;
     }
+    if (state.list && state.orderLocked) {
+        notice.text = NoticeText::OrderLocked;
+        return notice;
+    }
     const LoadError reason = state.list ? (state.signInNeeded ? LoadError::Authentication : LoadError::None) : state.folderError;
     if (reason == LoadError::None) {
         if (state.reducedShown && !state.list) {

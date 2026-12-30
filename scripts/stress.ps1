@@ -9,6 +9,7 @@ foreach ($count in $Counts) { Invoke-Step "folder with $count images" $perf @('l
 Invoke-Step 'cleanup of 50,000 copies' $perf @('cleanup', '50000')
 Invoke-Step 'moving 50,000 copies' $perf @('movecopies', '50000')
 Invoke-Step '1000 folders' $perf @('manyfolders', $work, '1000')
+Invoke-Step '1000 folders, 10,000 records: sort' $perf @('sort', (Join-Path $work 'folders1000'), '1000')
 Invoke-Step '1000 folders: reload, unresponsive location' $perf @('reload', (Join-Path $work 'folders1000'), '1000')
 $images = Join-Path $Root 'testdata\jpg\folder1'
 foreach ($mb in 300, 450, 600) { Invoke-Step "process limited to $mb MB" $perf @('memory', $images, "$mb") }

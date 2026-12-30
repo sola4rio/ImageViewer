@@ -23,7 +23,7 @@ iv_add_tests(unit
             unit/layout_test.cpp unit/auto_hide_test.cpp unit/viewer_state_test.cpp
             unit/preload_plan_test.cpp unit/memory_budget_test.cpp unit/zoom_test.cpp
             unit/library_test.cpp unit/reload_test.cpp unit/saved_state_test.cpp unit/tile_layout_test.cpp
-            unit/copy_test.cpp unit/settings_test.cpp
+            unit/copy_test.cpp unit/settings_test.cpp unit/folder_records_test.cpp
     LIBRARIES iv_core)
 
 iv_add_tests(integration

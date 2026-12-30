@@ -47,3 +47,19 @@ TEST(OverlappingFoldersAreDetected)
     CHECK(FoldersOverlap("c:\\", "c:\\a"));
     CHECK(!FoldersOverlap("c:\\a", "c:\\ab") && !FoldersOverlap("c:\\a", "d:\\a") && !FoldersOverlap("", "c:\\a"));
 }
+
+TEST(FolderOrderIsSaved)
+{
+    for (const FolderOrder order : {FolderOrder::Manual, FolderOrder::Newest, FolderOrder::Oldest}) {
+        Settings settings;
+        settings.order = order;
+        const ParsedSettings parsed = ParseSettings(FormatSettings(settings));
+        CHECK(parsed.status == StateStatus::Ok && parsed.settings.order == order);
+    }
+    std::string text = FormatSettings({});
+    text.replace(text.find("manual"), 6, "rating"); // 新しい版で選んだ順
+    const ParsedSettings unknown = ParseSettings(text);
+    CHECK(unknown.status == StateStatus::Ok && unknown.settings.order == FolderOrder::Manual);
+    text.erase(text.find("order\t"), 13); // 前の版で保存した設定
+    CHECK(ParseSettings(text).status == StateStatus::Ok);
+}

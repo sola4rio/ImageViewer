@@ -1611,3 +1611,248 @@ TEST(SecondLaunchBringsSettingsForward)
     CHECK(app.IsRunning());
     CHECK_EQ(app.Close(), 0);
 }
+
+namespace {
+
+// 時刻を手で進める。
+struct Clock {
+    std::shared_ptr<uint64_t> now = std::make_shared<uint64_t>(100);
+
+    iv::MainWindow::Options Options(std::chrono::milliseconds viewDelay = std::chrono::milliseconds(10)) const
+    {
+        iv::MainWindow::Options options;
+        options.viewDelay = viewDelay;
+        options.now = [now = now] { return *now; };
+        return options;
+    }
+};
+
+uint64_t ViewedAt(const iv::MainWindow& window, const std::wstring& path) { return window.Records().ViewedAt(iv::PathKey(iv::ToUtf8(path))); }
+
+std::wstring TipOf(iv::FolderTiles& tiles, int index)
+{
+    wchar_t text[600]{};
+    NMLVGETINFOTIPW tip{};
+    tip.hdr = {tiles.List(), 0, static_cast<UINT>(LVN_GETINFOTIPW)};
+    tip.pszText = text;
+    tip.cchTextMax = 600;
+    tip.iItem = index;
+    SendMessageW(tiles.Handle(), WM_NOTIFY, 0, reinterpret_cast<LPARAM>(&tip));
+    return text;
+}
+
+} // namespace
+
+TEST(FoldersAreSortedByLastViewed)
+{
+    const Album album(4);
+    const Clock clock;
+    Local app(clock.Options());
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 4 && ViewedAt(app.window, album.Path(1)) == 100; }));
+    *clock.now = 200;
+    app.Key(VK_DOWN); // 離れるときに、1 の日時を更新する
+    CHECK(app.Until([&] { return ViewedAt(app.window, album.Path(2)) == 200; }));
+    CHECK_EQ(ViewedAt(app.window, album.Path(1)), 200u);
+    *clock.now = 300;
+    app.window.ShowList();
+    CHECK(Names(app.window) == L"1 2 3 4 ");
+
+    iv::FolderTiles& tiles = app.window.Tiles();
+    const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, id, 0); };
+    command(IDC_ORDER_NEWEST);
+    CHECK(Names(app.window) == L"2 1 3 4 " && tiles.Selected() == 0); // 選択していたフォルダーのまま
+    app.Key(VK_RETURN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+    *clock.now = 400;
+    app.Key(VK_DOWN); // 一覧に見えている順に移る
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\1") && ViewedAt(app.window, album.Path(1)) == 400; }));
+    CHECK(Names(app.window) == L"2 1 3 4 "); // 閲覧中は変えない
+    *clock.now = 500;
+    app.window.ShowList();
+    CHECK(Names(app.window) == L"1 2 3 4 " && tiles.Selected() == 0);
+    command(IDC_ORDER_OLDEST);
+    CHECK(Names(app.window) == L"2 1 3 4 " && tiles.Selected() == 1);
+    command(IDC_ORDER_MANUAL);
+    CHECK(Names(app.window) == L"1 2 3 4 ");
+
+    CHECK(TipOf(tiles, 0).starts_with(album.Path(1) + L"\r\n最終閲覧: 1970"));
+    CHECK(TipOf(tiles, 3) == album.Path(4) + L"\r\n最終閲覧: なし");
+}
+
+TEST(TilesMoveOnlyInManualOrder)
+{
+    const Album album(3);
+    Local app;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    iv::FolderTiles& tiles = app.window.Tiles();
+    RECT client{};
+    GetClientRect(tiles.Handle(), &client);
+    const POINT end{client.right / 4, client.bottom * 3 / 4};
+    app.window.SetOrder(iv::FolderOrder::Newest);
+    Drag(tiles, 0, end);
+    CHECK(Names(app.window) == L"1 2 3 " && GetCapture() != tiles.Handle());
+    CHECK(NoticeLine(app.window) == L"並び順が「手動」のときに並べ替えられます");
+    app.window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, VK_RIGHT, 1 << 29});
+    CHECK(Names(app.window) == L"1 2 3 ");
+    app.window.SetOrder(iv::FolderOrder::Manual);
+    CHECK(NoticeLine(app.window).empty());
+    Drag(tiles, 0, end);
+    CHECK(Names(app.window) == L"2 3 1 ");
+}
+
+TEST(OnlyShownFoldersCountAsViewed)
+{
+    const Nas nas(2);
+    const Clock clock;
+    iv::MainWindow::Options options = nas.Options();
+    options.viewDelay = std::chrono::milliseconds(10);
+    options.now = clock.Options().now;
+    nas.state->pageError = iv::LoadError::AccessDenied;
+    {
+        Local app(options);
+        app.window.OpenFolders(nas.Paths(2));
+        const auto failed = [&](const char* folder) { return app.window.State().Folder().ends_with(folder) && app.window.State().CurrentScreen() == iv::Screen::Error; };
+        CHECK(app.Until([&] { return failed("\\1") && app.window.Folders().Count() == 2; }));
+        app.Key(VK_DOWN);
+        CHECK(app.Until([&] { return failed("\\2"); }));
+        CHECK_EQ(app.window.Records().Count(), 0u); // 画像が出ていない
+        nas.state->pageError = iv::LoadError::None;
+        app.Key(VK_F5);
+        CHECK(app.Until([&] { return ViewedAt(app.window, nas.Paths(2)[1]) == 100; }));
+        CHECK_EQ(app.window.Records().Count(), 1u);
+    }
+    options.viewDelay = std::chrono::hours(1); // すぐに通り過ぎた
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(2));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Folders().Count() == 2; }));
+    app.Key(VK_DOWN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK_EQ(app.window.Records().Count(), 0u);
+}
+
+TEST(OrderAndRecordsSurviveRestart)
+{
+    const TempFolder data;
+    const Album album(3);
+    const Clock clock;
+    iv::MainWindow::Options options = clock.Options();
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        app.window.OpenFolders({album.Path(1), album.Path(2), album.Path(3)});
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && ViewedAt(app.window, album.Path(1)) == 100; }));
+        *clock.now = 200;
+        app.Key(VK_DOWN);
+        app.Key(VK_DOWN);
+        CHECK(app.Until([&] { return ViewedAt(app.window, album.Path(3)) == 200; }));
+        CHECK(app.Until([&] { return FileText(data.Path() / L"records.txt").find("\\\\3\t200\t1.jpg\n") != std::string::npos; })); // 終了の処理を待たずに書く
+        *clock.now = 300;
+        app.window.ShowList();
+        app.window.SetOrder(iv::FolderOrder::Newest);
+        CHECK(Names(app.window) == L"3 1 2 ");
+        app.window.RemoveFolder(1);
+        CHECK_EQ(ViewedAt(app.window, album.Path(1)), 200u); // 一覧から外しても残る
+        app.window.OpenFolder(album.Path(1));
+        CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+        app.window.ShowList();
+        app.Key(VK_END);
+        CHECK(app.Until([&] { return app.window.Tiles().Selected() == 2; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 閉じるときに、最後の状態を保存する
+    }
+    const std::string saved = FileText(data.Path() / L"folders.txt");
+    CHECK(saved.find("\\\\2\t") < saved.find("\\\\3\t") && saved.find("\\\\3\t") < saved.find("\\\\1\t")); // 手動の順
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3; }));
+    CHECK(app.window.CurrentSettings().order == iv::FolderOrder::Newest && app.window.Folders().At(2).path.ends_with("\\2"));
+    CHECK_EQ(app.window.Tiles().Selected(), 2u); // 選んでいたフォルダーも同じ
+    app.window.SetOrder(iv::FolderOrder::Manual);
+    CHECK(Names(app.window) == L"2 3 1 ");
+}
+
+TEST(AllocationFailureOnSortIsRecovered)
+{
+    const Album album(4);
+    const Clock clock;
+    Local app(clock.Options());
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 4 && ViewedAt(app.window, album.Path(1)) == 100; }));
+    *clock.now = 200;
+    app.Key(VK_DOWN);
+    CHECK(app.Until([&] { return ViewedAt(app.window, album.Path(2)) == 200; }));
+    *clock.now = 300;
+    app.window.ShowList();
+    int injected = 0;
+    for (int i = 0; i < 60; ++i) {
+        const bool newest = i % 2 == 0;
+        g_allocationsUntilFailure = i / 2;
+        SendMessageW(app.window.Handle(), WM_COMMAND, newest ? IDC_ORDER_NEWEST : IDC_ORDER_MANUAL, 0);
+        injected += g_allocationsUntilFailure < 0;
+        g_allocationsUntilFailure = -1;
+        CHECK(app.Until([&] { return Names(app.window) == (newest ? L"2 1 3 4 " : L"1 2 3 4 "); }));
+        CHECK_EQ(ListView_GetItemCount(app.window.Tiles().List()), 4);
+    }
+    CHECK(injected > 5);
+}
+
+TEST(OrderMenuWorksByKeyboard)
+{
+    const TempFolder data;
+    const Album album(2);
+    const App app(IV_APP_PATH, data);
+    const Automation automation;
+    app.Drop(album.root.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+    CHECK(WaitUntil([&] { return automation.Find(app.Bar(), L"並べ替え") == nullptr; })); // 一覧モードだけに出す
+    CHECK(automation.Press(app.Bar(), L"一覧"));
+    CHECK(WaitUntil([&] { return app.ListShown() && automation.IsEnabled(app.Bar(), L"並べ替え"); }));
+
+    const auto open = [&] {
+        PostMessageW(app.Main(), WM_COMMAND, IDC_ORDER, 0);
+        HWND menu = nullptr;
+        CHECK(WaitUntil([&] {
+            while ((menu = FindWindowExW(nullptr, menu, L"#32768", nullptr)) != nullptr) {
+                DWORD id = 0;
+                GetWindowThreadProcessId(menu, &id);
+                if (id == app.ProcessId() && IsWindowVisible(menu)) return true;
+            }
+            return false;
+        }));
+        return menu;
+    };
+    const auto checked = [](HWND menu, UINT command) {
+        const auto handle = reinterpret_cast<HMENU>(SendMessageW(menu, MN_GETHMENU, 0, 0));
+        return (GetMenuState(handle, command, MF_BYCOMMAND) & MF_CHECKED) != 0;
+    };
+    HWND menu = open();
+    CHECK(checked(menu, IDC_ORDER_MANUAL) && !checked(menu, IDC_ORDER_NEWEST));
+    for (const WPARAM key : {VK_DOWN, VK_DOWN, VK_RETURN}) PostMessageW(app.Main(), WM_KEYDOWN, key, 1);
+    CHECK(WaitUntil([&] { return FileText(data.Path() / L"settings.txt").find("order\tnewest\n") != std::string::npos; }));
+    menu = open();
+    CHECK(checked(menu, IDC_ORDER_NEWEST) && !checked(menu, IDC_ORDER_MANUAL));
+    PostMessageW(app.Main(), WM_KEYDOWN, VK_ESCAPE, 1);
+    CHECK(WaitUntil([&] { return !IsWindow(menu) || !IsWindowVisible(menu); }));
+    CHECK_EQ(app.Close(), 0);
+}
+
+TEST(UnsavedRecordsAreReported)
+{
+    const TempFolder data;
+    const Album album(1);
+    const Clock clock;
+    iv::MainWindow::Options options = clock.Options();
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    data.Write(L"records.txt", {});
+    Local app(options);
+    CHECK(app.Until([&] { return std::filesystem::exists(data.Path() / L"records.damaged.txt"); })); // 空のファイルは、壊れたものとして扱う
+    data.Write(L"records.txt", {});
+    const iv::UniqueHandle lock(CreateFileW((data.Path() / L"records.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"最終閲覧日を保存できません。自動で再試行します"; }));
+    CHECK(app.Shows("1.jpg"));
+}

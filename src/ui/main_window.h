@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/auto_hide.h"
+#include "core/folder_records.h"
 #include "core/library.h"
 #include "core/memory_budget.h"
 #include "core/notice.h"
@@ -8,6 +9,8 @@
 #include "core/reload_queue.h"
 #include "core/viewer_state.h"
 #include "platform/copy_store.h"
+#include "platform/date_time.h"
+#include "platform/natural_order.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
 #include "platform/sign_in.h"
@@ -43,6 +46,8 @@ public:
         CopyStore::Options copies; // folder が空なら複製しない
         std::function<bool(HWND)> confirmExit; // 保存できないまま終了するか。空なら確認画面を出す
         std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings = EditSettings;
+        std::chrono::milliseconds viewDelay = std::chrono::seconds(1); // 画像を表示してから、「見た」と数えるまで
+        std::function<uint64_t()> now = UtcSeconds;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -61,12 +66,15 @@ public:
     void Reload();
     void ReloadAll();
     void OpenSettings();
+    // 一覧の並び順を変える。一覧モードでだけ働く
+    void SetOrder(FolderOrder order);
 
     NoticeBar& Notices() { return *notice_; }
     ImageView& View() { return *view_; }
     FolderTiles& Tiles() { return *tiles_; }
     const Settings& CurrentSettings() const { return settings_; }
     const Library& Folders() const { return library_; }
+    const FolderRecords& Records() const { return records_; }
     bool ListShown() const { return listMode_; }
     ImageView::ImagePtr FindThumbnail(size_t index) const { return thumbnails_->Find(library_.At(index).id); }
     const ViewerState& State() const { return state_; }
@@ -134,6 +142,12 @@ private:
     FolderTiles::Tile DescribeTile(size_t index) const;
     void UpdateThumbnails();
     void RememberPosition();
+    void RecordView();
+    void EndView();
+    void ArrangeFolders();
+    void ShowOrderMenu();
+    bool CanMoveTiles();
+    std::wstring TileTip(size_t index) const;
     void SaveState();
     void SaveSoon();
     HWND Content() const;
@@ -185,6 +199,12 @@ private:
     std::unique_ptr<ThumbnailCache> thumbnails_;
     std::unique_ptr<CopyStore> copies_; // 複製しないときは null
     Settings settings_;
+    FolderRecords records_{PathKey};
+    std::function<uint64_t()> now_;
+    std::chrono::milliseconds viewDelay_;
+    bool viewTimer_ = false, viewed_ = false; // 「見た」と数えるのを待っている。もう数えた
+    bool recordsChanged_ = false; // まだ保存していない
+    bool orderLocked_ = false; // 手動の順でないので並べ替えられないと、知らせている
     uint64_t defaultMemory_ = 0;
     std::wstring defaultCopyFolder_; // 複製しないときは空
     std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
