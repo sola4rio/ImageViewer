@@ -1,0 +1,17 @@
+#include "sample_image.h"
+#include "test.h"
+
+#include <windows.h>
+
+#include <commctrl.h>
+
+int main(int argc, char** argv)
+{
+    // アプリと同じく、UI スレッドは STA にする。
+    iv::test::Ok(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    const INITCOMMONCONTROLSEX controls{sizeof controls, ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&controls);
+    const int result = iv::test::Run(argc, argv);
+    CoUninitialize();
+    return result;
+}

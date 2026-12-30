@@ -1,0 +1,91 @@
+#include "core/viewer_state.h"
+#include "test.h"
+
+using namespace iv;
+
+namespace {
+ViewerState Opened(std::vector<std::string> pages)
+{
+    ViewerState s;
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\photos"), LoadError::None, std::move(pages)));
+    return s;
+}
+} // namespace
+
+TEST(OpenThenShowFirstPage)
+{
+    ViewerState s;
+    CHECK(s.CurrentScreen() == Screen::Welcome);
+    CHECK_EQ(s.PageName(), "");
+    const uint64_t open = s.BeginOpen("C:\\photos");
+    CHECK(s.CurrentScreen() == Screen::Loading);
+    CHECK(s.FinishOpen(open, LoadError::None, {"1.jpg", "2.jpg"}));
+    CHECK(s.CurrentScreen() == Screen::Loading);
+    CHECK_EQ(s.PageName(), "1.jpg");
+    CHECK(s.FinishPage(s.BeginPage(), LoadError::None));
+    CHECK(s.CurrentScreen() == Screen::Page);
+}
+
+TEST(OpenFailures)
+{
+    ViewerState s;
+    CHECK(s.FinishOpen(s.BeginOpen("X:\\none"), LoadError::NotFound, {}));
+    CHECK(s.CurrentScreen() == Screen::Error && s.Error() == LoadError::NotFound);
+    CHECK(!s.MoveBy(1));
+
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\empty"), LoadError::None, {}));
+    CHECK(s.CurrentScreen() == Screen::Error && s.Error() == LoadError::NoImages);
+
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\photos"), LoadError::None, {"1.jpg"})); // 失敗の後も開ける
+    CHECK(s.CurrentScreen() == Screen::Loading && s.Error() == LoadError::None);
+}
+
+TEST(StaleResultsAreIgnored)
+{
+    ViewerState s = Opened({"1.jpg", "2.jpg"});
+    const uint64_t first = s.BeginPage();
+    CHECK(s.MoveBy(1));
+    CHECK(!s.FinishPage(first, LoadError::None)); // 次の要求を出す前でも受け付けない
+    const uint64_t second = s.BeginPage();
+    CHECK(!s.FinishPage(first, LoadError::None));
+    CHECK(s.CurrentScreen() == Screen::Loading);
+    CHECK(s.FinishPage(second, LoadError::None));
+
+    const uint64_t third = s.BeginPage();
+    const uint64_t oldFolder = s.BeginOpen("C:\\a");
+    CHECK(!s.FinishPage(third, LoadError::None));
+    const uint64_t newFolder = s.BeginOpen("C:\\b");
+    CHECK(!s.FinishOpen(oldFolder, LoadError::None, {"old.jpg"}));
+    CHECK(s.FinishOpen(newFolder, LoadError::None, {"new.jpg"}));
+    CHECK_EQ(s.PageName(), "new.jpg");
+    CHECK(!s.FinishOpen(newFolder, LoadError::None, {"twice.jpg"}));
+}
+
+TEST(BrokenPageDoesNotBlockOthers)
+{
+    ViewerState s = Opened({"broken.jpg", "2.jpg"});
+    CHECK(s.FinishPage(s.BeginPage(), LoadError::BadImage));
+    CHECK(s.CurrentScreen() == Screen::Error && s.Error() == LoadError::BadImage);
+    CHECK(s.MoveBy(1));
+    CHECK(s.CurrentScreen() == Screen::Loading && s.Error() == LoadError::None);
+    CHECK(s.FinishPage(s.BeginPage(), LoadError::None));
+    CHECK(s.CurrentScreen() == Screen::Page);
+}
+
+TEST(ReloadingForNewSizeKeepsImage)
+{
+    ViewerState s = Opened({"1.jpg"});
+    CHECK(s.FinishPage(s.BeginPage(), LoadError::None));
+    const uint64_t resized = s.BeginPage();
+    CHECK(s.CurrentScreen() == Screen::Page);
+    CHECK(!s.FinishPage(resized, LoadError::Unreachable)); // 差し替えに失敗しても、今の画像を残す
+    CHECK(s.CurrentScreen() == Screen::Page && s.Error() == LoadError::None);
+}
+
+TEST(MovingAtEndKeepsRequest)
+{
+    ViewerState s = Opened({"1.jpg"});
+    const uint64_t request = s.BeginPage();
+    CHECK(!s.MoveBy(1) && !s.MoveBy(-1) && !s.MoveToFirst() && !s.MoveToLast());
+    CHECK(s.FinishPage(request, LoadError::None));
+}

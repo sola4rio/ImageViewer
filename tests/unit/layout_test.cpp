@@ -1,0 +1,46 @@
+#include "core/layout.h"
+#include "test.h"
+
+using namespace iv;
+
+TEST(FitKeepsAspectRatio)
+{
+    CHECK(Fit({4000, 3000}, {1920, 1080}) == (Size{1440, 1080}));
+    CHECK(Fit({3000, 4000}, {1920, 1080}) == (Size{810, 1080}));
+    CHECK(Fit({3840, 1080}, {1920, 1080}) == (Size{1920, 540}));
+    CHECK(Fit({1920, 1080}, {1920, 1080}) == (Size{1920, 1080}));
+}
+
+TEST(FitDoesNotEnlarge) { CHECK(Fit({100, 50}, {1920, 1080}) == (Size{100, 50})); }
+
+TEST(FitExtremeSizes)
+{
+    CHECK(Fit({100000, 1}, {1000, 1000}) == (Size{1000, 1}));
+    CHECK(Fit({1, 100000}, {1000, 1000}) == (Size{1, 1000}));
+    CHECK(Fit({4000, 3000}, {0, 0}) == (Size{1, 1}));
+    CHECK(Fit({0, 0}, {100, 100}) == (Size{1, 1}));
+    CHECK(Fit({UINT32_MAX, UINT32_MAX}, {100, 100}) == (Size{100, 100}));
+}
+
+TEST(CenterPlacesImage)
+{
+    CHECK(Center({100, 50}, {200, 100}) == (Rect{50, 25, 150, 75}));
+    CHECK(Center({200, 100}, {200, 100}) == (Rect{0, 0, 200, 100}));
+    CHECK(Center({101, 1}, {200, 2}) == (Rect{49, 0, 150, 1}));
+}
+
+TEST(DpiScaling)
+{
+    CHECK_EQ(ScaleForDpi(40, 96), 40);
+    CHECK_EQ(ScaleForDpi(40, 144), 60);
+    CHECK_EQ(ScaleForDpi(41, 144), 62);
+    CHECK_EQ(ScaleForDpi(40, 192), 80);
+}
+
+TEST(OrientationSwapsSides)
+{
+    for (int o = 1; o <= 8; ++o) CHECK_EQ(SwapsSides(o), o >= 5);
+    CHECK(!SwapsSides(0) && !SwapsSides(9));
+    CHECK(OrientedSize({4000, 3000}, 6) == (Size{3000, 4000}));
+    CHECK(OrientedSize({4000, 3000}, 3) == (Size{4000, 3000}));
+}
