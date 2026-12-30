@@ -2503,7 +2503,7 @@ TEST(ViewMenuFollowsState)
     CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
     CHECK(MenuItemsByKey(app.window, view) ==
           Lines({L"(前のページ\t←)", L"次のページ\t→", L"(先頭のページ\tHome)", L"末尾のページ\tEnd", L"(前のフォルダー\t↑)", L"次のフォルダー\t↓",
-                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"小さい画像を引き伸ばす", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
     const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
     command(IDC_LAST);
     CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
@@ -2517,7 +2517,7 @@ TEST(ViewMenuFollowsState)
     const Lines items = MenuItemsByClick(app.window, view, {10, 10});
     command(IDC_FULLSCREEN);
     CHECK(items == Lines({L"前のページ\t←", L"(次のページ\t→)", L"先頭のページ\tHome", L"(末尾のページ\tEnd)", L"前のフォルダー\t↑", L"(次のフォルダー\t↓)",
-                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"小さい画像を引き伸ばす", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
     command(IDC_FIRST);
     CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
     command(IDC_PREVIOUS_FOLDER);
@@ -2573,4 +2573,47 @@ TEST(ContextMenuWorksByKeyboard)
     for (const WPARAM key : {VK_UP, VK_UP, VK_RETURN}) PostMessageW(app.Main(), WM_KEYDOWN, key, 1); // 下から2番目の「一覧に戻る」
     CHECK(WaitUntil([&] { return app.ListShown(); }));
     CHECK_EQ(app.Close(), 0);
+}
+
+TEST(SmallImagesAreStretchedPerFolder)
+{
+    const TempFolder data;
+    const Album album(2); // 600x400
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        iv::ImageView& view = app.window.View();
+        app.window.OpenFolder(album.root.Path().wstring());
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg") && app.window.Settled(); }));
+        const uint64_t used = app.window.Preload().UsedBytes();
+        CHECK(!view.ZoomState().Stretch());
+        CHECK(app.Until([&] { // 前の記録を読み終えるまでは、変えない
+            if (!view.ZoomState().Stretch()) SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
+            return view.ZoomState().Stretch();
+        }));
+        app.images = 0;
+        CHECK(app.Until([&] { return app.images > 0 && app.window.Settled(); }));
+        CHECK_EQ(app.window.Preload().UsedBytes(), used); // 先読みは増えない
+        const iv::Rect place = view.ZoomState().Place({600, 400}, view.Area());
+        CHECK(static_cast<uint32_t>(place.right - place.left) == view.Area().width || static_cast<uint32_t>(place.bottom - place.top) == view.Area().height);
+        app.Key(VK_RIGHT);
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && view.ZoomState().Stretch(); }));
+        app.Key(VK_DOWN);
+        CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+        CHECK(!view.ZoomState().Stretch()); // フォルダーごとに決める
+        app.window.ShowList();
+        SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0); // 一覧では働かない
+        app.window.RemoveFolder(0);
+        CHECK(app.Until([&] { return FileText(data.Path() / L"records.txt").find("\tstretch\n") != std::string::npos; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 1; }));
+    app.window.OpenFolder(album.Path(1)); // 一覧から外しても、再起動しても覚えている
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    CHECK(app.window.View().ZoomState().Stretch());
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
+    CHECK(!app.window.View().ZoomState().Stretch());
 }

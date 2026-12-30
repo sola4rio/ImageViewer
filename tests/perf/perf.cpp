@@ -1180,6 +1180,44 @@ void Hold(const fs::path& folder, Size area, uint64_t limitMb, int threads)
     Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
+// 小さい画像を引き伸ばしたときの、めくりと先読みの量
+void Stretch(Size area)
+{
+    const test::TempFolder folder;
+    constexpr int kPages = 60;
+    for (int i = 0; i < kPages; ++i) folder.Write(std::to_wstring(i) + L".jpg", test::MakeJpeg(800, 600));
+    Session session({}, area);
+    MainWindow& window = session.Window();
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition, std::chrono::seconds(10))) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    Expect("folder opens", session.Open(folder.Path()));
+    wait("preloading", [&] { return window.Settled(); });
+    const uint64_t before = window.Preload().UsedBytes();
+    for (const bool stretch : {false, true}) {
+        std::vector<double> flip;
+        if (stretch) {
+            session.Reset();
+            const auto begin = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
+            wait("stretched", [&] { return session.ImageShown() && window.View().ZoomState().Stretch(); });
+            Judge("switch stretching on", Ms(*session.ImageShown() - begin), 100, "ms");
+        }
+        const StallWatch stall(window.Handle());
+        for (int i = 1; i < 2 * kPages - 1; ++i) {
+            session.Reset();
+            const auto begin = Clock::now();
+            session.Key(i < kPages ? VK_RIGHT : VK_LEFT);
+            wait("flip", [&] { return session.ImageShown().has_value(); });
+            flip.push_back(Ms(*session.ImageShown() - begin));
+        }
+        JudgeTimes(stretch ? "flip small images, stretched" : "flip small images", flip, 100);
+        Judge("longest UI stall", stall.Longest(), 50, "ms");
+        wait("settled", [&] { return window.Settled(); });
+    }
+    Judge("extra preloading by stretching", (static_cast<double>(window.Preload().UsedBytes()) - static_cast<double>(before)) / (1 << 20), 1, "MB");
+}
+
 void ZoomAndJump(const fs::path& folder, Size area)
 {
     Session session({}, area);
@@ -1411,12 +1449,13 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"huge") HugeImages(argv[2]);
         else if (command == L"memory" && argc == 4) LowMemory(argv[2], _wtoi(argv[3]));
         else if (command == L"zoom") ZoomAndJump(argv[2], {1920, 1080});
+        else if (command == L"stretch" && argc == 4) Stretch({static_cast<uint32_t>(_wtoi(argv[2])), static_cast<uint32_t>(_wtoi(argv[3]))});
         else if (command == L"hold" && argc >= 6)
             Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
             fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
-                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
+                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | stretch <width> <height> | memory <folder> <process MB>\n", stderr);
             return 2;
         }
     } catch (const std::exception& e) {

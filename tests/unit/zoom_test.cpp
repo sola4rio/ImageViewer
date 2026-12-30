@@ -105,3 +105,19 @@ TEST(ZoomDecodeSizeSurvivesFit)
             } while (z.Step(1, {0, 0}, source, area));
         }
 }
+
+TEST(ZoomStretchesSmallImages)
+{
+    constexpr Size kSmall{400, 200}, kSquare{1000, 1000};
+    Zoom zoom;
+    CHECK(zoom.Place(kSmall, kSquare) == (Rect{300, 400, 700, 600}));
+    zoom.SetStretch(true);
+    CHECK(zoom.Place(kSmall, kSquare) == (Rect{0, 250, 1000, 750}));
+    CHECK_EQ(zoom.Percent(), 100); // 引き伸ばした後の大きさが 100%
+    CHECK(zoom.DecodeSize(kSmall, kSquare) == kSmall); // 展開する大きさは、元の大きさを超えない
+    CHECK(zoom.Step(2, {500, 500}, kSmall, kSquare));
+    CHECK(zoom.Place(kSmall, kSquare) == (Rect{-500, 0, 1500, 1000}));
+    zoom.Reset();
+    CHECK(zoom.Stretch() && zoom.Place(kSmall, kSquare) == (Rect{0, 250, 1000, 750}));
+    CHECK(zoom.Place({4000, 1000}, kSquare) == (Rect{0, 375, 1000, 625})); // 大きい画像は変わらない
+}
