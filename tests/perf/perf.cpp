@@ -111,7 +111,7 @@ public:
                 MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
                 continue;
             }
-            if (window_.PreTranslate(message)) continue;
+            if (IgnoreUser(message) || window_.PreTranslate(message)) continue;
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -141,6 +141,17 @@ public:
     std::function<void(bool image, Clock::time_point now)> observer;
 
 private:
+    // 計測中にこの PC のキーボードが使われても、結果を変えない。計測の入力は PostMessageW で送るので、スキャンコードがない。
+    // Ctrl が押されていると、計測の ↓ が Ctrl+↓ として無視される。
+    static bool IgnoreUser(const MSG& message)
+    {
+        if (message.message < WM_KEYFIRST || message.message > WM_KEYLAST) return false;
+        if ((message.lParam & 0xFF0000) != 0) return true;
+        BYTE keys[256]{};
+        SetKeyboardState(keys); // このスレッドの状態だけが変わる
+        return false;
+    }
+
     void Sample()
     {
         const auto now = Clock::now();
@@ -558,7 +569,19 @@ void Folders(const std::vector<std::wstring>& folders)
         session.Reset();
         begin = Clock::now();
         session.Key(key);
-        wait("moved", [&] { return window.State().Folder() != before && session.ImageShown(); });
+        if (!session.Until([&] { return window.State().Folder() != before && session.ImageShown(); }, std::chrono::seconds(20))) {
+            // 入力が届かなかったのか、描画されなかったのかを見分ける
+            const HWND focus = GetFocus();
+            wchar_t name[64] = L"none";
+            if (focus) GetClassNameW(focus, name, 64);
+            DWORD front = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &front);
+            printf("     key %llu, moved %d, painted %d, image %d, list %d, screen %d, at %zu, ctrl %d, alt %d, focus %ls, foreground %d\n", static_cast<unsigned long long>(key),
+                   window.State().Folder() != before, session.Painted().has_value(), session.ImageShown().has_value(), window.ListShown(),
+                   static_cast<int>(window.State().CurrentScreen()), window.Folders().Find(window.State().Folder()).value_or(SIZE_MAX), GetKeyState(VK_CONTROL) < 0,
+                   GetKeyState(VK_MENU) < 0, name, front == GetCurrentProcessId());
+            throw std::runtime_error("timed out: moved");
+        }
         return Ms(*session.ImageShown() - begin);
     };
     const size_t reach = std::min<size_t>(folders.size() - 1, 40);
