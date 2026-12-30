@@ -182,8 +182,12 @@ std::vector<size_t> FolderTiles::SelectedAll() const
 
 void FolderTiles::Select(const std::vector<size_t>& indices, size_t focus)
 {
+    // リストは、1件選ぶたびにその文字の大きさを測る。件数が多いと UI スレッドを長く占有するので、その間は中身を渡さない
+    selecting_ = true;
     ListView_SetItemState(list_, -1, 0, LVIS_SELECTED);
     for (const size_t index : indices) ListView_SetItemState(list_, static_cast<int>(index), LVIS_SELECTED, LVIS_SELECTED);
+    selecting_ = false;
+    InvalidateRect(list_, nullptr, FALSE);
     const int item = static_cast<int>(focus);
     ListView_SetItemState(list_, item, LVIS_FOCUSED, LVIS_FOCUSED);
     ListView_SetSelectionMark(list_, item);
@@ -276,7 +280,7 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
         LVITEMW& item = reinterpret_cast<NMLVDISPINFOW*>(lParam)->item;
         if (!(item.mask & LVIF_TEXT) || item.cchTextMax <= 0) return 0;
         std::wstring text;
-        if (valid(item.iItem)) {
+        if (valid(item.iItem) && !selecting_) {
             const Tile tile = handler_.tile(static_cast<size_t>(item.iItem));
             text = tile.message.empty() ? tile.name : tile.name + L" (" + tile.message + L")"; // 読み上げで状態も伝える
         }
@@ -289,7 +293,9 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
             wcsncpy_s(tip.pszText, static_cast<size_t>(tip.cchTextMax), handler_.tip(static_cast<size_t>(tip.iItem)).c_str(), _TRUNCATE);
         return 0;
     }
-    case NM_CUSTOMDRAW: return OnDraw(*reinterpret_cast<const NMLVCUSTOMDRAW*>(lParam));
+    case NM_CUSTOMDRAW:
+        if (selecting_) return CDRF_SKIPDEFAULT;
+        return OnDraw(*reinterpret_cast<const NMLVCUSTOMDRAW*>(lParam));
     case LVN_BEGINDRAG:
         if (const int index = reinterpret_cast<const NMLISTVIEW*>(lParam)->iItem; valid(index)) BeginDrag(static_cast<size_t>(index));
         return 0;
