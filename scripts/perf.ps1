@@ -20,6 +20,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $parent 'folder30'))) {
     if ($LASTEXITCODE -ne 0) { throw 'proto_gen failed' }
 }
 Invoke-Step 'startup with 30 folders' $perf @('startup', $app, $parent, '30')
+Invoke-Step 'startup with 30 folders and 50,000 copies' $perf @('startup', $app, $parent, '30', 'copies')
+Invoke-Step 'copies: flip while copying, reopen' $perf @('copies', $Images)
 Invoke-Step '30 folders: move, list, reorder' $perf @('folders', $parent, '30')
 Invoke-Step '30 folders: reload, unresponsive location' $perf @('reload', $parent, '30')
 Invoke-Step 'flip' $perf @('flip', $Images)

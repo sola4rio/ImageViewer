@@ -13,6 +13,7 @@
 #include <atomic>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 using namespace iv;
 using namespace iv::test;
@@ -448,4 +449,24 @@ TEST(ShrinkingStoresSmallerCopy)
     CHECK(copy.original == Size(3000, 2000) && MeasureImage(copy.bytes) == Size(1620, 1080) && copy.bytes.size() < large.size());
     CHECK(functions.readCopy(ToWide(kNas), pages[1], {}).original == Size{});
     CHECK(functions.readCopy(ToWide(kNas), pages[2], {}).bytes.size() == 50);
+}
+
+// 不具合: 保存場所が複製先より速いと、書き込みを待つ分があふれ、一部のページしか複製されなかった
+TEST(FastSourceIsCopiedCompletely)
+{
+    const TempFolder temp;
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    constexpr int kPages = 240, kThreads = 4;
+    std::vector<PageInfo> pages;
+    for (int i = 0; i < kPages; ++i) pages.push_back(Page(i, 1 << 20));
+    store.SetListing(kNas, List(pages), true);
+    const auto bytes = Bytes(pages[0]);
+    const auto functions = store.Connect(Preloader::Functions{});
+    {
+        std::vector<std::jthread> threads;
+        for (int t = 0; t < kThreads; ++t)
+            threads.emplace_back([&, t] { for (int i = t; i < kPages; i += kThreads) functions.loaded(ToWide(kNas), pages[static_cast<size_t>(i)], bytes); });
+    }
+    CHECK(WaitUntil([&] { return store.Idle(); }, 60s));
+    CHECK_EQ(store.Count(), size_t{kPages});
 }

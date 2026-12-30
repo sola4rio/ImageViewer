@@ -1,6 +1,7 @@
 // 応答、メモリ、大量データの計測。scripts/perf.ps1 と scripts/stress.ps1 から使う。
 #include "platform/handles.h"
 #include "platform/natural_order.h"
+#include "core/copy_index.h"
 #include "core/utf8.h"
 #include "sample_image.h"
 #include "temp_folder.h"
@@ -184,10 +185,40 @@ std::vector<std::wstring> Subfolders(const fs::path& parent, size_t count)
     return folders;
 }
 
-// 登録済みのフォルダーを渡すと、一覧が表示されるまでを測る。
-void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders = {})
+// CopyStore と同じ形で、folders x pages 件の複製を作る。元のフォルダーは \\nas\番号
+void MakeCopies(const fs::path& root, int folders, int pages, uint64_t accessed)
+{
+    std::vector<std::jthread> threads;
+    constexpr int kThreads = 8;
+    for (int t = 0; t < kThreads; ++t)
+        threads.emplace_back([=] {
+            const std::string image(1000, 'x');
+            for (int f = t; f < folders; f += kThreads) {
+                CopyIndex index{"\\\\nas\\" + std::to_string(f), accessed, {}, {}};
+                uint64_t hash = 14695981039346656037ull;
+                for (const char c : PathKey(index.path)) hash = (hash ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+                char name[17];
+                snprintf(name, sizeof name, "%016llx", hash);
+                const fs::path folder = root / name;
+                fs::create_directories(folder);
+                for (int p = 1; p <= pages; ++p) {
+                    const std::string file = std::to_string(p);
+                    index.pages.push_back({file + ".jpg", image.size(), false, 1});
+                    index.copies.push_back({static_cast<uint64_t>(p), file + ".jpg", image.size(), 1, image.size(), {}});
+                    std::ofstream(folder / (file + ".img"), std::ios::binary) << image;
+                }
+                std::ofstream(folder / L"index.txt", std::ios::binary) << FormatIndex(index);
+            }
+        });
+}
+
+uint64_t UnixTime() { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()); }
+
+// 登録済みのフォルダーを渡すと、一覧が表示されるまでを測る。copies なら、5万件の複製の記録がある状態にする。
+void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders = {}, bool copies = false)
 {
     const test::TempFolder data; // 利用者のデータに触れない
+    if (copies) MakeCopies(data.Path() / L"copies", 100, 500, UnixTime());
     if (!folders.empty()) {
         SavedState state;
         for (const std::wstring& folder : folders) state.folders.push_back({ToUtf8(folder), {}});
@@ -235,7 +266,23 @@ void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders =
         }
     }
     JudgeTimes("startup", times, 1000);
-    Judge("private bytes after startup", Percentile(memory, 100), 50, "MB");
+    if (folders.empty()) {
+        Judge("private bytes after startup", Percentile(memory, 100), 50, "MB");
+        return;
+    }
+    // すぐに先読みが始まり、外からは見分けられない。このプロセスの中で動かし、先読みが落ち着いてから、その分を除く
+    printf("     private bytes including preloading: median %.1f max %.1f MB\n", Percentile(memory, 50), Percentile(memory, 100));
+    MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.memoryLimit = 256ull << 20;
+    if (copies) options.copies.folder = (data.Path() / L"copies").wstring();
+    Session session(options);
+    MainWindow& window = session.Window();
+    Expect("folders are restored", session.Until([&] {
+        return window.Folders().Count() == folders.size() && window.FindThumbnail(0) && window.Settled() && (!copies || window.Copies()->Idle());
+    }));
+    if (copies) printf("     %zu copies on record\n", window.Copies()->Count());
+    Judge("private bytes after startup without preloading", PrivateMb() - static_cast<double>(window.Preload().UsedBytes()) / (1 << 20), 50, "MB");
 }
 
 void Flip(const fs::path& folder)
@@ -286,6 +333,98 @@ void Flip(const fs::path& folder)
     Judge("longest UI stall", stall.Longest(), 50, "ms");
     Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
     Judge("peak preload over limit", static_cast<double>(session.Window().Preload().PeakBytes()) - static_cast<double>(session.Window().MemoryLimit()), 0, "bytes");
+}
+
+// \\nas\x を folder に読み替える。複製しながらのめくりと、応答しない保存場所の開き直し。
+void Copies(const fs::path& folder)
+{
+    const test::TempFolder data;
+    const auto delay = std::make_shared<std::atomic<int>>(0); // 一覧と画像の応答にかかる時間(ms)
+    const auto real = [folder](const std::wstring& path) { return folder.wstring() + path.substr(std::size(L"\\\\nas\\x") - 1); };
+    const auto wait = [delay](const std::stop_token& stop) {
+        for (int i = 0; i < *delay && !stop.stop_requested(); i += 10) Sleep(10);
+    };
+    MainWindow::Options options;
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    options.readFolder = [=](const std::wstring& path, const std::stop_token& stop) { wait(stop); return ReadFolder(real(path), stop); };
+    options.pageFunctions.read = [=](const std::wstring& path, const std::stop_token& stop) { wait(stop); return ReadImageFile(real(path), stop); };
+    size_t copied = 0;
+    {
+        Session session(options);
+        const CopyStore& store = *session.Window().Copies();
+        Expect("folder opens", session.Open(L"\\\\nas\\x"));
+        Expect("copying starts", session.Until([&] { return store.Count() > 0 && session.Window().FindImage(10); }));
+        int loading = 0;
+        session.observer = [&](bool image, Clock::time_point) { loading += !image; };
+        const StallWatch stall(session.Window().Handle());
+        const size_t before = store.Count();
+        std::vector<double> times;
+        for (int i = 0; i < 200; ++i) {
+            session.Reset();
+            const auto begin = Clock::now();
+            session.Key(VK_RIGHT);
+            if (!session.Until([&] { return session.ImageShown().has_value(); }, std::chrono::seconds(10))) break;
+            times.push_back(Ms(*session.ImageShown() - begin));
+            session.Until([&] { return Ms(Clock::now() - begin) >= 33; }); // 押し続けたときの速さ
+        }
+        printf("     copies: %zu to %zu while flipping\n", before, store.Count());
+        Expect("copies are written while flipping", store.Count() > before && times.size() == 200);
+        JudgeTimes("key to image while copying", times, 100);
+        Judge("'loading' shown while copying", loading, 0, "times");
+        Judge("longest UI stall", stall.Longest(), 50, "ms");
+        session.observer = nullptr;
+        Expect("copying ends", session.Until([&] { return session.Window().Preload().Idle() && store.Idle(); }, std::chrono::seconds(120)));
+        copied = store.Count();
+        printf("     %zu copies, %.0f MB\n", copied, static_cast<double>(store.Bytes()) / (1 << 20));
+    }
+    *delay = 5000; // 休止中の NAS を起こす間
+    Session session(options);
+    Expect("records are read", session.Until([&] { return session.Window().Copies()->Idle() && session.Window().Copies()->Count() == copied; }));
+    std::vector<double> open;
+    for (int i = 0; i < 33; ++i) {
+        session.Reset();
+        session.Clear();
+        session.Until([&] { return session.Painted().has_value(); }, std::chrono::seconds(1));
+        const auto begin = Clock::now();
+        session.Open(L"\\\\nas\\x");
+        if (i >= 3) open.push_back(Ms(Clock::now() - begin));
+        if (session.Window().State().CurrentScreen() != Screen::Page) Expect("page is shown", false);
+    }
+    JudgeTimes("reopen from copies, unresponsive location", open, 100);
+}
+
+// 期限の過ぎた複製を消す間の UI スレッドと、途中での終了。
+void Cleanup(int count)
+{
+    const test::TempFolder data;
+    const fs::path root = data.Path() / L"copies";
+    MakeCopies(root, count / 500, 500, UnixTime() - 86400 * 30);
+    MainWindow::Options options;
+    options.copies.folder = root.wstring();
+    options.copies.cleanupDelay = std::chrono::milliseconds(0);
+    for (const bool cancel : {true, false}) {
+        auto session = std::make_unique<Session>(options);
+        const CopyStore& store = *session->Window().Copies();
+        const auto begin = Clock::now();
+        size_t most = 0;
+        bool reached = false;
+        {
+            const StallWatch stall(session->Window().Handle());
+            reached = session->Until([&] {
+                const size_t now = store.Count();
+                most = std::max(most, now);
+                return most > 0 && (cancel ? now + 1000 < most : now == 0 && store.Idle());
+            }, std::chrono::seconds(300));
+            Judge("longest UI stall", stall.Longest(), 50, "ms");
+        }
+        Expect(cancel ? "cleanup starts" : "cleanup ends", reached);
+        printf("     %zu copies found, %.1f s\n", most, Ms(Clock::now() - begin) / 1000);
+        const auto closing = Clock::now();
+        session.reset();
+        Judge(cancel ? "close during cleanup" : "close", Ms(Clock::now() - closing), 1000, "ms");
+        if (cancel) Expect("cleanup stops halfway", !fs::is_empty(root));
+    }
+    Expect("nothing is left", !fs::exists(root) || fs::is_empty(root));
 }
 
 // 登録したフォルダーの間の移動と、一覧モード。
@@ -858,7 +997,9 @@ int wmain(int argc, wchar_t** argv)
         const INITCOMMONCONTROLSEX controls{sizeof controls, ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&controls);
         const std::wstring command = argc >= 3 ? argv[1] : L"";
-        if (command == L"startup") Startup(argv[2], argc == 5 ? Subfolders(argv[3], static_cast<size_t>(_wtoi(argv[4]))) : std::vector<std::wstring>{});
+        if (command == L"startup") Startup(argv[2], argc >= 5 ? Subfolders(argv[3], static_cast<size_t>(_wtoi(argv[4]))) : std::vector<std::wstring>{}, argc == 6);
+        else if (command == L"copies") Copies(argv[2]);
+        else if (command == L"cleanup") Cleanup(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));
         else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));
@@ -872,7 +1013,7 @@ int wmain(int argc, wchar_t** argv)
             Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
-            fputs("usage: perf startup <exe> [<parent folder> <folders>] | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
+            fputs("usage: perf startup <exe> [<parent folder> <folders> [copies]] | copies <folder> | cleanup <count> | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
                   "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
             return 2;
         }

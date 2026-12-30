@@ -26,6 +26,8 @@ namespace iv {
 namespace {
 
 constexpr uint64_t kMaxQueuedBytes = 128ull << 20; // 書き込みを待つ分。先読みの使用量にも数えられている
+constexpr uint64_t kHurryBytes = 16ull << 20;     // これよりたまったら、優先度を戻して書く
+constexpr std::chrono::milliseconds kRoomTimeout{500}; // 待つ分がいっぱいのとき、空くのを待つ時間
 constexpr uint64_t kAccessSeconds = 3600;          // 見た日時を書く間隔
 constexpr Size kShrunkSize{1920, 1080};
 constexpr wchar_t kIndexName[] = L"index.txt";
@@ -71,15 +73,22 @@ bool RemoveFile(const std::wstring& path)
     return false;
 }
 
+// ディスクの使用も含めて、優先度を下げる。作ったスレッドだけが使う。
 class BackgroundScope {
 public:
-    BackgroundScope() : active_(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != FALSE) {}
-    ~BackgroundScope() { if (active_) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END); }
+    BackgroundScope() { Set(true); }
+    ~BackgroundScope() { Set(false); }
+    void Set(bool background)
+    {
+        if (active_ == background) return;
+        if (SetThreadPriority(GetCurrentThread(), background ? THREAD_MODE_BACKGROUND_BEGIN : THREAD_MODE_BACKGROUND_END)) active_ = background;
+        else LogFailure("SetThreadPriority", GetLastError());
+    }
     BackgroundScope(const BackgroundScope&) = delete;
     BackgroundScope& operator=(const BackgroundScope&) = delete;
 
 private:
-    bool active_;
+    bool active_ = false;
 };
 
 } // namespace
@@ -115,7 +124,7 @@ struct CopyStore::Shared {
     Clock::time_point cleanupAt, retryAt;
 
     mutable std::mutex mutex;
-    std::condition_variable wake, finished;
+    std::condition_variable wake, room, finished;
     std::unordered_map<std::string, std::shared_ptr<Folder>> folders; // PathKey ごと
     std::vector<std::string> loadedKeys;
     std::deque<Task> tasks;
@@ -154,11 +163,14 @@ struct CopyStore::Shared {
     void OnLoaded(const std::string& key, const PageInfo& page, std::shared_ptr<const FileBytes> bytes)
     {
         if (bytes->size() != page.bytes) return; // 一覧を取った後に変わった。次の確認で気づく
-        const std::scoped_lock lock(mutex);
+        std::unique_lock lock(mutex);
+        const auto full = [&] { return queuedBytes > 0 && queuedBytes + page.bytes > kMaxQueuedBytes; };
+        // 保存場所のほうが速い。先のページの読み込みを少し待たせ、複製できないページを残さない
+        if (full()) room.wait_for(lock, kRoomTimeout, [&] { return closing || status != Status::Ok || !full(); });
         const std::shared_ptr<Folder> folder = Find(key);
         if (closing || status != Status::Ok || !folder || !folder->eligible || !(folder->external || page.notDownloaded)) return;
         if (const auto it = folder->copies.find(page.name); it != folder->copies.end() && Matches(it->second, page)) return;
-        if (queuedBytes + page.bytes > kMaxQueuedBytes && queuedBytes > 0) return; // 書き込みが追いつかない。次に読んだときに複製する
+        if (full()) return; // 書き込みが進まない。次に読んだときに複製する
         queuedBytes += page.bytes;
         Push({Task::Kind::Copy, folder, nullptr, page, std::move(bytes)});
     }
@@ -191,6 +203,7 @@ struct CopyStore::Shared {
             if (status == next) return;
             status = next;
         }
+        room.notify_all();
         notify();
     }
     // 複製先の失敗。空き不足と、それ以外を分ける
@@ -560,7 +573,7 @@ struct CopyStore::Shared {
     void Run()
     {
         Guard([this] { Load(); });
-        const BackgroundScope background; // 起動時の記録の読み込みだけは、急ぐ
+        BackgroundScope background; // 起動時の記録の読み込みだけは、急ぐ
         cleanupAt = Clock::now() + options.cleanupDelay;
         std::unique_lock lock(mutex);
         loaded = true;
@@ -571,18 +584,22 @@ struct CopyStore::Shared {
                 Task task = std::move(tasks.front());
                 tasks.pop_front();
                 busy = true;
+                const bool hurry = queuedBytes > kHurryBytes;
                 lock.unlock();
+                background.Set(!hurry);
                 Guard([&] { Execute(task); });
                 const uint64_t bytes = task.kind == Task::Kind::Copy ? task.page.bytes : 0;
                 task = {}; // ロックの外で手放す
                 lock.lock();
                 queuedBytes -= bytes;
                 busy = false;
+                room.notify_all();
             } else if (now >= cleanupAt || (stopped && now >= retryAt)) {
                 const bool clean = now >= cleanupAt;
                 if (clean) cleanupAt = now + options.cleanupInterval;
                 busy = true;
                 lock.unlock();
+                background.Set(true);
                 Guard([&] {
                     if (clean) Cleanup();
                     else Recheck();
@@ -622,6 +639,7 @@ CopyStore::~CopyStore()
     shared_->closing = true;
     dropped.swap(shared_->tasks);
     shared_->wake.notify_all();
+    shared_->room.notify_all();
     shared_->finished.wait_for(lock, std::chrono::milliseconds(800), [this] { return shared_->done; });
 }
 

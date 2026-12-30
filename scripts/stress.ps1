@@ -6,6 +6,7 @@ $perf = Find-Binary 'tests\Release\perf.exe'
 $work = Join-Path $Root 'testdata\stress'
 Start-Report 'stress'
 foreach ($count in $Counts) { Invoke-Step "folder with $count images" $perf @('large', $work, "$count") }
+Invoke-Step 'cleanup of 50,000 copies' $perf @('cleanup', '50000')
 Invoke-Step '1000 folders' $perf @('manyfolders', $work, '1000')
 Invoke-Step '1000 folders: reload, unresponsive location' $perf @('reload', (Join-Path $work 'folders1000'), '1000')
 $images = Join-Path $Root 'testdata\jpg\folder1'
