@@ -68,6 +68,28 @@ public:
         return true;
     }
 
+    bool AddRepresentative(size_t folder, uint64_t& budget, bool reduced)
+    {
+        const size_t count = folders_[folder].pages.size();
+        return count == 0 || Add(folder, Representative(folder), budget, reduced);
+    }
+
+    // ページが1つ以上あること
+    size_t Representative(size_t folder) const { return std::min(folders_[folder].representative, folders_[folder].pages.size() - 1); }
+
+    // 隣のフォルダーの残り。元ファイルだけを、代表画像に近い順に残す
+    void AddNeighborFiles(size_t here)
+    {
+        ForEachNearest(folders_.size(), here, 1, 1, [&](size_t folder) {
+            const std::vector<PlanPage>& pages = folders_[folder].pages;
+            if (pages.empty()) return true;
+            ForEachNearest(pages.size(), Representative(folder), 1, pages.size(), [&](size_t p) {
+                return (pages[p].notDownloaded || AddFile(folder, p)) && !Full();
+            });
+            return !Full();
+        });
+    }
+
     bool Full() const { return items.size() >= kMaxPlanItems; }
 
     std::vector<PlanItem> items;
@@ -113,7 +135,19 @@ PlanBudget SplitBudget(uint64_t limit)
 Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& position, uint64_t unknownBytes,
                const PlanBudget& budget, bool keepReduced)
 {
-    if (position.folder >= folders.size() || position.page >= folders[position.folder].pages.size()) return {};
+    if (position.folder >= folders.size()) return {};
+    if (folders[position.folder].pages.empty()) {
+        // 読み込み中かエラーのフォルダー。隣へすぐ移れるように、代表画像だけを用意する
+        Builder builder(folders, unknownBytes, budget.file);
+        uint64_t left = budget.representative + budget.current;
+        ForEachNearest(folders.size(), position.folder, 1, folders.size(), [&](size_t folder) {
+            builder.AddRepresentative(folder, left, false);
+            return !builder.Full();
+        });
+        if (!builder.Full()) builder.AddNeighborFiles(position.folder);
+        return {std::move(builder.items)};
+    }
+    if (position.page >= folders[position.folder].pages.size()) return {};
     const size_t here = position.folder, page = position.page;
     const std::vector<PlanPage>& pages = folders[here].pages;
     Builder builder(folders, unknownBytes, budget.file);
@@ -121,8 +155,7 @@ Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& posit
 
     const auto addRepresentatives = [&](size_t maxDistance, uint64_t& left, bool reduced) {
         ForEachNearest(folders.size(), here, 1, maxDistance, [&](size_t folder) {
-            const size_t count = folders[folder].pages.size();
-            if (count > 0) builder.Add(folder, std::min(folders[folder].representative, count - 1), left, reduced);
+            builder.AddRepresentative(folder, left, reduced);
             return !builder.Full();
         });
     };
@@ -158,7 +191,7 @@ Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& posit
     }
     addRepresentatives(folders.size(), representative ? representative : current, reduced);
     // 未ダウンロードのファイルは、近い順の対象から外すので、代表画像だけをここで加える。
-    const size_t own = std::min(folders[here].representative, pages.size() - 1);
+    const size_t own = builder.Representative(here);
     if (!reduced && pages[own].notDownloaded) builder.Add(here, own, representative ? representative : current, false);
     current += representative; // 代表画像用の余りを回す
 
@@ -170,15 +203,39 @@ Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& posit
         return (decodeRoom || fileRoom) && !builder.Full();
     });
 
-    ForEachNearest(folders.size(), here, 1, 1, [&](size_t folder) {
-        const std::vector<PlanPage>& others = folders[folder].pages;
-        if (others.empty()) return true;
-        ForEachNearest(others.size(), std::min(folders[folder].representative, others.size() - 1), 1, others.size(), [&](size_t p) {
-            return (others[p].notDownloaded || builder.AddFile(folder, p)) && !builder.Full();
-        });
-        return !builder.Full();
-    });
-    return {std::move(builder.items), reduced};
+    if (!builder.Full()) builder.AddNeighborFiles(here);
+    return {std::move(builder.items), true, reduced};
+}
+
+Plan BuildListPlan(const std::vector<PlanFolder>& folders, const ListPosition& position, uint64_t unknownBytes, const PlanBudget& budget)
+{
+    if (folders.empty()) return {};
+    Builder builder(folders, unknownBytes, budget.file);
+    uint64_t left = budget.representative + budget.current;
+    const size_t first = std::min(position.first, folders.size() - 1);
+    const size_t end = first + std::min(position.count, folders.size() - first);
+
+    // 見えているタイルが収まらなければ、画質を下げて全部用意する。タイルは小さいので、半分の大きさでも足りる
+    uint64_t visible = 0;
+    for (size_t folder = first; folder < end; ++folder)
+        if (!folders[folder].pages.empty()) visible += builder.Cost(folder, builder.Representative(folder), false);
+    const bool reduced = visible > left;
+
+    for (size_t folder = first; folder < end && !builder.Full(); ++folder) builder.AddRepresentative(folder, left, reduced);
+    if (position.selected < folders.size() && !folders[position.selected].pages.empty()) {
+        // 開いてすぐめくれるようにする
+        const size_t selected = position.selected, page = builder.Representative(selected);
+        if (!builder.Full() && builder.AddRepresentative(selected, left, reduced))
+            ForEachNearest(folders[selected].pages.size(), page, 1, 2, [&](size_t p) { return builder.Add(selected, p, left, reduced); });
+    }
+    // 見えている範囲から、下、上の順に広げる
+    for (size_t distance = 0; !builder.Full(); ++distance) {
+        const bool below = distance < folders.size() - end, above = distance < first;
+        if (!below && !above) break;
+        if (below) builder.AddRepresentative(end + distance, left, reduced);
+        if (above && !builder.Full()) builder.AddRepresentative(first - 1 - distance, left, reduced);
+    }
+    return {std::move(builder.items), false, reduced};
 }
 
 } // namespace iv

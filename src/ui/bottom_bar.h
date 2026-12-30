@@ -26,6 +26,8 @@ public:
     void SetPage(size_t index, size_t count);
     void SetZoom(int percent, bool canZoomIn, bool canZoomOut);
     void SetFullscreen(bool fullscreen);
+    // 一覧を開けるか
+    void SetList(bool canOpen);
     // DPI、配色、フォントが変わったときに作り直す。
     void Rebuild();
     int Height() const;
@@ -47,6 +49,7 @@ private:
     UniqueImageList icons_, disabledIcons_;
     std::wstring page_, zoom_ = L"100%";
     bool canMoveBack_ = false, canMoveForward_ = false, canZoomIn_ = false, canZoomOut_ = false;
+    bool canOpenList_ = false;
     bool fullscreen_ = false;
 };
 

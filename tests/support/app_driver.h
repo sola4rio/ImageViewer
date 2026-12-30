@@ -1,6 +1,8 @@
 // 別プロセスのアプリを、UI Automation とメッセージで操作する。マウスは動かさない。
 #pragma once
 
+#include "temp_folder.h"
+
 #include <windows.h>
 
 #include <shlobj.h>
@@ -11,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace iv::test {
 
@@ -27,10 +30,11 @@ bool WaitUntil(Condition condition, std::chrono::milliseconds timeout = std::chr
 
 class App {
 public:
-    explicit App(const wchar_t* path)
+    // 一覧は、利用者のデータではなく state に保存する。
+    App(const wchar_t* path, const TempFolder& state)
     {
         STARTUPINFOW startup{sizeof startup};
-        std::wstring command = L"\"" + std::wstring(path) + L"\"";
+        std::wstring command = L"\"" + std::wstring(path) + L"\" --data-folder \"" + state.Path().wstring() + L"\"";
         if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process_))
             throw std::runtime_error("CreateProcessW");
         if (!WaitUntil([this] { return FindWindowOfProcess() != nullptr; })) throw std::runtime_error("window not found");
@@ -46,6 +50,8 @@ public:
 
     HWND Main() const { return main_; }
     HWND View() const { return FindWindowExW(main_, nullptr, L"ImageViewerView", nullptr); }
+    HWND Tiles() const { return FindWindowExW(FindWindowExW(main_, nullptr, L"ImageViewerTiles", nullptr), nullptr, L"SysListView32", nullptr); }
+    bool ListShown() const { return IsWindowVisible(Tiles()) != FALSE; }
     HWND Bar() const { return FindWindowExW(main_, nullptr, L"ImageViewerBar", nullptr); }
     HWND Toolbar() const { return FindWindowExW(Bar(), nullptr, L"ToolbarWindow32", nullptr); }
     std::wstring ViewText() const { return Text(View()); }
@@ -60,20 +66,24 @@ public:
 
     void Key(WPARAM key) const
     {
-        PostMessageW(View(), WM_KEYDOWN, key, 1);
-        PostMessageW(View(), WM_KEYUP, key, static_cast<LPARAM>(0xC0000001));
+        const HWND target = ListShown() ? Tiles() : View();
+        PostMessageW(target, WM_KEYDOWN, key, 1);
+        PostMessageW(target, WM_KEYUP, key, static_cast<LPARAM>(0xC0000001));
     }
 
+    void Drop(const std::wstring& path) const { Drop(std::vector<std::wstring>{path}); }
     // エクスプローラーからのドロップと同じメッセージを送る。
-    void Drop(const std::wstring& path) const
+    void Drop(const std::vector<std::wstring>& paths) const
     {
-        const size_t bytes = sizeof(DROPFILES) + (path.size() + 2) * sizeof(wchar_t);
+        std::wstring list;
+        for (const std::wstring& path : paths) list += path + L'\0';
+        const size_t bytes = sizeof(DROPFILES) + (list.size() + 1) * sizeof(wchar_t);
         const HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
         if (!memory) throw std::bad_alloc();
         auto* files = static_cast<DROPFILES*>(GlobalLock(memory));
         files->pFiles = sizeof(DROPFILES);
         files->fWide = TRUE;
-        memcpy(files + 1, path.c_str(), path.size() * sizeof(wchar_t));
+        memcpy(files + 1, list.data(), list.size() * sizeof(wchar_t));
         GlobalUnlock(memory);
         if (!PostMessageW(main_, WM_DROPFILES, reinterpret_cast<WPARAM>(memory), 0)) {
             GlobalFree(memory);
@@ -98,6 +108,10 @@ private:
         return text;
     }
 
+public:
+    DWORD ProcessId() const { return process_.dwProcessId; }
+
+private:
     HWND FindWindowOfProcess()
     {
         HWND window = nullptr;

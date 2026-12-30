@@ -5,6 +5,7 @@
 
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace iv {
@@ -15,5 +16,12 @@ std::wstring JoinPath(const std::wstring& folder, const std::wstring& name);
 
 // 対象の画像を自然順で返す。失敗したら LoadFailure を投げる。
 std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop);
+// 直下のサブフォルダーの名前を自然順で返す。隠しフォルダーは除く。
+std::vector<std::wstring> ReadSubfolders(const std::wstring& path, const std::stop_token& stop);
+
+// 同じフォルダーかを比べるために、大文字と小文字、末尾の \ の違いをそろえる。UTF-8
+std::string PathKey(std::string_view path);
+// 表示に使う、パスの最後の部分。ドライブの直下なら C:\ のまま
+std::wstring FolderName(const std::wstring& path);
 
 } // namespace iv

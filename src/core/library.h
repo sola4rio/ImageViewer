@@ -1,0 +1,74 @@
+#pragma once
+
+#include "core/layout.h"
+#include "core/load_error.h"
+#include "core/page_list.h"
+#include "core/preload_plan.h"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace iv {
+
+enum class FolderStatus { Reading, Ready, Failed };
+
+struct FolderEntry {
+    uint64_t id = 0;  // 並べ替えても変わらず、使い回さない
+    std::string path; // UTF-8
+    std::string lastViewed; // 最後に見たファイルの名前。まだ見ていなければ空
+    FolderStatus status = FolderStatus::Reading;
+    LoadError error = LoadError::None;
+    PageList pages; // Ready 以外では null
+    std::string key; // 同じフォルダーかを比べるための、書き方をそろえたパス
+};
+
+// パスの書き方の違い(大文字と小文字など)をそろえる。
+using PathKeyFunction = std::function<std::string(std::string_view path)>;
+
+// 登録したフォルダーの一覧。先読みの計画に渡す情報も、同じ並びで持つ。
+class Library {
+public:
+    Library(PathKeyFunction pathKey, CompareNames compare);
+
+    size_t Count() const { return entries_.size(); }
+    const FolderEntry& At(size_t index) const { return entries_[index]; }
+    std::optional<size_t> IndexOf(uint64_t id) const;
+    std::optional<size_t> Find(std::string_view path) const;
+
+    // 末尾に加える。登録済みなら、その位置を返す
+    size_t Add(std::string path, std::string lastViewed = {});
+    // before の前に移す(Count() なら末尾)。戻り値は移した後の位置
+    size_t Move(size_t from, size_t before);
+    void Remove(size_t index);
+
+    void SetReading(size_t index);
+    void SetPages(size_t index, PageList pages);
+    void SetError(size_t index, LoadError error);
+    void SetLastViewed(size_t index, std::string name);
+    // 最後に見たページ。なくなっていれば次のページ、それもなければ最初
+    size_t Representative(size_t index) const { return plans_[index].representative; }
+
+    // 画像を表示する広さ。展開後の大きさの見積もりに使う
+    void SetArea(Size area);
+    // 画像の元の大きさ
+    void SetSource(size_t index, size_t page, Size source);
+    const std::vector<PlanFolder>& Plans() const { return plans_; }
+
+private:
+    void Clear(size_t index);
+    void UpdateRepresentative(size_t index);
+
+    PathKeyFunction pathKey_;
+    CompareNames compare_;
+    // 3つとも同じ並び
+    std::vector<FolderEntry> entries_;
+    std::vector<PlanFolder> plans_;
+    std::vector<std::vector<Size>> sources_;
+    Size area_;
+    uint64_t lastId_ = 0;
+};
+
+} // namespace iv

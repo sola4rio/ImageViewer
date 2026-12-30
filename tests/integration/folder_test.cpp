@@ -175,3 +175,12 @@ TEST(ExtendedPathForms)
     CHECK(JoinPath(L"C:\\", L"1.jpg") == L"C:\\1.jpg");
     CHECK(JoinPath(L"C:\\a", L"1.jpg") == L"C:\\a\\1.jpg");
 }
+
+TEST(FolderNamesAndKeys)
+{
+    CHECK_EQ(PathKey(ToUtf8(L"C:\\写真\\Trip\\")), PathKey(ToUtf8(L"c:\\写真\\TRIP")));
+    CHECK_EQ(PathKey("\\\\?\\UNC\\Nas\\a"), PathKey("\\\\NAS\\a"));
+    CHECK(PathKey("C:\\a") != PathKey("C:\\a b"));
+    CHECK(FolderName(L"C:\\写真\\旅行") == L"旅行" && FolderName(L"C:\\写真\\旅行\\") == L"旅行");
+    CHECK(FolderName(L"C:\\") == L"C:\\" && FolderName(L"\\\\nas\\share") == L"share");
+}

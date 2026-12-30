@@ -43,7 +43,8 @@ struct PlanItem {
 };
 
 struct Plan {
-    std::vector<PlanItem> items; // 優先順。表示中のページが必ず先頭
+    std::vector<PlanItem> items; // 優先順
+    bool hasCurrent = false;     // 先頭が表示中のページ。上限を超えても展開する
     bool reduced = false;        // 枠が足りず、画質を下げている
 };
 
@@ -55,5 +56,15 @@ inline constexpr size_t kMaxPlanItems = 4000;
 // keepReduced は、前の計画で画質を下げ、まだめくりが止まっていないとき true。
 Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& position, uint64_t unknownBytes,
                const PlanBudget& budget, bool keepReduced = false);
+
+// 一覧モードで見えている範囲。
+struct ListPosition {
+    size_t first = 0;
+    size_t count = 0;
+    size_t selected = 0;
+};
+
+// 一覧モードの間の計画。見えているタイルの代表画像、選んでいるフォルダーの前後2枚、見えている範囲に近い代表画像の順。
+Plan BuildListPlan(const std::vector<PlanFolder>& folders, const ListPosition& position, uint64_t unknownBytes, const PlanBudget& budget);
 
 } // namespace iv

@@ -15,8 +15,16 @@
 
 namespace iv {
 
+// フォルダーの番号と、その中のページ
+struct PageKey {
+    uint64_t folder = 0;
+    size_t page = 0;
+    bool operator==(const PageKey&) const = default;
+};
+
 // 計画に従って、裏で読み込みと展開を行い、計画から外れたものを手放す。
-// メモリの使用量を集計し、上限を超える分は始めない。例外は、計画の先頭(表示中のページ)だけ。
+// メモリの使用量を集計し、上限を超える分は始めない。例外は、表示中のページだけ。
+// 読み込むスレッドは接続先(サーバーかドライブ)ごとに持ち、応答しない場所がほかを止めないようにする。
 class Preloader {
 public:
     // テストで差し替えられるようにする。
@@ -28,7 +36,7 @@ public:
 
     struct Event {
         enum class Kind { Measured, Decoded, Failed, OutOfMemory } kind;
-        size_t page = 0;
+        PageKey key;
         Size size; // Measured のとき、向きを反映した元の大きさ
     };
 
@@ -40,19 +48,21 @@ public:
     Preloader(const Preloader&) = delete;
     Preloader& operator=(const Preloader&) = delete;
 
-    // フォルダーを切り替える。前のフォルダーの処理は中止し、待たずに切り離す。
-    void SetFolder(std::wstring folder, PageList pages, int readThreads);
+    // フォルダーを加える。同じ番号があれば、中身を捨てて置き換える。readThreads は、接続先ごとに最初の値を使う。
+    void SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads);
+    // 処理を中止し、待たずに切り離す。
+    void RemoveFolder(uint64_t id);
     void Clear();
 
-    // 計画の1件目は、表示中のページにする。folder の番号は使わない。
-    void SetPlan(const std::vector<PlanItem>& items, Size area, uint64_t limit);
+    // ids は、計画の中のフォルダーの位置に対応する番号。加えていないフォルダーのページは無視する。
+    void SetPlan(const Plan& plan, const std::vector<uint64_t>& ids, Size area, uint64_t limit);
     // 失敗したページを、もう一度読む対象に戻す。
-    void Retry(size_t page);
+    void Retry(PageKey key);
 
     // なければ null。大きさや画質が計画と違っていても、差し替えるまでは今あるものを返す。
-    std::shared_ptr<const Image> Find(size_t page) const;
-    std::shared_ptr<const FileBytes> FindFile(size_t page) const;
-    LoadError Error(size_t page) const;
+    std::shared_ptr<const Image> Find(PageKey key) const;
+    std::shared_ptr<const FileBytes> FindFile(PageKey key) const;
+    LoadError Error(PageKey key) const;
     std::vector<Event> TakeEvents();
 
     // GPU へ転送した分など、ほかで使っている量を合計に含める。

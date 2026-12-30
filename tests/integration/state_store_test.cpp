@@ -1,0 +1,115 @@
+#include "platform/state_store.h"
+#include "platform/handles.h"
+#include "temp_folder.h"
+#include "test.h"
+#include "wait_until.h"
+
+#include <fstream>
+#include <iterator>
+
+using namespace iv;
+using namespace iv::test;
+using namespace std::chrono_literals;
+
+namespace {
+
+const SavedState kState{{{"C:\\a", "1.jpg"}, {"C:\\日本語", ""}}, 1};
+const auto kIgnore = [] {};
+
+std::string ReadText(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+void WriteText(const std::filesystem::path& path, std::string_view text)
+{
+    std::ofstream(path, std::ios::binary).write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+SavedState Load(const std::filesystem::path& folder)
+{
+    StateStore store(folder.wstring(), kIgnore);
+    std::optional<SavedState> loaded;
+    CHECK(WaitUntil([&] { return (loaded = store.TakeLoaded()).has_value(); }));
+    return loaded.value_or(SavedState{});
+}
+
+} // namespace
+
+TEST(StateIsSavedAndRestored)
+{
+    const TempFolder temp;
+    const auto folder = temp.Path() / L"new" / L"ImageViewer"; // なければ作る
+    CHECK(Load(folder) == SavedState{});
+    {
+        StateStore store(folder.wstring(), kIgnore);
+        store.Save({});
+        store.Save(kState); // 終了時に、最後の内容を書き終える
+    }
+    CHECK(Load(folder) == kState);
+    CHECK(!std::filesystem::exists(folder / L"folders.txt.tmp"));
+}
+
+TEST(DamagedFileIsKeptAside)
+{
+    const TempFolder temp;
+    const std::string broken = FormatState(kState).substr(0, 30);
+    WriteText(temp.Path() / L"folders.txt", broken);
+    CHECK(Load(temp.Path()) == SavedState{});
+    CHECK_EQ(ReadText(temp.Path() / L"folders.damaged.txt"), broken);
+}
+
+TEST(InterruptedSaveKeepsPreviousState)
+{
+    // 書込途中で強制終了すると、一時ファイルだけが途切れて残る
+    const TempFolder temp;
+    WriteText(temp.Path() / L"folders.txt", FormatState(kState));
+    WriteText(temp.Path() / L"folders.txt.tmp", "ImageViewer-st");
+    CHECK(Load(temp.Path()) == kState);
+    { StateStore(temp.Path().wstring(), kIgnore).Save({{{"C:\\b", ""}}, 0}); }
+    CHECK_EQ(Load(temp.Path()).folders.size(), 1u);
+}
+
+TEST(NewerFileIsNotOverwritten)
+{
+    const TempFolder temp;
+    std::string text = FormatState(kState);
+    text.replace(text.find(" 1\n"), 3, " 9\n");
+    WriteText(temp.Path() / L"folders.txt", text);
+    CHECK(Load(temp.Path()) == SavedState{});
+    { StateStore(temp.Path().wstring(), kIgnore).Save(kState); }
+    CHECK_EQ(ReadText(temp.Path() / L"folders.txt"), text);
+}
+
+TEST(FailedSaveIsRetried)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"folders.txt";
+    const std::string before = FormatState({{{"C:\\old", ""}}, 0});
+    WriteText(file, before);
+    StateStore store(temp.Path().wstring(), kIgnore, 20ms);
+    CHECK(WaitUntil([&] { return store.TakeLoaded().has_value(); }));
+    {
+        // ほかのアプリが開いていて、置き換えられない
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(static_cast<bool>(lock));
+        store.Save(kState);
+        CHECK(WaitUntil([&] { return store.Failing(); }));
+        CHECK_EQ(ReadText(file), before);
+    }
+    CHECK(WaitUntil([&] { return !store.Failing() && ReadText(file) == FormatState(kState); }));
+}
+
+TEST(UnreadableFileIsNotOverwritten)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"folders.txt";
+    WriteText(file, FormatState(kState));
+    {
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(Load(temp.Path()) == SavedState{});
+        StateStore(temp.Path().wstring(), kIgnore).Save({});
+    }
+    CHECK(Load(temp.Path()) == kState);
+}

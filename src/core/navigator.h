@@ -8,7 +8,8 @@ namespace iv {
 // 現在のページ。端では止まり、反対側へ回り込まない。
 class Navigator {
 public:
-    void Reset(size_t count);
+    // index が範囲外なら先頭にする
+    void Reset(size_t count, size_t index = 0);
     // 位置が変わったら true
     bool MoveBy(int64_t delta);
     bool MoveToFirst();

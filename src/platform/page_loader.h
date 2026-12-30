@@ -2,6 +2,7 @@
 
 #include "core/load_error.h"
 #include "core/page_list.h"
+#include "platform/group_runner.h"
 #include "platform/image_decoder.h"
 #include "platform/latest_runner.h"
 
@@ -26,15 +27,23 @@ struct LoadedPage {
     Image image;
 };
 
+struct FolderOptions {
+    bool subfolders = false; // 画像がなければ、画像を含む直下のサブフォルダーを探す
+    bool urgent = true;      // 待っているほかのフォルダーより先に読む
+};
+
+// subfolders を指定すると、見つけた順に1件ずつ届く。最後の1件は last が true で、pages がないこともある。
 struct LoadedFolder {
     uint64_t id = 0;
     LoadError error = LoadError::None;
+    std::wstring path; // サブフォルダーなら、そのパス
+    bool last = true;
     PageList pages;
     int readConcurrency = 1; // この保存場所で同時に読む数
 };
 
 // フォルダーの一覧と、拡大用の画像を裏で読む。めくるための画像は Preloader が読む。
-//結果は溜めておき、UI スレッドが取り出す。
+// 結果は溜めておき、UI スレッドが取り出す。
 class PageLoader {
 public:
     using LoadImageFunction = std::function<Image(const std::wstring&, Size, const std::stop_token&)>;
@@ -43,7 +52,9 @@ public:
     explicit PageLoader(std::function<void()> notify, LoadImageFunction load = LoadImageFile);
     ~PageLoader();
 
-    void OpenFolder(uint64_t id, std::wstring path);
+    // 接続先ごとに分けて読むので、応答しない場所がほかを止めない。
+    void OpenFolder(uint64_t id, std::wstring path, FolderOptions options = {});
+    void CancelFolder(uint64_t id) { folders_.Cancel(id); }
     // 優先順に渡す。前に渡した要求は取り消す。
     void RequestPages(std::vector<PageRequest> pages);
 
@@ -55,7 +66,7 @@ private:
 
     std::shared_ptr<Mailbox> mailbox_;
     LoadImageFunction load_;
-    LatestRunner folders_;
+    GroupRunner folders_;
     LatestRunner pages_;
 };
 

@@ -5,6 +5,8 @@
 
 #include <winioctl.h>
 
+#include <algorithm>
+
 namespace iv {
 
 namespace {
@@ -49,6 +51,16 @@ int ReadConcurrency(const std::wstring& path)
     DEVICE_SEEK_PENALTY_DESCRIPTOR seek{};
     if (!QueryStorage(volume.Get(), StorageDeviceSeekPenaltyProperty, seek)) return kNetworkReads;
     return seek.IncursSeekPenalty ? kHardDiskReads : kSolidStateReads;
+}
+
+std::wstring ConnectionName(const std::wstring& path)
+{
+    std::wstring name = path;
+    if (name.starts_with(L"\\\\?\\UNC\\")) name = L"\\\\" + name.substr(8);
+    else if (name.starts_with(L"\\\\?\\")) name = name.substr(4);
+    name.resize(std::min(name.size(), name.find(L'\\', name.starts_with(L"\\\\") ? 2 : 0)));
+    CharLowerBuffW(name.data(), static_cast<DWORD>(name.size()));
+    return name;
 }
 
 MemoryStatus GetMemoryStatus()

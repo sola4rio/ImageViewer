@@ -9,7 +9,7 @@ int main(int argc, char** argv)
 {
     // アプリと同じく、UI スレッドは STA にする。
     iv::test::Ok(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
-    const INITCOMMONCONTROLSEX controls{sizeof controls, ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
+    const INITCOMMONCONTROLSEX controls{sizeof controls, ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&controls);
     const int result = iv::test::Run(argc, argv);
     CoUninitialize();

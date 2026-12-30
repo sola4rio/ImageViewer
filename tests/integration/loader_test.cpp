@@ -165,3 +165,32 @@ TEST(BlockedReadIsCancelled)
     thread.join();
     CHECK_EQ(error, static_cast<DWORD>(ERROR_OPERATION_ABORTED));
 }
+
+TEST(LoaderFindsSubfoldersWithImages)
+{
+    const TempFolder parent;
+    for (const wchar_t* name : {L"第10話", L"第2話", L"empty", L"deep", L"hidden"}) std::filesystem::create_directory(parent.Path() / name);
+    std::filesystem::create_directory(parent.Path() / L"deep" / L"below");
+    for (const wchar_t* name : {L"第10話\\1.jpg", L"第2話\\1.jpg", L"第2話\\2.jpg", L"deep\\below\\1.jpg", L"hidden\\1.jpg"}) parent.Write(name);
+    CHECK(SetFileAttributesW((parent.Path() / L"hidden").c_str(), FILE_ATTRIBUTE_HIDDEN));
+    const Signal signal;
+    PageLoader loader(signal.Notify());
+    const auto open = [&](uint64_t id, const std::wstring& path) {
+        loader.OpenFolder(id, path, {true, true});
+        std::vector<LoadedFolder> results;
+        while ((results.empty() || !results.back().last) && signal.Wait())
+            for (LoadedFolder& folder : loader.TakeFolders()) results.push_back(std::move(folder));
+        return results;
+    };
+    const auto found = open(1, parent.Path().wstring());
+    CHECK_EQ(found.size(), 3u); // 直下だけを、自然順で。最後は終わりの知らせ
+    CHECK(found.size() == 3 && found[0].path == (parent.Path() / L"第2話").wstring() && found[0].pages->size() == 2);
+    CHECK(found.size() == 3 && found[1].path == (parent.Path() / L"第10話").wstring() && !found[1].last);
+    CHECK(found.size() == 3 && found[2].error == LoadError::None && !found[2].pages);
+
+    parent.Write(L"cover.jpg"); // 直下に画像があれば、そのフォルダーだけ
+    const auto single = open(2, parent.Path().wstring());
+    CHECK(single.size() == 1 && single[0].pages && single[0].pages->size() == 1 && single[0].path == parent.Path().wstring());
+    const auto none = open(3, (parent.Path() / L"empty").wstring());
+    CHECK(none.size() == 1 && none[0].error == LoadError::NoImages);
+}
