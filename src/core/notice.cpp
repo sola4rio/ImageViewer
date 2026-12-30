@@ -22,9 +22,24 @@ Notice MakeNotice(const NoticeState& state)
         return notice;
     }
     const LoadError reason = state.list ? (state.signInNeeded ? LoadError::Authentication : LoadError::None) : state.folderError;
-    if (reason == LoadError::None) return notice;
+    if (reason == LoadError::None) {
+        if (state.reducedShown && !state.list) {
+            notice.text = NoticeText::Reduced;
+            notice.reload = true;
+        } else if (state.checking && !state.list) {
+            notice.text = NoticeText::Checking;
+        } else if (state.storage == StorageState::SaveFailed) {
+            notice.text = NoticeText::SaveFailed;
+        } else if (state.storage == StorageState::CopyUnavailable) {
+            notice.text = NoticeText::CopyUnavailable;
+        } else if (state.storage == StorageState::LowSpace) {
+            notice.text = NoticeText::LowSpace;
+        }
+        return notice;
+    }
     notice.text = NoticeText::Reason;
     notice.reason = reason;
+    notice.copy = state.fromCopy && !state.list;
     notice.reload = !state.list;
     notice.signIn = reason == LoadError::Authentication;
     return notice;

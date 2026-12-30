@@ -41,6 +41,7 @@ struct LoadedFolder {
     bool last = true;
     PageList pages;
     int readConcurrency = 1; // この保存場所で同時に読む数
+    bool external = false;   // 手元に複製する保存場所
 };
 
 // フォルダーの一覧と、拡大用の画像を裏で読む。めくるための画像は Preloader が読む。

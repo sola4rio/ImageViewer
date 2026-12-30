@@ -11,6 +11,11 @@ enum class NoticeText {
     Reason,    // 失敗の理由
     Reloading, // 再読み込み中
     Progress,  // 「12/40 完了、失敗 2」
+    Checking,  // 複製を表示し、裏で保存場所を確かめている
+    Reduced,   // 元の画像を読めず、縮小版を表示している
+    LowSpace,         // ディスクの空きが少なく、複製をやめている
+    CopyUnavailable,  // 複製先を使えない
+    SaveFailed,       // 一覧を保存できない
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -19,9 +24,13 @@ struct Notice {
     LoadError reason = LoadError::None; // text が Reason のとき
     bool centered = false; // 画面の中央に出した文の下に置く。それ以外は、下部バーのすぐ上
     bool reload = false, signIn = false, cancel = false; // 出すボタン
+    bool copy = false; // text が Reason のとき、手元の複製を表示している
     bool operator==(const Notice&) const = default;
     bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel; }
 };
+
+// 複製と保存の状態
+enum class StorageState { Ok, LowSpace, CopyUnavailable, SaveFailed };
 
 struct NoticeState {
     bool list = false; // 一覧モード
@@ -34,6 +43,10 @@ struct NoticeState {
     bool slow = false;             // 長い間、応答がない
     bool reloading = false;        // 利用者が求めた再読み込みが、すぐには終わらない
     ReloadQueue::Progress progress;
+    bool fromCopy = false;     // 表示中のフォルダーは、複製の記録で並べている
+    bool checking = false;     // その確認が、すぐには終わらない
+    bool reducedShown = false; // 元の画像を読めず、縮小版を表示している
+    StorageState storage = StorageState::Ok;
     bool signInNeeded = false; // 一覧の中に、認証エラーのフォルダーがある
 };
 

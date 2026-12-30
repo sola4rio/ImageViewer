@@ -1,7 +1,7 @@
 #include "platform/state_store.h"
 
 #include "platform/folder_reader.h"
-#include "platform/handles.h"
+#include "platform/text_file.h"
 #include "platform/win_error.h"
 
 #include <shlobj_core.h>
@@ -11,49 +11,6 @@
 #include <thread>
 
 namespace iv {
-
-namespace {
-
-constexpr uint64_t kMaxStateBytes = 64ull << 20;
-
-bool Fail(const char* api)
-{
-    LogFailure(api, GetLastError());
-    return false;
-}
-
-bool WriteAll(const std::wstring& path, std::string_view text)
-{
-    const UniqueHandle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!file) return Fail("CreateFileW");
-    DWORD written = 0;
-    if (text.size() > kMaxStateBytes) return false;
-    if (!WriteFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &written, nullptr) || written != text.size()) return Fail("WriteFile");
-    return FlushFileBuffers(file.Get()) || Fail("FlushFileBuffers");
-}
-
-enum class ReadStatus { Ok, Missing, Failed };
-
-ReadStatus ReadAll(const std::wstring& path, std::string& text)
-{
-    const UniqueHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
-    if (!file) {
-        const DWORD code = GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return ReadStatus::Missing;
-        LogFailure("CreateFileW", code);
-        return ReadStatus::Failed;
-    }
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file.Get(), &size)) return Fail("GetFileSizeEx"), ReadStatus::Failed;
-    if (static_cast<uint64_t>(size.QuadPart) > kMaxStateBytes) return ReadStatus::Ok; // 空の内容は、壊れていると判断される
-    text.resize(static_cast<size_t>(size.QuadPart));
-    DWORD read = 0;
-    if (!ReadFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &read, nullptr)) return Fail("ReadFile"), ReadStatus::Failed;
-    text.resize(read);
-    return ReadStatus::Ok;
-}
-
-} // namespace
 
 struct StateStore::Shared {
     std::wstring folder, file;
@@ -65,12 +22,13 @@ struct StateStore::Shared {
     std::optional<SavedState> loaded;
     std::optional<std::string> pending;
     bool writable = true; // 読めなかったファイルや、新しい版のファイルは上書きしない
-    bool closing = false, failing = false, done = false;
+    bool closing = false, failing = false, done = false, writing = false;
+    uint64_t flushes = 0, attempts = 0; // Flush の回数と、書き込みを試した回数
 
     SavedState Load()
     {
         std::string text;
-        switch (ReadAll(file, text)) {
+        switch (ReadTextFile(file, text)) {
         case ReadStatus::Missing: return {};
         case ReadStatus::Failed: writable = false; return {};
         case ReadStatus::Ok: break;
@@ -79,7 +37,7 @@ struct StateStore::Shared {
         if (parsed.status == StateStatus::Newer) writable = false;
         if (parsed.status == StateStatus::Damaged &&
             !MoveFileExW(file.c_str(), JoinPath(folder, L"folders.damaged.txt").c_str(), MOVEFILE_REPLACE_EXISTING))
-            writable = Fail("MoveFileExW");
+            writable = (LogFailure("MoveFileExW", GetLastError()), false);
         return std::move(parsed.state);
     }
 
@@ -90,14 +48,7 @@ struct StateStore::Shared {
             LogFailure("SHCreateDirectoryExW", static_cast<DWORD>(code));
             return false;
         }
-        const std::wstring temporary = file + L".tmp";
-        if (!WriteAll(temporary, text)) return false;
-        if (ReplaceFileW(file.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) return true;
-        if (const DWORD code = GetLastError(); code != ERROR_FILE_NOT_FOUND) {
-            LogFailure("ReplaceFileW", code);
-            return false;
-        }
-        return MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH) || Fail("MoveFileExW");
+        return ReplaceTextFile(file, text) == ERROR_SUCCESS;
     }
 
     void Run()
@@ -116,14 +67,18 @@ struct StateStore::Shared {
             }
             const std::string text = std::move(*pending);
             pending.reset();
+            writing = true;
             lock.unlock();
             const bool ok = Write(text);
             lock.lock();
+            writing = false;
             failing = !ok;
+            ++attempts;
+            finished.notify_all();
             if (ok) continue;
             if (!pending) pending = text;
             if (closing) return;
-            wake.wait_for(lock, retryInterval, [this] { return closing; });
+            wake.wait_for(lock, retryInterval, [this, seen = flushes] { return closing || flushes != seen; });
         }
     }
 };
@@ -173,6 +128,18 @@ bool StateStore::Failing() const
 {
     const std::scoped_lock lock(shared_->mutex);
     return shared_->failing;
+}
+
+bool StateStore::Flush(std::chrono::milliseconds timeout)
+{
+    std::unique_lock lock(shared_->mutex);
+    Shared& s = *shared_;
+    if (!s.pending && !s.writing) return !s.failing;
+    const uint64_t target = s.attempts + (s.writing && s.pending ? 2 : 1);
+    ++s.flushes;
+    s.wake.notify_all();
+    s.finished.wait_for(lock, timeout, [&] { return s.attempts >= target || (!s.pending && !s.writing); });
+    return !s.pending && !s.writing && !s.failing;
 }
 
 std::wstring DefaultStateFolder()

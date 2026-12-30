@@ -21,6 +21,18 @@ bool QueryStorage(HANDLE volume, STORAGE_PROPERTY_ID id, T& result)
     return DeviceIoControl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof query, &result, sizeof result, &bytes, nullptr) != FALSE;
 }
 
+// アクセス権を求めずに開くので、管理者権限は要らない。
+UniqueHandle OpenVolume(const std::wstring& path)
+{
+    return UniqueHandle(CreateFileW((L"\\\\.\\" + path.substr(0, 2)).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr));
+}
+
+bool IsUsb(HANDLE volume)
+{
+    STORAGE_DEVICE_DESCRIPTOR device{};
+    return QueryStorage(volume, StorageDeviceProperty, device) && device.BusType == BusTypeUsb;
+}
+
 } // namespace
 
 LocationKind GetLocationKind(const std::wstring& path)
@@ -42,15 +54,19 @@ int ReadConcurrency(const std::wstring& path)
     case LocationKind::Removable: return kRemovableReads;
     case LocationKind::Fixed: break;
     }
-    // アクセス権を求めずに開くので、管理者権限は要らない。
-    const UniqueHandle volume(CreateFileW((L"\\\\.\\" + path.substr(0, 2)).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                          OPEN_EXISTING, 0, nullptr));
+    const UniqueHandle volume = OpenVolume(path);
     if (!volume) return kNetworkReads;
-    STORAGE_DEVICE_DESCRIPTOR device{};
-    if (QueryStorage(volume.Get(), StorageDeviceProperty, device) && device.BusType == BusTypeUsb) return kRemovableReads;
+    if (IsUsb(volume.Get())) return kRemovableReads;
     DEVICE_SEEK_PENALTY_DESCRIPTOR seek{};
     if (!QueryStorage(volume.Get(), StorageDeviceSeekPenaltyProperty, seek)) return kNetworkReads;
     return seek.IncursSeekPenalty ? kHardDiskReads : kSolidStateReads;
+}
+
+bool IsExternalLocation(const std::wstring& path)
+{
+    if (GetLocationKind(path) != LocationKind::Fixed) return true;
+    const UniqueHandle volume = OpenVolume(path);
+    return volume && IsUsb(volume.Get());
 }
 
 std::wstring ConnectionName(const std::wstring& path)

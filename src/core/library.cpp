@@ -72,6 +72,7 @@ void Library::Clear(size_t index)
 {
     entries_[index].pages.reset();
     entries_[index].error = LoadError::None;
+    entries_[index].fromCopy = false;
     plans_[index] = {};
     sources_[index] = {};
 }

@@ -26,6 +26,8 @@ public:
     void Save(const SavedState& state);
     // 直前の保存に失敗し、試し直すのを待っている
     bool Failing() const;
+    // 待っている保存を、間隔をおかずにすぐ試す。timeout までに書き終えたら true
+    bool Flush(std::chrono::milliseconds timeout);
 
 private:
     struct Shared;

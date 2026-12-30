@@ -23,6 +23,7 @@ struct FolderEntry {
     FolderStatus status = FolderStatus::Reading;
     LoadError error = LoadError::None;
     PageList pages; // Ready 以外では null。Ready で error があれば、確認に失敗し、前の内容を残している
+    bool fromCopy = false; // pages は手元の複製の記録で、保存場所ではまだ確かめていない
     std::string key; // 同じフォルダーかを比べるための、書き方をそろえたパス
 };
 
@@ -49,7 +50,13 @@ public:
     void SetPages(size_t index, PageList pages);
     void SetError(size_t index, LoadError error);
     // 内容を残したまま、確認の結果だけを変える
-    void SetCheckResult(size_t index, LoadError error) { entries_[index].error = error; }
+    void SetCheckResult(size_t index, LoadError error)
+    {
+        entries_[index].error = error;
+        if (error == LoadError::None) entries_[index].fromCopy = false;
+    }
+    // SetPages の後に呼ぶ。次に確認できるまで有効
+    void SetFromCopy(size_t index) { entries_[index].fromCopy = true; }
     // 中身の変わっていないページの情報を引き継いで、ページを差し替える。diff は今のページとの違い
     void UpdatePages(size_t index, PageList pages, const FolderDiff& diff);
     void SetLastViewed(size_t index, std::string name);

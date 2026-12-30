@@ -222,7 +222,7 @@ TEST(OldSizeIsShownUntilReplaced)
     const auto release = std::make_shared<Event>();
     auto f = Fake();
     f.decode = [release, decode = f.decode](std::span<const uint8_t> file, Size target) {
-        if (target == Size{200, 200}) release->Wait();
+        if (target == Size(200, 200)) release->Wait();
         return decode(file, target);
     };
     Single p(kIgnore, f, 2);
@@ -344,7 +344,7 @@ TEST(PreloadsRealFiles)
     CHECK(p.Error(1) == LoadError::BadImage && p.Error(2) == LoadError::NotFound);
     CHECK_EQ(notified->load(), 1); // 受け取るまで、繰り返し通知しない
     const auto events = p.TakeEvents();
-    CHECK(std::ranges::any_of(events, [](const auto& e) { return e.kind == Preloader::Event::Kind::Measured && e.size == Size{320, 640}; }));
+    CHECK(std::ranges::any_of(events, [](const auto& e) { return e.kind == Preloader::Event::Kind::Measured && e.size == Size(320, 640); }));
 }
 
 TEST(RapidPlanChangesAreSafe)
@@ -622,4 +622,113 @@ TEST(InterruptedPageGivesUpStuckRead)
     release->Set();
     std::this_thread::sleep_for(50ms);
     CHECK(p.Find(0) && p.Error(0) == LoadError::None); // 遅れて届いた結果は捨てる
+}
+
+namespace {
+
+// 保存場所の代わりと、手元の複製の代わり
+struct Copies {
+    std::atomic<bool> present = true, broken = false, undecodable = false;
+    std::atomic<int> bad = 0, reads = 0, loaded = 0;
+    std::atomic<bool> sourceFails = false;
+    Size original; // 縮小版なら、元の大きさ
+};
+
+Preloader::Functions WithCopies(const std::shared_ptr<Copies>& copies, Preloader::Functions f)
+{
+    f.copies = [copies](const std::wstring&) { return [copies](const PageInfo&) { return copies->present.load(); }; };
+    f.readCopy = [copies](const std::wstring&, const PageInfo&, const std::stop_token&) {
+        ++copies->reads;
+        if (copies->broken) throw LoadFailure(LoadError::ReadFailed, "test");
+        FileBytes bytes(copies->original.width ? 10 : kFile);
+        bytes[0] = copies->undecodable ? 99 : 1;
+        return Preloader::Copy{std::move(bytes), copies->original};
+    };
+    f.badCopy = [copies](const std::wstring&, const PageInfo&) { ++copies->bad; copies->present = false; };
+    f.loaded = [copies](const std::wstring&, const PageInfo&, std::shared_ptr<const FileBytes>) { ++copies->loaded; };
+    f.read = [copies, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        if (copies->sourceFails) throw LoadFailure(LoadError::Unreachable, "test");
+        return read(path, stop);
+    };
+    // 縮小版は 50x50、元は 400x400
+    f.measure = [](std::span<const uint8_t> file) { return file.size() == 10 ? Size{50, 50} : Size{400, 400}; };
+    f.decode = [decode = f.decode](std::span<const uint8_t> file, Size target) {
+        if (file[0] == 99) throw LoadFailure(LoadError::BadImage, "test");
+        return decode(file, target);
+    };
+    return f;
+}
+
+} // namespace
+
+TEST(CopiesDoNotWaitForStuckLocation)
+{
+    const auto copies = std::make_shared<Copies>();
+    const auto release = std::make_shared<Event>();
+    auto f = Fake();
+    f.read = [release](const std::wstring&, const std::stop_token&) -> FileBytes { release->Wait(); throw LoadFailure(LoadError::Unreachable, "test"); };
+    f = WithCopies(copies, f);
+    f.copies = [](const std::wstring&) { return [](const PageInfo& page) { return page.name != "0.jpg"; }; }; // 0 だけは複製がない
+    Single p(kIgnore, f, 2);
+    p.SetFolder(L"\\\\nas\\x", Pages(10), 1);
+    p.SetPlan(Items({0, 1, 2, 3}), kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Find(1) && p.Find(2) && p.Find(3); }));
+    CHECK(!p.Find(0) && copies->reads == 3);
+    release->Set();
+    CHECK(WaitUntil([&] { return p.Error(0) == LoadError::Unreachable && p.Idle(); }));
+    p.SetPlan(Items({4, 5}), kArea, kPlenty); // 接続先が使えなくても、複製は読む
+    CHECK(WaitUntil([&] { return p.Find(4) && p.Find(5); }));
+}
+
+TEST(BrokenCopyFallsBackToLocation)
+{
+    for (const bool undecodable : {false, true}) {
+        const auto copies = std::make_shared<Copies>();
+        (undecodable ? copies->undecodable : copies->broken) = true;
+        Single p(kIgnore, WithCopies(copies, Fake()), 1);
+        p.SetFolder(L"\\\\nas\\x", Pages(3), 1);
+        p.SetPlan(Items({1}), kArea, kPlenty);
+        CHECK(WaitUntil([&] { return p.Find(1) != nullptr; }));
+        CHECK(WaitUntil([&] { return p.Idle() && copies->loaded == 1; }));
+        CHECK(p.Error(1) == LoadError::None && copies->bad == 1);
+    }
+}
+
+TEST(PagesReadAgainUseNewCopies)
+{
+    const auto copies = std::make_shared<Copies>();
+    copies->present = false;
+    Single p(kIgnore, WithCopies(copies, Fake()), 1);
+    p.SetFolder(L"\\\\nas\\x", Pages(5), 1);
+    p.SetPlan(Items({0}), kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Idle() && copies->loaded == 1; }));
+    copies->present = true; // 複製できた
+    p.SetPlan(Items({1}), kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Idle() && !p.Find(0); }));
+    copies->sourceFails = true;
+    p.SetPlan(Items({0}), kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Find(0) != nullptr; }));
+    CHECK_EQ(copies->loaded.load(), 1);
+}
+
+TEST(ShrunkCopyIsReplacedByOriginal)
+{
+    const auto copies = std::make_shared<Copies>();
+    copies->original = {400, 400};
+    copies->sourceFails = true;
+    Single p(kIgnore, WithCopies(copies, Fake()), 1);
+    p.SetFolder(L"\\\\nas\\x", Pages(3), 1);
+    p.SetPlan(Items({1}, true), kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Error(1) == LoadError::Unreachable; }));
+    CHECK(p.Find(1) && p.Find(1)->size == Size(50, 50) && p.Find(1)->sourceSize == Size(400, 400)); // 元を読めなくても、縮小版を表示し続ける
+    CHECK(!p.FindFile(1));
+    copies->sourceFails = false;
+    p.Retry(1);
+    CHECK(WaitUntil([&] { return p.Find(1) && p.Find(1)->size == kArea && p.Idle(); }));
+    CHECK(p.FindFile(1) && p.FindFile(1)->size() == kFile);
+    // 縮小版で足りる大きさなら、保存場所からは読まない
+    const int loaded = copies->loaded;
+    p.SetPlan(Items({2}), {40, 40}, kPlenty);
+    CHECK(WaitUntil([&] { return p.Find(2) && p.Idle(); }));
+    CHECK(p.Find(2)->size == Size(40, 40) && copies->loaded == loaded);
 }
