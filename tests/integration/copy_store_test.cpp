@@ -472,3 +472,172 @@ TEST(FastSourceIsCopiedCompletely)
     CHECK(WaitUntil([&] { return store.Idle(); }, 60s));
     CHECK_EQ(store.Count(), size_t{kPages});
 }
+
+namespace {
+
+CopyStore::Settings SettingsFor(const fs::path& folder)
+{
+    CopyStore::Settings settings;
+    settings.folder = folder.wstring();
+    settings.capacity = 50 * kGb;
+    settings.keep = std::chrono::hours(24 * 14);
+    return settings;
+}
+
+} // namespace
+
+TEST(DisabledCopyingKeepsExistingCopies)
+{
+    const TempFolder temp;
+    const Clock clock;
+    CopyStore store(OptionsFor(temp.Path(), clock), kIgnore);
+    Fill(store, kNas, {Page(1), Page(2)});
+    CopyStore::Settings settings = SettingsFor(temp.Path());
+    settings.enabled = false;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    Fill(store, kNas, {Page(1), Page(2, 100, 9), Page(3)}); // 2 は更新された
+    Fill(store, "\\\\nas\\新しい", {Page(1)});
+    CHECK(store.Count() == 1 && Has(store, kNas, Page(1)) && CountImages(temp.Path()) == 1);
+    CHECK_EQ(Files(temp.Path()).size(), 2u); // 新しいフォルダーの記録も作らない
+
+    settings.enabled = true;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    Read(store, "\\\\nas\\新しい", {Page(1)}); // 開き直さなくても、次に読んだときに複製する
+    CHECK(WaitUntil([&] { return store.Count() == 2; }));
+
+    settings.enabled = false;
+    *clock.now += 15 * kDay;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Count() == 0 && CountImages(temp.Path()) == 0; })); // 期限が来たら消す
+}
+
+TEST(SmallerLimitsRemoveCopiesWithoutRestart)
+{
+    const TempFolder temp;
+    const Clock clock;
+    CopyStore store(OptionsFor(temp.Path(), clock), kIgnore);
+    Fill(store, "\\\\nas\\1", {Page(1), Page(2)});
+    *clock.now += 3 * kDay;
+    Fill(store, "\\\\nas\\2", {Page(1), Page(2), Page(3)});
+    CopyStore::Settings settings = SettingsFor(temp.Path());
+    settings.capacity = 400;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Bytes() == 400; }));
+    CHECK(Has(store, "\\\\nas\\2", Page(1)));
+    settings.keep = std::chrono::hours(48);
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Bytes() == 300; }));
+    CHECK(!store.Listing("\\\\nas\\1") || !Has(store, "\\\\nas\\1", Page(2)));
+}
+
+TEST(ChangedFolderStartsEmptyAndClearsOldOne)
+{
+    const TempFolder temp;
+    const fs::path before = temp.Path() / L"前", after = temp.Path() / L"後";
+    { CopyStore store(OptionsFor(before), kIgnore); Fill(store, "\\\\nas\\見ていない", {Page(1)}); }
+    std::atomic<int> notified = 0;
+    CopyStore store(OptionsFor(before), [&] { ++notified; });
+    Fill(store, kNas, {Page(1), Page(2)});
+    std::ofstream(before / L"利用者.jpg") << "x";
+    std::ofstream(IndexFile(before).parent_path() / L"利用者.txt") << "x";
+    const auto functions = store.Connect(Preloader::Functions{}); // 先に渡した関数も、新しい場所を使う
+    CopyStore::Settings settings = SettingsFor(after);
+    settings.oldFolders = {before.wstring()};
+    store.Configure(settings);
+    std::vector<std::wstring> cleared;
+    CHECK(WaitUntil([&] {
+        if (cleared.empty()) cleared = store.TakeCleared();
+        return !cleared.empty();
+    }));
+    CHECK(cleared == std::vector{before.wstring()});
+    CHECK(CountImages(before) == 0 && IndexFile(before).empty() && Files(before).size() == 2); // 利用者のファイルは残す
+    CHECK(store.Count() == 0 && !Has(store, kNas, Page(1)) && !store.Listing("\\\\nas\\見ていない") && store.Listing(kNas));
+    functions.loaded(ToWide(kNas), Page(1), Bytes(Page(1)));
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+    CHECK_EQ(CountImages(after), 1u);
+}
+
+TEST(OldFolderIsClearedAfterRestart)
+{
+    // 消し終える前に終了した。使用中のものは、次のクリーンアップで消す
+    const TempFolder temp;
+    const fs::path before = temp.Path() / L"前";
+    { CopyStore store(OptionsFor(before), kIgnore); Fill(store, kNas, {Page(1), Page(2)}); }
+    CopyStore::Options options = OptionsFor(temp.Path() / L"後");
+    options.oldFolders = {before.wstring(), (temp.Path() / L"ない").wstring()};
+    options.cleanupDelay = options.cleanupInterval = 20ms;
+    UniqueHandle lock(CreateFileW((IndexFile(before).parent_path() / L"1.img").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    CHECK(static_cast<bool>(lock));
+    CopyStore store(options, kIgnore);
+    std::vector<std::wstring> cleared;
+    const auto clear = [&](size_t count) {
+        return WaitUntil([&] {
+            std::ranges::move(store.TakeCleared(), std::back_inserter(cleared));
+            return cleared.size() == count;
+        });
+    };
+    CHECK(clear(1) && cleared[0].ends_with(L"ない"));
+    CHECK(CountImages(before) == 1 && !IndexFile(before).empty()); // 記録は、消し終えるまで残す
+    lock = {};
+    CHECK(clear(2) && Files(before).empty());
+}
+
+TEST(CurrentFolderIsNotClearedAsOldOne)
+{
+    // 同じ場所を、リンクで別の書き方にした
+    const TempFolder temp;
+    const fs::path folder = temp.Path() / L"copies", link = temp.Path() / L"link";
+    fs::create_directories(folder);
+    CHECK(_wsystem((L"cmd /c mklink /J \"" + link.wstring() + L"\" \"" + folder.wstring() + L"\" >nul").c_str()) == 0);
+    CopyStore store(OptionsFor(folder), kIgnore);
+    Fill(store, kNas, {Page(1)});
+    CopyStore::Settings settings = SettingsFor(link);
+    settings.oldFolders = {folder.wstring()};
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return !store.TakeCleared().empty(); }));
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; })); // 前の記録を、そのまま引き継ぐ
+    CHECK_EQ(CountImages(folder), 1u);
+    fs::remove(link);
+}
+
+TEST(CopyingWaitsForSettings)
+{
+    const TempFolder temp;
+    CopyStore::Options options = OptionsFor(temp.Path() / L"既定");
+    options.waitForSettings = true;
+    CopyStore store(options, kIgnore);
+    store.SetListing(kNas, List({Page(1)}), true);
+    Read(store, kNas, {Page(1)});
+    CHECK(!store.Idle());
+    store.Configure(SettingsFor(temp.Path() / L"選んだ"));
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+    CHECK(CountImages(temp.Path() / L"選んだ") == 1 && !fs::exists(temp.Path() / L"既定"));
+}
+
+TEST(ShrinkingIsSwitchedWithoutRestart)
+{
+    const TempFolder temp;
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    CopyStore::Settings settings = SettingsFor(temp.Path());
+    settings.shrink = true;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    const auto jpeg = MakeJpeg(3840, 2160);
+    const auto image = std::make_shared<const FileBytes>(jpeg.begin(), jpeg.end());
+    const PageInfo page = Page(1, image->size());
+    store.SetListing(kNas, List({page}), true);
+    store.Connect(Preloader::Functions{}).loaded(ToWide(kNas), page, image);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+    const auto functions = store.Connect(Preloader::Functions{});
+    CHECK((functions.readCopy(ToWide(kNas), page, {}).original == Size{3840, 2160}));
+
+    settings.shrink = false;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(Has(store, kNas, page)); // 縮小をやめても、縮小版は使い続ける
+    functions.loaded(ToWide(kNas), page, image); // 元の画像を読む機会があれば、置き換える
+    CHECK(WaitUntil([&] { return store.Idle() && functions.readCopy(ToWide(kNas), page, {}).original == Size{}; }));
+    CHECK(store.Count() == 1 && store.Bytes() == image->size() && CountImages(temp.Path()) == 1);
+}

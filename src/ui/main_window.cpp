@@ -3,14 +3,13 @@
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/natural_order.h"
+#include "ui/folder_picker.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
 
 #include <dbt.h>
 #include <shellapi.h>
-#include <shobjidl.h>
 #include <windowsx.h>
-#include <wrl/client.h>
 
 #include <commctrl.h>
 
@@ -76,18 +75,6 @@ UINT ErrorText(LoadError error, bool page)
     }
 }
 
-// {0} などを、値に置き換える。
-std::wstring FormatText(UINT id, std::initializer_list<std::wstring> values)
-{
-    std::wstring text = LoadText(id);
-    int number = 0;
-    for (const std::wstring& value : values) {
-        const std::wstring mark = L"{" + std::to_wstring(number++) + L"}";
-        if (const size_t at = text.find(mark); at != std::wstring::npos) text.replace(at, mark.size(), value);
-    }
-    return text;
-}
-
 constexpr uint32_t ToRgb(COLORREF color) { return uint32_t{GetRValue(color)} << 16 | uint32_t{GetGValue(color)} << 8 | GetBValue(color); }
 
 // ワーカースレッドから、結果があることだけを知らせる。
@@ -107,8 +94,9 @@ struct MainWindow::SignInBox {
 
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
-      signIn_(options.signIn), confirmExit_(options.confirmExit), slowDelay_(options.slowDelay),
-      budget_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed), options.restoreDelay)
+      signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), confirmExit_(options.confirmExit), slowDelay_(options.slowDelay),
+      budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
     Create(L"ImageViewerMain", LoadText(IDS_APP_NAME).c_str(), kStyle, WS_EX_CONTROLPARENT, nullptr,
@@ -116,7 +104,11 @@ MainWindow::MainWindow(const Options& options)
     view_ = std::make_unique<ImageView>(hwnd_);
     bar_ = std::make_unique<BottomBar>(hwnd_);
     notice_ = std::make_unique<NoticeBar>(hwnd_);
-    if (!options.copies.folder.empty()) copies_ = std::make_unique<CopyStore>(options.copies, Notifier(hwnd_, kCopiesMessage));
+    if (!options.copies.folder.empty()) {
+        CopyStore::Options copies = options.copies;
+        copies.waitForSettings = !options.stateFolder.empty(); // 保存先などが分かるまで、書き始めない
+        copies_ = std::make_unique<CopyStore>(std::move(copies), Notifier(hwnd_, kCopiesMessage));
+    }
     PageLoader::LoadImageFunction loadImage = LoadImageFile;
     loader_ = std::make_unique<PageLoader>(Notifier(hwnd_, kLoadedMessage), copies_ ? copies_->Connect(loadImage) : loadImage, options.readFolder);
     preloader_ = std::make_unique<Preloader>(Notifier(hwnd_, kPreloadedMessage), copies_ ? copies_->Connect(options.pageFunctions) : options.pageFunctions,
@@ -241,7 +233,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kSignedInMessage: OnSignedIn(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
     case WM_CLOSE:
-        if (!ConfirmExit()) return 0;
+        if (editing_ || !ConfirmExit()) return 0; // 設定画面を先に閉じてもらう
         return std::nullopt;
     case WM_DEVICECHANGE: OnDeviceChange(wParam, lParam); return TRUE;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
@@ -318,6 +310,10 @@ bool MainWindow::HandleKey(const MSG& message)
         else Reload();
         return true;
     }
+    if (message.wParam == VK_OEM_COMMA && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+        if ((message.lParam & (1 << 30)) == 0) OpenSettings();
+        return true;
+    }
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
     const bool repeated = (message.lParam & (1 << 30)) != 0;
     switch (message.wParam) {
@@ -372,6 +368,10 @@ void MainWindow::OnCommand(int command)
     case IDC_ZOOM_IN: view_->ZoomBy(1); break;
     case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
     case IDC_RELOAD_ALL: ReloadAll(); break;
+    case IDC_SETTINGS:
+        OpenSettings();
+        if (hwnd_ && notice_->HasFocus()) SetFocus(Content()); // 帯のボタンは、この後で消える
+        break;
     // 帯のボタンは押すと消えることがあるので、操作の対象に戻す
     case IDC_RELOAD: Reload(); SetFocus(Content()); break;
     case IDC_SIGN_IN: StartSignIn(); SetFocus(Content()); break;
@@ -382,25 +382,49 @@ void MainWindow::OnCommand(int command)
 
 void MainWindow::ChooseFolder()
 {
-    using Microsoft::WRL::ComPtr;
-    const auto check = [this](HRESULT hr, const char* api) {
-        if (SUCCEEDED(hr)) return true;
-        if (hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-            LogFailure(api, static_cast<DWORD>(hr));
-            MessageBoxW(hwnd_, LoadText(IDS_OPEN_FAILED).c_str(), LoadText(IDS_APP_NAME).c_str(), MB_OK | MB_ICONWARNING);
-        }
-        return false;
-    };
-    ComPtr<IFileOpenDialog> dialog;
-    if (!check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)), "FileOpenDialog")) return;
-    if (!check(dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST), "IFileDialog::SetOptions")) return;
-    if (!check(dialog->Show(hwnd_), "IFileDialog::Show")) return;
-    ComPtr<IShellItem> item;
-    if (!check(dialog->GetResult(&item), "IFileDialog::GetResult")) return;
-    PWSTR path = nullptr;
-    if (!check(item->GetDisplayName(SIGDN_FILESYSPATH, &path), "IShellItem::GetDisplayName")) return;
-    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owner(path, CoTaskMemFree);
-    OpenFolder(path);
+    if (const auto path = PickFolder(hwnd_)) OpenFolder(*path);
+}
+
+std::wstring MainWindow::CopyFolder() const { return settings_.copyFolder.empty() ? defaultCopyFolder_ : ToWide(settings_.copyFolder); }
+
+void MainWindow::OpenSettings()
+{
+    if (editing_ || (store_ && !stateLoaded_)) return; // 前の設定を、まだ読んでいない
+    SettingsContext context{settings_, MemoryMbRange(GetMemoryStatus().installed), defaultMemory_ >> 20, defaultCopyFolder_, {}};
+    for (size_t i = 0; i < library_.Count(); ++i) context.opened.push_back(library_.At(i).key);
+    std::optional<Settings> edited;
+    {
+        struct Editing {
+            bool& flag;
+            explicit Editing(bool& f) : flag(f) { flag = true; }
+            ~Editing() { flag = false; }
+        } const editing(editing_);
+        edited = editSettings_(hwnd_, context);
+    }
+    if (!edited || !hwnd_) return; // 後者は、画面を出している間に終了した
+
+    const std::wstring before = CopyFolder();
+    std::vector<std::string> old = std::move(settings_.oldFolders); // 画面を出している間に、減っていることがある
+    settings_ = std::move(*edited);
+    const std::string key = PathKey(ToUtf8(CopyFolder()));
+    std::erase_if(old, [&key](const std::string& folder) { return PathKey(folder) == key; });
+    if (copies_ && PathKey(ToUtf8(before)) != key) old.push_back(ToUtf8(before));
+    settings_.oldFolders = std::move(old);
+    if (store_) store_->SaveSettings(settings_);
+    UseSettings();
+    Replan();
+    UpdateNotice();
+}
+
+// 今の設定を、先読みと複製に伝える。
+void MainWindow::UseSettings()
+{
+    const Range range = MemoryMbRange(GetMemoryStatus().installed);
+    budget_.SetLimit(settings_.memoryMb ? std::clamp(settings_.memoryMb, range.min, range.max) << 20 : defaultMemory_);
+    if (!copies_) return;
+    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}};
+    for (const std::string& folder : settings_.oldFolders) copies.oldFolders.push_back(ToWide(folder));
+    copies_->Configure(std::move(copies));
 }
 
 void MainWindow::OnDrop(WPARAM wParam)
@@ -557,6 +581,10 @@ void MainWindow::OnCopies()
     std::ranges::sort(keys);
     for (size_t i = 0; i < library_.Count(); ++i)
         if (std::ranges::binary_search(keys, library_.At(i).key)) ShowCopy(i);
+    const std::vector<std::wstring> cleared = copies_->TakeCleared();
+    for (const std::wstring& path : cleared)
+        std::erase_if(settings_.oldFolders, [&](const std::string& folder) { return folder == ToUtf8(path); });
+    if (!cleared.empty() && store_) store_->SaveSettings(settings_);
     if (!keys.empty()) ReplanSoon(); // 先に確かめ終えたフォルダーでも、複製を使えるようにする
     UpdateNotice();
 }
@@ -575,7 +603,9 @@ bool MainWindow::ConfirmExit()
     } const asking(exiting_);
     while (!store_->Flush(kExitSaveTimeout)) {
         if (confirmExit_) return confirmExit_(hwnd_);
-        const std::wstring title = LoadText(IDS_APP_NAME), text = LoadText(IDS_EXIT_UNSAVED), detail = LoadText(IDS_EXIT_UNSAVED_DETAIL),
+        const bool list = store_->StateFailing();
+        const std::wstring title = LoadText(IDS_APP_NAME), text = LoadText(list ? IDS_EXIT_UNSAVED : IDS_EXIT_SETTINGS_UNSAVED),
+                           detail = LoadText(list ? IDS_EXIT_UNSAVED_DETAIL : IDS_EXIT_SETTINGS_DETAIL),
                            retry = LoadText(IDS_RETRY_SAVE), leave = LoadText(IDS_EXIT_WITHOUT_SAVING);
         const TASKDIALOG_BUTTON buttons[] = {{IDRETRY, retry.c_str()}, {IDOK, leave.c_str()}};
         TASKDIALOGCONFIG config{sizeof config};
@@ -992,6 +1022,7 @@ void MainWindow::UpdateNotice()
     if (notice.reload) content.commands.push_back(IDC_RELOAD);
     if (notice.signIn) content.commands.push_back(IDC_SIGN_IN);
     if (notice.cancel) content.commands.push_back(IDC_CANCEL_LOADING);
+    if (notice.settings) content.commands.push_back(IDC_SETTINGS);
     if (notice.text == NoticeText::Reloading) content.text = LoadText(IDS_RELOADING);
     if (notice.text == NoticeText::Progress)
         content.text = FormatText(IDS_RELOAD_PROGRESS, {std::to_wstring(state.progress.done), std::to_wstring(state.progress.total),
@@ -1004,7 +1035,7 @@ void MainWindow::UpdateNotice()
     if (notice.text == NoticeText::Reduced) content.text = LoadText(IDS_REDUCED_SHOWN);
     if (notice.text == NoticeText::LowSpace) content.text = LoadText(IDS_LOW_SPACE);
     if (notice.text == NoticeText::CopyUnavailable) content.text = LoadText(IDS_COPY_UNAVAILABLE);
-    if (notice.text == NoticeText::SaveFailed) content.text = LoadText(IDS_SAVE_FAILED);
+    if (notice.text == NoticeText::SaveFailed) content.text = LoadText(store_->StateFailing() ? IDS_SAVE_FAILED : IDS_SETTINGS_UNSAVED);
     const bool focused = notice_->HasFocus();
     if (!notice_->Show(std::move(content))) return;
     Layout();
@@ -1196,6 +1227,10 @@ void MainWindow::RememberPosition()
 
 void MainWindow::OnStateLoaded()
 {
+    if (std::optional<Settings> settings = store_ ? store_->TakeSettings() : std::nullopt) {
+        settings_ = std::move(*settings);
+        UseSettings();
+    }
     const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
     if (!saved) return;
     const bool added = library_.Count() > 0; // 読み終える前に、利用者が追加した

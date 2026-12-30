@@ -75,3 +75,16 @@ TEST(AllocationFailuresLowerLimitToFloor)
     CHECK(b.Update(10 * kGb, 16 * kGb, t + 5s));
     CHECK_EQ(b.Limit(), 4 * kGb);
 }
+
+TEST(ChangedLimitIsUsedImmediately)
+{
+    MemoryBudget b(4 * kGb);
+    const MemoryBudget::TimePoint t{};
+    CHECK(b.Update(kGb / 2, 16 * kGb, t));
+    b.SetLimit(kGb);
+    CHECK_EQ(b.Limit(), kGb);
+    CHECK(!b.Update(8 * kGb, 16 * kGb, t + 100s)); // 前の上限には戻さない
+    CHECK_EQ(b.Limit(), kGb);
+    CHECK(b.Update(kGb / 2, 16 * kGb, t + 101s)); // 空きが少なければ、新しい上限から下げる
+    CHECK_EQ(b.Limit(), kGb / 4 * 3);
+}

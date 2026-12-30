@@ -1,0 +1,48 @@
+#pragma once
+
+#include "core/saved_state.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace iv {
+
+// 利用者が設定画面で変える値(docs/spec.md 2.3)
+struct Settings {
+    uint64_t memoryMb = 0; // 先読みに使うメモリの上限。0 なら搭載メモリから決める
+    bool copy = true;      // 画像を手元に複製する。オフでも、既にある複製は使う
+    std::string copyFolder; // 複製先。UTF-8。空ならアプリの保存領域
+    uint64_t copyGb = 50, copyDays = 14;
+    bool shrink = false; // 複製をフルHDに縮小する
+    std::vector<std::string> oldFolders; // 前の複製先。複製を消し終えるまで残す
+    bool operator==(const Settings&) const = default;
+};
+
+// 入力できる範囲(docs/behavior.md 9章)
+struct Range {
+    uint64_t min, max;
+    bool Contains(uint64_t value) const { return value >= min && value <= max; }
+};
+inline constexpr Range kCopyGbRange{1, 500}, kCopyDaysRange{1, 365};
+// 512MB から、搭載メモリの半分まで
+Range MemoryMbRange(uint64_t installed);
+
+// 入力した文字を数にする。数でないか、範囲の外なら空
+std::optional<uint64_t> ParseAmount(std::string_view text, Range range);
+
+struct ParsedSettings {
+    StateStatus status = StateStatus::Damaged;
+    Settings settings; // Ok のときだけ。範囲の外の値は、範囲に収める
+};
+
+// UTF-8 のテキスト。1行に1項目で、値はタブで区切る。知らない項目は読み飛ばし、ない項目は初期値にする。
+std::string FormatSettings(const Settings& settings);
+ParsedSettings ParseSettings(std::string_view text);
+
+// 同じ場所か、一方がもう一方の中にある。書き方をそろえたパス(PathKey)で比べる
+bool FoldersOverlap(std::string_view a, std::string_view b);
+
+} // namespace iv

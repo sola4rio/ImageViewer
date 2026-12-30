@@ -132,3 +132,43 @@ TEST(FlushTriesAgainWithoutWaiting)
     CHECK(store.Flush(10s) && !store.Failing());
     CHECK_EQ(ReadText(file), FormatState(kState));
 }
+
+TEST(SettingsAreSavedSeparately)
+{
+    const TempFolder temp;
+    const Settings settings{1024, false, "D:\\複製", 10, 30, true, {"C:\\前"}};
+    { StateStore(temp.Path().wstring(), kIgnore).SaveSettings(settings); }
+    CHECK(!std::filesystem::exists(temp.Path() / L"folders.txt"));
+    WriteText(temp.Path() / L"folders.txt", "broken"); // 片方が壊れていても、もう片方は使う
+    {
+        StateStore store(temp.Path().wstring(), kIgnore);
+        std::optional<SavedState> state;
+        CHECK(WaitUntil([&] { return (state = store.TakeLoaded()).has_value(); }));
+        CHECK(state == SavedState{} && store.TakeSettings() == settings && !store.TakeSettings());
+        store.Save(kState);
+    }
+    CHECK(Load(temp.Path()) == kState && ParseSettings(ReadText(temp.Path() / L"settings.txt")).settings == settings);
+
+    WriteText(temp.Path() / L"settings.txt", "broken");
+    CHECK(Load(temp.Path()) == kState);
+    CHECK_EQ(ReadText(temp.Path() / L"settings.damaged.txt"), "broken");
+}
+
+TEST(FailedSettingsDoNotBlockFolderList)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"settings.txt";
+    const std::string before = FormatSettings({});
+    WriteText(file, before);
+    StateStore store(temp.Path().wstring(), kIgnore, 20ms);
+    CHECK(WaitUntil([&] { return store.TakeSettings().has_value(); }));
+    {
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        store.SaveSettings(Settings{1024});
+        store.Save(kState);
+        CHECK(WaitUntil([&] { return store.SettingsFailing() && ReadText(temp.Path() / L"folders.txt") == FormatState(kState); }));
+        CHECK(!store.StateFailing() && store.Failing() && !store.Flush(200ms) && ReadText(file) == before);
+    }
+    CHECK(WaitUntil([&] { return !store.Failing(); }));
+    CHECK(ParseSettings(ReadText(file)).settings.memoryMb == 1024);
+}

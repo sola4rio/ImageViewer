@@ -20,6 +20,9 @@ class CopyStore {
 public:
     struct Options {
         std::wstring folder; // 複製先
+        bool enabled = true; // false なら新しい複製を作らない。既にある分は使い、期限が来たら消す
+        std::vector<std::wstring> oldFolders; // 前の複製先。記録にある複製を、裏で消す
+        bool waitForSettings = false; // 最初の Configure まで、何も読み書きしない
         uint64_t capacity = 50ull << 30;
         std::chrono::seconds keep = std::chrono::hours(24 * 14);
         bool shrink = false; // フルHDに縮小する
@@ -33,13 +36,27 @@ public:
         std::function<uint64_t()> now; // 1970年からの秒
     };
     enum class Status { Ok, LowSpace, Unavailable };
+    // 動かしたまま変えられるもの。意味は Options と同じ
+    struct Settings {
+        std::wstring folder;
+        bool enabled = true;
+        uint64_t capacity = 0;
+        std::chrono::seconds keep{};
+        bool shrink = false;
+        std::vector<std::wstring> oldFolders;
+    };
 
-    // 前回の記録を裏で読む。notify は、記録を読んだときと状態が変わったときに、ワーカースレッドから呼ぶ。
+    // 前回の記録を裏で読む。notify は、記録を読んだとき、状態が変わったとき、前の複製先を消し終えたときに、ワーカースレッドから呼ぶ。
     CopyStore(Options options, std::function<void()> notify);
     // 書いている途中の1件を待つ。最大 800ms で終わる。
     ~CopyStore();
     CopyStore(const CopyStore&) = delete;
     CopyStore& operator=(const CopyStore&) = delete;
+
+    // 待たずに戻り、裏で切り替える。folder を変えたら、前の場所の複製は使わない。
+    void Configure(Settings settings);
+    // 複製を消し終えた、前の複製先
+    std::vector<std::wstring> TakeCleared();
 
     // 保存場所で確かめたファイルの一覧を伝える。複製の対象でないフォルダーなら、何もしない。
     void SetListing(const std::string& path, PageList pages, bool external);
@@ -50,7 +67,7 @@ public:
     // 利用者がフォルダーを見た。期限と、消す順番に使う
     void Touch(const std::string& path);
 
-    Status State() const;
+    Status State() const; // 新しい複製を作らない設定なら Ok
     uint64_t Bytes() const;
     size_t Count() const;
     // 記録を読み終え、待っている書き込みもない

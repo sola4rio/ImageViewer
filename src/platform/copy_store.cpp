@@ -117,15 +117,26 @@ struct CopyStore::Shared {
     };
     using Clock = std::chrono::steady_clock;
 
-    Options options;
+    // 前の複製先を消す途中の状態
+    struct OldFolder {
+        std::wstring path;
+        std::vector<std::wstring> names; // まだ見ていないもの
+        bool listed = false, left = false; // 消せずに残ったものがある
+    };
+
+    Options options; // 起動後に変わるもの(Settings)は、ワーカーが mutex を持って書き換える
     std::function<void()> notify;
     DiskSpaceGate gate{0, 0}; // ワーカーだけが使う
     Clock::time_point cleanupAt, retryAt;
+    std::deque<OldFolder> oldFolders; // 同じくワーカーだけが使う
+    std::vector<std::wstring> waitingFolders; // 次のクリーンアップの後で消すもの。使用中などで、消し切れなかったものも入る
 
     mutable std::mutex mutex;
     std::condition_variable wake, room, finished;
     std::unordered_map<std::string, std::shared_ptr<Folder>> folders; // PathKey ごと
     std::vector<std::string> loadedKeys;
+    std::optional<Settings> settings; // まだ反映していないもの
+    std::vector<std::wstring> cleared;
     std::deque<Task> tasks;
     uint64_t queuedBytes = 0;
     Status status = Status::Ok;
@@ -154,6 +165,12 @@ struct CopyStore::Shared {
         const auto it = folder.copies.find(page.name);
         return it != folder.copies.end() && Matches(it->second, page);
     }
+    // 作り直さなくてよい複製がある。縮小をやめた後は、元の画像を読む機会があれば、縮小版を置き換える。mutex を持って呼ぶ
+    bool HasCurrentCopy(const Folder& folder, const PageInfo& page) const
+    {
+        const auto it = folder.copies.find(page.name);
+        return it != folder.copies.end() && Matches(it->second, page) && (options.shrink || !it->second.original.width);
+    }
     void Push(Task task) // mutex を持って呼ぶ
     {
         tasks.push_back(std::move(task));
@@ -163,12 +180,13 @@ struct CopyStore::Shared {
     {
         if (bytes->size() != page.bytes) return; // 一覧を取った後に変わった。次の確認で気づく
         std::unique_lock lock(mutex);
+        if (!options.enabled) return;
         const auto full = [&] { return queuedBytes > 0 && queuedBytes + page.bytes > kMaxQueuedBytes; };
         // 保存場所のほうが速い。先のページの読み込みを少し待たせ、複製できないページを残さない
         if (full()) room.wait_for(lock, options.roomTimeout, [&] { return closing || status != Status::Ok || !full(); });
         const std::shared_ptr<Folder> folder = Find(key);
-        if (closing || status != Status::Ok || !folder || !folder->eligible || !(folder->external || page.notDownloaded)) return;
-        if (const auto it = folder->copies.find(page.name); it != folder->copies.end() && Matches(it->second, page)) return;
+        if (closing || !options.enabled || status != Status::Ok || !folder || !folder->eligible || !(folder->external || page.notDownloaded)) return;
+        if (HasCurrentCopy(*folder, page)) return;
         if (full()) return; // 書き込みが進まない。次に読んだときに複製する
         queuedBytes += page.bytes;
         Push({Task::Kind::Copy, folder, nullptr, page, std::move(bytes)});
@@ -287,15 +305,21 @@ struct CopyStore::Shared {
         while (FindNextFileW(find.Get(), &data));
     }
 
-    void Load()
+    // 複製を入れるフォルダーの名前
+    static std::vector<std::wstring> CopyDirectories(const std::wstring& root)
     {
         std::vector<std::wstring> names;
-        ForEachFile(options.folder, [&](const WIN32_FIND_DATAW& data) {
+        ForEachFile(root, [&](const WIN32_FIND_DATAW& data) {
             const std::wstring_view name = data.cFileName;
             if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && name.size() == 16 && name.find_first_not_of(L"0123456789abcdef") == std::wstring_view::npos)
                 names.emplace_back(name);
         });
-        for (const std::wstring& name : names) {
+        return names;
+    }
+
+    void Load()
+    {
+        for (const std::wstring& name : CopyDirectories(options.folder)) {
             if (Closing()) return;
             try {
                 LoadFolder(name);
@@ -362,7 +386,7 @@ struct CopyStore::Shared {
                 return true;
             });
         }
-        if (folder.blocked) return;
+        if (folder.blocked || (!options.enabled && !folder.savedPages)) return; // 複製しないなら、記録も作らない
         if (obsolete.empty() && !folder.rewrite && folder.savedPages && CompareFolders(*folder.savedPages, *pages).same) return;
         // 先に記録から外すと、消す前に止まったときに、記録にないファイルが残る。
         for (const uint64_t number : obsolete) RemoveFile(JoinPath(folder.directory, CopyName(number)));
@@ -392,8 +416,8 @@ struct CopyStore::Shared {
     {
         {
             const std::scoped_lock lock(mutex);
-            if (status != Status::Ok || folder->blocked || !folder->pages) return;
-            if (const auto it = folder->copies.find(page.name); it != folder->copies.end() && Matches(it->second, page)) return;
+            if (!options.enabled || status != Status::Ok || folder->blocked || !folder->pages) return;
+            if (HasCurrentCopy(*folder, page)) return;
         }
         if (!folder->savedPages && !WriteIndex(*folder)) return; // 複製先のフォルダーも作る
         if (!HasSpace()) return;
@@ -515,12 +539,142 @@ struct CopyStore::Shared {
 
     void Cleanup()
     {
+        for (std::wstring& path : waitingFolders) oldFolders.push_back({std::move(path), {}});
+        waitingFolders.clear();
         std::vector<CopyUsage> usage;
         const auto list = Usage(usage);
         for (const CleanupStep& step : PlanCleanup(usage, options.now(), static_cast<uint64_t>(options.keep.count()), options.capacity)) {
             if (Closing()) return;
+            if (HasWork()) { // 多く消すときも、複製と設定の変更を待たせない
+                cleanupAt = Clock::now();
+                return;
+            }
             Shrink(*list[step.folder], step.bytes);
         }
+    }
+
+    bool HasWork() const
+    {
+        const std::scoped_lock lock(mutex);
+        return settings || !tasks.empty();
+    }
+
+    // 設定の変更を反映する。
+    void Apply(Settings next)
+    {
+        const bool moved = PathKey(ToUtf8(next.folder)) != PathKey(ToUtf8(options.folder));
+        bool changed = false;
+        {
+            const std::scoped_lock lock(mutex);
+            const bool switched = next.enabled != options.enabled, resumed = switched && next.enabled;
+            options.enabled = next.enabled;
+            options.capacity = next.capacity;
+            options.keep = next.keep;
+            options.shrink = next.shrink;
+            if (moved) {
+                options.folder = ExtendedPath(next.folder);
+                std::erase_if(tasks, [](const Task& task) { return task.kind == Task::Kind::Remove; }); // 前の場所の番号
+                for (const auto& [key, folder] : folders) {
+                    folder->directory = JoinPath(options.folder, DirectoryName(key));
+                    folder->copies.clear();
+                    folder->bytes = 0;
+                    folder->savedPages = nullptr;
+                    folder->next = 1;
+                    folder->rewrite = folder->blocked = false;
+                }
+                std::erase_if(folders, [](const auto& item) { return !item.second->eligible; });
+                changed = status != Status::Ok;
+                status = Status::Ok;
+                gate = DiskSpaceGate(options.lowSpace, options.enoughSpace);
+            }
+            if (resumed) retryAt = Clock::now();
+            changed |= switched && status != Status::Ok;
+        }
+        oldFolders.clear();
+        waitingFolders = std::move(next.oldFolders);
+        if (changed) notify();
+        if (!loaded) return; // この後で、記録を読む
+        if (moved) Load();
+        const std::scoped_lock lock(mutex);
+        for (const auto& [key, folder] : folders)
+            if (folder->eligible) Push({Task::Kind::Listing, folder, folder->pages});
+        cleanupAt = Clock::now();
+    }
+
+    void ApplyWaiting()
+    {
+        std::optional<Settings> next;
+        {
+            const std::scoped_lock lock(mutex);
+            next.swap(settings);
+        }
+        if (next) Apply(std::move(*next));
+    }
+
+    static bool DriveExists(const std::wstring& path)
+    {
+        return path.size() < 2 || path[1] != L':' || GetFileAttributesW((path.substr(0, 2) + L'\\').c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
+
+    static bool SameFolder(const std::wstring& a, const std::wstring& b)
+    {
+        const auto identify = [](const std::wstring& path, BY_HANDLE_FILE_INFORMATION& info) {
+            const UniqueHandle folder(CreateFileW(ExtendedPath(path).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                                  FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+            return folder && GetFileInformationByHandle(folder.Get(), &info);
+        };
+        BY_HANDLE_FILE_INFORMATION first{}, second{};
+        return identify(a, first) && identify(b, second) && first.dwVolumeSerialNumber == second.dwVolumeSerialNumber &&
+               first.nFileIndexHigh == second.nFileIndexHigh && first.nFileIndexLow == second.nFileIndexLow;
+    }
+
+    // 前の複製先から、1つのフォルダーの分を消す。
+    void ClearOldFolder()
+    {
+        OldFolder old = std::move(oldFolders.front()); // 途中で例外が出たら、次の起動で試し直す
+        oldFolders.pop_front();
+        if (!old.listed) {
+            old.listed = true;
+            const std::wstring root = ExtendedPath(old.path);
+            const DWORD attributes = GetFileAttributesW(root.c_str()), code = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+            old.left = code != ERROR_SUCCESS && code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND;
+            if (code == ERROR_SUCCESS && !SameFolder(root, options.folder)) old.names = CopyDirectories(root); // 書き方だけが違う、今の複製先は消さない
+        }
+        if (!old.names.empty()) {
+            const std::wstring directory = JoinPath(ExtendedPath(old.path), old.names.back());
+            old.names.pop_back();
+            old.left |= !ClearDirectory(directory);
+            oldFolders.push_front(std::move(old));
+        } else if (old.left || !DriveExists(old.path)) { // 取り外したドライブは、戻ってから消す
+            waitingFolders.push_back(std::move(old.path));
+        } else {
+            {
+                const std::scoped_lock lock(mutex);
+                cleared.push_back(std::move(old.path));
+            }
+            notify();
+        }
+    }
+    // 記録にある複製と、記録を消す。後で試し直す必要があれば false
+    bool ClearDirectory(const std::wstring& directory) const
+    {
+        const std::wstring file = JoinPath(directory, kIndexName);
+        if (!IsPlainFolder(directory)) return true;
+        std::string text;
+        const ReadStatus read = ReadTextFile(file, text);
+        if (read != ReadStatus::Ok) return read == ReadStatus::Missing;
+        const ParsedIndex parsed = ParseIndex(text);
+        if (parsed.status != StateStatus::Ok || DirectoryName(PathKey(parsed.index.path)) != std::wstring_view(directory).substr(directory.rfind(L'\\') + 1)) return true;
+        bool ok = true;
+        for (const CopyRecord& copy : parsed.index.copies) {
+            if (Closing()) return false;
+            const std::wstring image = JoinPath(directory, CopyName(copy.number));
+            ok &= RemoveFile(image);
+            ok &= RemoveFile(image + L".tmp"); // 書いている途中で終わった
+        }
+        if (!ok || !RemoveFile(file)) return false;
+        if (!RemoveDirectoryW(directory.c_str())) LogFailure("RemoveDirectoryW", GetLastError()); // ほかのファイルがあれば残る
+        return true;
     }
 
     // 複製をやめた理由がなくなったかを確かめる。
@@ -571,15 +725,31 @@ struct CopyStore::Shared {
 
     void Run()
     {
+        std::unique_lock lock(mutex);
+        if (options.waitForSettings) {
+            wake.wait(lock, [this] { return closing || settings; });
+            if (closing) return;
+        }
+        lock.unlock();
+        waitingFolders = options.oldFolders;
+        Guard([this] { ApplyWaiting(); });
         Guard([this] { Load(); });
         BackgroundScope background; // 起動時の記録の読み込みだけは、急ぐ
         cleanupAt = Clock::now() + options.cleanupDelay;
-        std::unique_lock lock(mutex);
+        lock.lock();
         loaded = true;
         while (!closing) {
             const Clock::time_point now = Clock::now();
-            const bool stopped = status != Status::Ok;
-            if (!tasks.empty()) {
+            const bool stopped = options.enabled && status != Status::Ok;
+            if (settings) {
+                busy = true;
+                lock.unlock();
+                background.Set(false); // 新しい場所の記録を読む間だけ、急ぐ
+                Guard([this] { ApplyWaiting(); });
+                lock.lock();
+                busy = false;
+                room.notify_all();
+            } else if (!tasks.empty()) {
                 Task task = std::move(tasks.front());
                 tasks.pop_front();
                 busy = true;
@@ -605,6 +775,11 @@ struct CopyStore::Shared {
                 });
                 lock.lock();
                 busy = false;
+            } else if (!oldFolders.empty()) {
+                lock.unlock();
+                background.Set(true);
+                Guard([this] { ClearOldFolder(); });
+                lock.lock();
             } else {
                 wake.wait_until(lock, stopped ? std::min(cleanupAt, retryAt) : cleanupAt);
             }
@@ -640,6 +815,20 @@ CopyStore::~CopyStore()
     shared_->wake.notify_all();
     shared_->room.notify_all();
     shared_->finished.wait_for(lock, std::chrono::milliseconds(800), [this] { return shared_->done; });
+}
+
+void CopyStore::Configure(Settings settings)
+{
+    const std::scoped_lock lock(shared_->mutex);
+    shared_->settings = std::move(settings);
+    shared_->wake.notify_all();
+    shared_->room.notify_all();
+}
+
+std::vector<std::wstring> CopyStore::TakeCleared()
+{
+    const std::scoped_lock lock(shared_->mutex);
+    return std::exchange(shared_->cleared, {});
 }
 
 void CopyStore::SetListing(const std::string& path, PageList pages, bool external)
@@ -684,7 +873,7 @@ void CopyStore::Touch(const std::string& path)
 CopyStore::Status CopyStore::State() const
 {
     const std::scoped_lock lock(shared_->mutex);
-    return shared_->status;
+    return shared_->options.enabled ? shared_->status : Status::Ok;
 }
 
 uint64_t CopyStore::Bytes() const { return shared_->Bytes(); }
@@ -700,7 +889,7 @@ size_t CopyStore::Count() const
 bool CopyStore::Idle() const
 {
     const std::scoped_lock lock(shared_->mutex);
-    return shared_->loaded && !shared_->busy && shared_->tasks.empty();
+    return shared_->loaded && !shared_->busy && !shared_->settings && shared_->tasks.empty();
 }
 
 Preloader::Functions CopyStore::Connect(Preloader::Functions functions) const

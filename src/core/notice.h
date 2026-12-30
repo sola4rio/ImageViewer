@@ -25,8 +25,9 @@ struct Notice {
     bool centered = false; // 画面の中央に出した文の下に置く。それ以外は、下部バーのすぐ上
     bool reload = false, signIn = false, cancel = false; // 出すボタン
     bool copy = false; // text が Reason のとき、手元の複製を表示している
+    bool settings = false; // 設定画面を開くボタンを出す
     bool operator==(const Notice&) const = default;
-    bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel; }
+    bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel && !settings; }
 };
 
 // 複製と保存の状態

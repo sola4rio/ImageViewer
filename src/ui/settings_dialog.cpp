@@ -1,0 +1,269 @@
+#include "ui/settings_dialog.h"
+
+#include "core/utf8.h"
+#include "platform/copy_folder.h"
+#include "platform/folder_reader.h"
+#include "ui/folder_picker.h"
+#include "ui/resource.h"
+#include "ui/theme.h"
+#include "ui/window.h"
+
+#include <commctrl.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+namespace iv {
+
+namespace {
+
+constexpr UINT kCheckedMessage = WM_APP + 20; // 結果は Check が持つので、引数は使わない
+constexpr int kAmountDigits = 9;
+
+struct Text {
+    int control;
+    UINT text;
+};
+constexpr Text kTexts[] = {
+    {IDC_PRELOAD_HEADING, IDS_PRELOAD_HEADING}, {IDC_MEMORY_LABEL, IDS_MEMORY_LABEL}, {IDC_COPY_HEADING, IDS_COPY_HEADING},
+    {IDC_COPY, IDS_COPY_ENABLED}, {IDC_FOLDER_LABEL, IDS_FOLDER_LABEL}, {IDC_BROWSE, IDS_BROWSE},
+    {IDC_CAPACITY_LABEL, IDS_CAPACITY_LABEL}, {IDC_DAYS_LABEL, IDS_DAYS_LABEL}, {IDC_SHRINK, IDS_SHRINK},
+    {IDC_SHRINK_NOTE, IDS_SHRINK_NOTE}, {IDOK, IDS_OK}, {IDCANCEL, IDS_CANCEL},
+};
+// 複製をオフにすると変えられないもの
+constexpr int kCopyControls[] = {IDC_FOLDER_LABEL, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY_LABEL, IDC_CAPACITY, IDC_CAPACITY_RANGE,
+                                 IDC_DAYS_LABEL, IDC_DAYS, IDC_DAYS_RANGE, IDC_SHRINK, IDC_SHRINK_NOTE};
+
+UINT ProblemText(FolderProblem problem)
+{
+    switch (problem) {
+    case FolderProblem::Invalid: return IDS_FOLDER_INVALID;
+    case FolderProblem::Network: return IDS_FOLDER_NETWORK;
+    case FolderProblem::Overlap: return IDS_FOLDER_OVERLAP;
+    default: return IDS_FOLDER_NOT_WRITABLE;
+    }
+}
+
+class SettingsDialog {
+public:
+    explicit SettingsDialog(const SettingsContext& context) : context_(context) {}
+
+    std::optional<Settings> Show(HWND owner)
+    {
+        const INT_PTR result = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SETTINGS), owner, Proc, reinterpret_cast<LPARAM>(this));
+        if (result == -1) LogFailure("DialogBoxParamW", GetLastError());
+        return result == IDOK ? std::optional(std::move(edited_)) : std::nullopt;
+    }
+
+private:
+    // 裏で保存先を確かめた結果。画面を閉じた後に届いても、触れる先が残るようにする
+    struct Check {
+        std::mutex mutex;
+        std::optional<FolderProblem> result;
+        bool failed = false;
+    };
+
+    static INT_PTR CALLBACK Proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) noexcept
+    {
+        if (message == WM_INITDIALOG) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, lParam);
+            reinterpret_cast<SettingsDialog*>(lParam)->hwnd_ = hwnd;
+        }
+        auto* self = reinterpret_cast<SettingsDialog*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!self) return FALSE;
+        if (message == WM_NCDESTROY) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            self->hwnd_ = nullptr;
+            return FALSE;
+        }
+        try {
+            return self->OnMessage(message, wParam);
+        } catch (const std::exception& e) { // 確定せずに続けられる
+            LogFailure(e.what(), 0);
+        }
+        return FALSE;
+    }
+
+    INT_PTR OnMessage(UINT message, WPARAM wParam)
+    {
+        switch (message) {
+        case WM_INITDIALOG: Fill(); return TRUE;
+        case WM_COMMAND: OnCommand(LOWORD(wParam), HIWORD(wParam)); return TRUE;
+        case kCheckedMessage: OnChecked(); return TRUE;
+        case WM_ERASEBKGND: {
+            const auto dc = reinterpret_cast<HDC>(wParam);
+            RECT client{};
+            GetClientRect(hwnd_, &client);
+            FillRect(dc, &client, GetSysColorBrush(COLOR_BTNFACE));
+            if (const HWND focus = GetFocus(); focus && IsChild(hwnd_, focus)) DrawFocusFrame(dc, hwnd_, focus, kFocusOnLight);
+            SetWindowLongPtrW(hwnd_, DWLP_MSGRESULT, 1);
+            return TRUE;
+        }
+        default: return FALSE;
+        }
+    }
+
+    HWND Item(int id) const { return GetDlgItem(hwnd_, id); }
+    void SetText(int id, const std::wstring& text) const { SetWindowTextW(Item(id), text.c_str()); }
+    std::wstring GetText(int id) const
+    {
+        std::wstring text(static_cast<size_t>(GetWindowTextLengthW(Item(id))) + 1, L'\0');
+        text.resize(static_cast<size_t>(GetWindowTextW(Item(id), text.data(), static_cast<int>(text.size()))));
+        return text;
+    }
+    bool Checked(int id) const { return IsDlgButtonChecked(hwnd_, id) == BST_CHECKED; }
+
+    void Fill()
+    {
+        const Settings& settings = context_.settings;
+        SetWindowTextW(hwnd_, LoadText(IDS_SETTINGS).c_str());
+        for (const Text& text : kTexts) SetText(text.control, LoadText(text.text));
+        const auto amount = [this](int control, uint64_t value, int rangeControl, UINT rangeText, Range range) {
+            SendMessageW(Item(control), EM_LIMITTEXT, kAmountDigits, 0);
+            SetText(control, std::to_wstring(value));
+            SetText(rangeControl, FormatText(rangeText, {std::to_wstring(range.min), std::to_wstring(range.max)}));
+        };
+        const uint64_t memory = settings.memoryMb ? std::clamp(settings.memoryMb, context_.memoryRange.min, context_.memoryRange.max) : context_.defaultMemoryMb;
+        amount(IDC_MEMORY, memory, IDC_MEMORY_RANGE, IDS_MEMORY_RANGE, context_.memoryRange);
+        amount(IDC_CAPACITY, settings.copyGb, IDC_CAPACITY_RANGE, IDS_CAPACITY_RANGE, kCopyGbRange);
+        amount(IDC_DAYS, settings.copyDays, IDC_DAYS_RANGE, IDS_DAYS_RANGE, kCopyDaysRange);
+        SendMessageW(Item(IDC_FOLDER), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(LoadText(IDS_FOLDER_DEFAULT).c_str())); // 空なら、アプリの保存領域
+        SetText(IDC_FOLDER, ToWide(settings.copyFolder));
+        CheckDlgButton(hwnd_, IDC_COPY, settings.copy ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hwnd_, IDC_SHRINK, settings.shrink ? BST_CHECKED : BST_UNCHECKED);
+        EnableControls(true);
+    }
+
+    void EnableControls(bool enabled) const
+    {
+        const bool copy = enabled && Checked(IDC_COPY);
+        for (const int id : kCopyControls) EnableWindow(Item(id), copy);
+        for (const int id : {IDC_MEMORY_LABEL, IDC_MEMORY, IDC_MEMORY_RANGE, IDC_COPY, IDOK}) EnableWindow(Item(id), enabled);
+    }
+
+    void OnCommand(int id, int notification)
+    {
+        const bool edit = id == IDC_MEMORY || id == IDC_FOLDER || id == IDC_CAPACITY || id == IDC_DAYS;
+        if (edit ? notification == EN_SETFOCUS || notification == EN_KILLFOCUS : notification == BN_SETFOCUS || notification == BN_KILLFOCUS)
+            InvalidateRect(hwnd_, nullptr, TRUE); // 太い枠を描き直す
+        const bool changed = (edit && notification == EN_CHANGE) || (id == IDC_COPY && notification == BN_CLICKED);
+        if (changed && !check_) SetText(IDC_MESSAGE, {}); // 直し始めたら、前の指摘を消す
+        if (edit || notification != BN_CLICKED) return;
+        switch (id) {
+        case IDC_COPY: EnableControls(true); break;
+        case IDC_BROWSE:
+            if (const auto folder = PickFolder(hwnd_)) SetText(IDC_FOLDER, *folder);
+            break;
+        case IDOK:
+            if (!check_) Confirm();
+            break;
+        case IDCANCEL: EndDialog(hwnd_, IDCANCEL); break;
+        default: break;
+        }
+    }
+
+    void Reject(int control, const std::wstring& message) const
+    {
+        SetText(IDC_MESSAGE, message);
+        NotifyWinEvent(EVENT_SYSTEM_ALERT, Item(IDC_MESSAGE), OBJID_CLIENT, CHILDID_SELF); // 読み上げる
+        MessageBeep(MB_ICONWARNING);
+        SendMessageW(hwnd_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(Item(control)), TRUE);
+        SendMessageW(Item(control), EM_SETSEL, 0, -1);
+    }
+
+    bool ReadAmount(int control, UINT label, Range range, uint64_t& value) const
+    {
+        const std::optional<uint64_t> amount = ParseAmount(ToUtf8(GetText(control)), range);
+        if (amount) return value = *amount, true;
+        std::wstring name = LoadText(label);
+        name.resize(std::min(name.size(), name.find(L"(&"))); // アクセスキーを除く
+        Reject(control, FormatText(IDS_AMOUNT_ERROR, {name, std::to_wstring(range.min), std::to_wstring(range.max)}));
+        return false;
+    }
+
+    void Confirm()
+    {
+        SetText(IDC_MESSAGE, {});
+        Settings next = context_.settings;
+        if (!ReadAmount(IDC_MEMORY, IDS_MEMORY_LABEL, context_.memoryRange, next.memoryMb)) return;
+        if (next.memoryMb == context_.defaultMemoryMb) next.memoryMb = 0; // 搭載メモリが変わったら、既定値も変わるようにする
+        next.copy = Checked(IDC_COPY);
+        if (next.copy) { // オフなら、変えられない項目は前の値のままにする
+            if (!ReadAmount(IDC_CAPACITY, IDS_CAPACITY_LABEL, kCopyGbRange, next.copyGb) || !ReadAmount(IDC_DAYS, IDS_DAYS_LABEL, kCopyDaysRange, next.copyDays)) return;
+            next.shrink = Checked(IDC_SHRINK);
+            next.copyFolder = ToUtf8(EnteredFolder());
+        }
+        edited_ = std::move(next);
+        const auto folderOf = [this](const Settings& settings) { return settings.copyFolder.empty() ? context_.defaultFolder : ToWide(settings.copyFolder); };
+        const std::wstring folder = folderOf(edited_);
+        if (PathKey(ToUtf8(folder)) == PathKey(ToUtf8(folderOf(context_.settings)))) EndDialog(hwnd_, IDOK);
+        else StartCheck(folder);
+    }
+
+    // 入力した保存先。アプリの保存領域と同じなら空
+    std::wstring EnteredFolder() const
+    {
+        std::wstring text = GetText(IDC_FOLDER);
+        text.erase(0, text.find_first_not_of(L" \""));
+        text.erase(text.find_last_not_of(L" \"") + 1);
+        if (text.empty()) return {};
+        text = std::filesystem::path(text).lexically_normal().make_preferred().wstring();
+        return PathKey(ToUtf8(text)) == PathKey(ToUtf8(context_.defaultFolder)) ? std::wstring() : text;
+    }
+
+    // 眠っているドライブなどは応答に時間がかかるので、裏で確かめる。その間も取り消せる。
+    void StartCheck(const std::wstring& folder)
+    {
+        auto check = std::make_shared<Check>();
+        std::thread([check, folder, opened = context_.opened, dialog = hwnd_] {
+            std::optional<FolderProblem> result;
+            try {
+                result = CheckCopyFolder(folder, opened);
+            } catch (const std::exception& e) {
+                LogFailure(e.what(), 0);
+            }
+            {
+                const std::scoped_lock lock(check->mutex);
+                check->result = result;
+                check->failed = !result;
+            }
+            if (!PostMessageW(dialog, kCheckedMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 画面を閉じた
+        }).detach();
+        check_ = std::move(check);
+        SetText(IDC_MESSAGE, LoadText(IDS_FOLDER_CHECKING));
+        SendMessageW(hwnd_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(Item(IDCANCEL)), TRUE); // 無効にする前に、フォーカスを移す
+        EnableControls(false);
+    }
+
+    void OnChecked()
+    {
+        if (!check_) return;
+        std::optional<FolderProblem> result;
+        {
+            const std::scoped_lock lock(check_->mutex);
+            if (!check_->result && !check_->failed) return;
+            result = check_->result;
+        }
+        check_.reset();
+        if (result == FolderProblem::None) {
+            EndDialog(hwnd_, IDOK);
+            return;
+        }
+        EnableControls(true);
+        Reject(IDC_FOLDER, LoadText(result ? ProblemText(*result) : IDS_FOLDER_CHECK_FAILED));
+    }
+
+    const SettingsContext& context_;
+    HWND hwnd_ = nullptr;
+    Settings edited_;
+    std::shared_ptr<Check> check_; // 確かめている間だけ
+};
+
+} // namespace
+
+std::optional<Settings> EditSettings(HWND owner, const SettingsContext& context) { return SettingsDialog(context).Show(owner); }
+
+} // namespace iv

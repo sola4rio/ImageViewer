@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/layout.h"
+
 #include <windows.h>
 
 namespace iv {
@@ -27,6 +29,19 @@ inline void DrawFrame(HDC dc, const RECT& outer, int width, COLORREF color)
     for (const RECT& side : {RECT{outer.left, outer.top, outer.right, inner.top}, RECT{outer.left, inner.bottom, outer.right, outer.bottom},
                              RECT{outer.left, inner.top, inner.left, inner.bottom}, RECT{inner.right, inner.top, outer.right, inner.bottom}})
         FillRect(dc, &side, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+
+// parent の子 control の外側に、太い枠を描く。標準の部品は、選ばれたときの色の変化が淡くて見分けにくい。
+inline void DrawFocusFrame(HDC dc, HWND parent, HWND control, COLORREF color)
+{
+    constexpr int kGap = 2; // 96 DPI 基準。部品と枠の間
+    RECT frame{};
+    GetWindowRect(control, &frame);
+    MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&frame), 2);
+    const UINT dpi = GetDpiForWindow(parent);
+    const int width = ScaleForDpi(kFocusFrameWidth, dpi), margin = ScaleForDpi(kGap, dpi) + width;
+    InflateRect(&frame, margin, margin);
+    DrawFrame(dc, frame, width, HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : color);
 }
 
 } // namespace iv

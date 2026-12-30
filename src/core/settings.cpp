@@ -1,0 +1,93 @@
+#include "core/settings.h"
+
+#include "core/text_lines.h"
+
+#include <algorithm>
+
+namespace iv {
+
+namespace {
+
+constexpr std::string_view kHeader = "ImageViewer-settings ";
+constexpr unsigned kVersion = 1;
+constexpr uint64_t kSmallestMemoryMb = 512;
+
+void AppendLine(std::string& out, std::string_view name, std::string_view value)
+{
+    out += name;
+    out += '\t';
+    AppendEscaped(out, value);
+    out += '\n';
+}
+
+} // namespace
+
+Range MemoryMbRange(uint64_t installed) { return {kSmallestMemoryMb, std::max(kSmallestMemoryMb, installed / 2 >> 20)}; }
+
+std::optional<uint64_t> ParseAmount(std::string_view text, Range range)
+{
+    while (text.starts_with(' ')) text.remove_prefix(1);
+    while (text.ends_with(' ')) text.remove_suffix(1);
+    const auto value = ParseNumber<uint64_t>(text);
+    return value && range.Contains(*value) ? value : std::nullopt;
+}
+
+std::string FormatSettings(const Settings& settings)
+{
+    std::string out(kHeader);
+    out += std::to_string(kVersion) + '\n';
+    AppendLine(out, "memory-mb", std::to_string(settings.memoryMb));
+    AppendLine(out, "copy", settings.copy ? "1" : "0");
+    AppendLine(out, "copy-folder", settings.copyFolder);
+    AppendLine(out, "copy-gb", std::to_string(settings.copyGb));
+    AppendLine(out, "copy-days", std::to_string(settings.copyDays));
+    AppendLine(out, "shrink", settings.shrink ? "1" : "0");
+    for (const std::string& folder : settings.oldFolders) AppendLine(out, "old-folder", folder);
+    out += "end\n";
+    return out;
+}
+
+ParsedSettings ParseSettings(std::string_view text)
+{
+    auto line = TakeLine(text);
+    if (!line || !TakePrefix(*line, kHeader)) return {};
+    const auto version = ParseNumber<unsigned>(*line);
+    if (!version || *version == 0) return {};
+    if (*version > kVersion) return {StateStatus::Newer, {}};
+
+    ParsedSettings result;
+    Settings& settings = result.settings;
+    bool ok = true;
+    const auto number = [&ok](std::string_view value) {
+        const auto parsed = ParseNumber<uint64_t>(value);
+        ok &= parsed.has_value();
+        return parsed.value_or(0);
+    };
+    const auto string = [&ok](std::string_view value) {
+        auto parsed = Unescape(value);
+        ok &= parsed.has_value();
+        return std::move(parsed).value_or(std::string());
+    };
+    while (ok && (line = TakeLine(text))) {
+        if (*line == "end") {
+            if (text.empty()) result.status = StateStatus::Ok;
+            return result;
+        }
+        if (TakePrefix(*line, "memory-mb\t")) settings.memoryMb = number(*line); // 範囲は PC で変わるので、使うときに収める
+        else if (TakePrefix(*line, "copy\t")) settings.copy = number(*line) != 0;
+        else if (TakePrefix(*line, "copy-folder\t")) settings.copyFolder = string(*line);
+        else if (TakePrefix(*line, "copy-gb\t")) settings.copyGb = std::clamp(number(*line), kCopyGbRange.min, kCopyGbRange.max);
+        else if (TakePrefix(*line, "copy-days\t")) settings.copyDays = std::clamp(number(*line), kCopyDaysRange.min, kCopyDaysRange.max);
+        else if (TakePrefix(*line, "shrink\t")) settings.shrink = number(*line) != 0;
+        else if (TakePrefix(*line, "old-folder\t")) settings.oldFolders.push_back(string(*line));
+    }
+    return {};
+}
+
+bool FoldersOverlap(std::string_view a, std::string_view b)
+{
+    if (a.size() > b.size()) std::swap(a, b);
+    return !a.empty() && b.starts_with(a) && (a.size() == b.size() || a.ends_with('\\') || b[a.size()] == '\\');
+}
+
+} // namespace iv
