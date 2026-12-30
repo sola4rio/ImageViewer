@@ -67,11 +67,17 @@ void Fill(CopyStore& store, const std::string& path, const std::vector<PageInfo>
 
 std::vector<fs::path> Files(const fs::path& folder)
 {
-    std::vector<fs::path> files;
-    if (fs::exists(folder))
-        for (const auto& entry : fs::recursive_directory_iterator(folder))
-            if (entry.is_regular_file()) files.push_back(entry.path());
-    return files;
+    for (;;) {
+        std::vector<fs::path> files;
+        try {
+            if (fs::exists(folder))
+                for (const auto& entry : fs::recursive_directory_iterator(folder))
+                    if (entry.is_regular_file()) files.push_back(entry.path());
+            return files;
+        } catch (const fs::filesystem_error& e) { // 列挙の途中でフォルダーが消えたら、初めから数え直す
+            if (e.code() != std::errc::no_such_file_or_directory) throw;
+        }
+    }
 }
 
 size_t CountImages(const fs::path& folder)
