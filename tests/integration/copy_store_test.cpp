@@ -646,6 +646,24 @@ namespace {
 
 UniqueHandle Hold(const fs::path& file) { return UniqueHandle(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)); }
 
+// count 件の複製を、記録も含めて直接書く。CopyStore に任せると、低い優先度で1件ずつ書くので時間がかかる
+void WriteCopies(const fs::path& root, const std::string& path, int count)
+{
+    { CopyStore store(OptionsFor(root), kIgnore); Fill(store, path, {Page(1)}); }
+    for (const fs::path& file : Files(root)) {
+        if (file.filename() != L"index.txt") continue;
+        CopyIndex index = ParseIndex(ReadText(file)).index;
+        if (index.path != path) continue;
+        for (int i = 2; i <= count; ++i) {
+            const PageInfo page = Page(i);
+            index.pages.push_back(page);
+            index.copies.push_back({static_cast<uint64_t>(i), page.name, page.bytes, page.modified, page.bytes, {}});
+            std::ofstream(file.parent_path() / (std::to_string(i) + ".img"), std::ios::binary) << std::string(static_cast<size_t>(page.bytes), 'x');
+        }
+        std::ofstream(file, std::ios::binary) << FormatIndex(index);
+    }
+}
+
 bool Cleared(const CopyStore& store) { return store.Idle() && !store.Used().clearing; }
 
 } // namespace
@@ -704,12 +722,11 @@ TEST(ClearedFoldersAreCopiedAfterReopening)
 TEST(ClearingCanBeCancelled)
 {
     const TempFolder temp;
-    std::vector<PageInfo> pages;
-    for (int i = 1; i <= 300; ++i) pages.push_back(Page(i));
+    for (int i = 0; i < 10; ++i) WriteCopies(temp.Path(), "\\\\nas\\" + std::to_string(i), 300);
     size_t rest = 0;
     {
         CopyStore store(OptionsFor(temp.Path()), kIgnore);
-        for (int i = 0; i < 10; ++i) Fill(store, "\\\\nas\\" + std::to_string(i), pages);
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3000; }));
         store.Clear();
         CHECK(WaitUntil([&] { return store.Count() < 2900; }));
         store.CancelClear();
@@ -728,12 +745,11 @@ TEST(ClearingCanBeCancelled)
 TEST(ClosingStopsClearing)
 {
     const TempFolder temp;
-    std::vector<PageInfo> pages;
-    for (int i = 1; i <= 3000; ++i) pages.push_back(Page(i));
+    WriteCopies(temp.Path(), kNas, 3000);
     size_t rest = 0;
     {
         CopyStore store(OptionsFor(temp.Path()), kIgnore);
-        Fill(store, kNas, pages);
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3000; }));
         store.Clear();
         CHECK(WaitUntil([&] { return store.Count() < 2990; }));
     }
