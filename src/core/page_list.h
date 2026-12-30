@@ -14,12 +14,14 @@ struct FileEntry {
     bool directory = false;
     uint64_t bytes = 0;
     bool notDownloaded = false; // クラウド同期の、まだ手元にないファイル
+    uint64_t modified = 0;      // 更新日時。違いを調べるためだけに使う
 };
 
 struct PageInfo {
     std::string name; // UTF-8
     uint64_t bytes = 0;
     bool notDownloaded = false;
+    uint64_t modified = 0;
 };
 
 // 件数が多いので、作った後は変更せずに共有する。

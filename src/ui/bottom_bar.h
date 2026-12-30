@@ -28,6 +28,8 @@ public:
     void SetFullscreen(bool fullscreen);
     // 一覧を開けるか
     void SetList(bool canOpen);
+    // 「すべて再読み込み」は、一覧モードだけに出す
+    void SetReloadAll(bool visible);
     // DPI、配色、フォントが変わったときに作り直す。
     void Rebuild();
     int Height() const;
@@ -49,7 +51,7 @@ private:
     UniqueImageList icons_, disabledIcons_;
     std::wstring page_, zoom_ = L"100%";
     bool canMoveBack_ = false, canMoveForward_ = false, canZoomIn_ = false, canZoomOut_ = false;
-    bool canOpenList_ = false;
+    bool canOpenList_ = false, reloadAll_ = false;
     bool fullscreen_ = false;
 };
 

@@ -128,3 +128,21 @@ TEST(CloseReturnsToWelcome)
     CHECK(s.CurrentScreen() == Screen::Welcome && s.PageName().empty() && s.Position().Count() == 0);
     CHECK(!s.FinishPage(page, LoadError::None));
 }
+TEST(RefreshKeepsTheShownPage)
+{
+    const auto list = [](std::vector<std::string> names) {
+        std::vector<PageInfo> pages;
+        for (std::string& name : names) pages.push_back({std::move(name)});
+        return std::make_shared<const std::vector<PageInfo>>(std::move(pages));
+    };
+    ViewerState state;
+    state.FinishOpen(state.BeginOpen("a"), LoadError::None, list({"1", "2"}), 1);
+    state.FinishPage(state.BeginPage(), LoadError::None);
+    state.Refresh(list({"0", "1", "2"}), 2, true);
+    CHECK(state.CurrentScreen() == Screen::Page && state.PageName() == "2" && state.Position().Count() == 3);
+    state.Refresh(list({"0", "3"}), 1, false);
+    CHECK(state.CurrentScreen() == Screen::Loading && state.PageName() == "3");
+    state.FinishPage(state.BeginPage(), LoadError::Unreachable);
+    state.Refresh(list({"0", "3"}), 1, true); // 失敗したページは、同じでも読み直す
+    CHECK(state.CurrentScreen() == Screen::Loading && state.Error() == LoadError::None);
+}

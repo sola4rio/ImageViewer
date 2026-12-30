@@ -2,6 +2,7 @@
 
 #include "core/load_error.h"
 #include "core/page_list.h"
+#include "platform/folder_reader.h"
 #include "platform/group_runner.h"
 #include "platform/image_decoder.h"
 #include "platform/latest_runner.h"
@@ -46,10 +47,11 @@ struct LoadedFolder {
 // 結果は溜めておき、UI スレッドが取り出す。
 class PageLoader {
 public:
+    using ReadFolderFunction = std::function<std::vector<PageInfo>(const std::wstring&, const std::stop_token&)>;
     using LoadImageFunction = std::function<Image(const std::wstring&, Size, const std::stop_token&)>;
 
     // notify はワーカースレッドから呼ぶ。PageLoader の破棄後には呼ばない。
-    explicit PageLoader(std::function<void()> notify, LoadImageFunction load = LoadImageFile);
+    explicit PageLoader(std::function<void()> notify, LoadImageFunction load = LoadImageFile, ReadFolderFunction readFolder = ReadFolder);
     ~PageLoader();
 
     // 接続先ごとに分けて読むので、応答しない場所がほかを止めない。
@@ -66,6 +68,7 @@ private:
 
     std::shared_ptr<Mailbox> mailbox_;
     LoadImageFunction load_;
+    ReadFolderFunction readFolder_;
     GroupRunner folders_;
     LatestRunner pages_;
 };

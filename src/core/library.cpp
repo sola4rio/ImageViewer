@@ -96,6 +96,14 @@ void Library::SetPages(size_t index, PageList pages)
     UpdateRepresentative(index);
 }
 
+void Library::UpdatePages(size_t index, PageList pages, const FolderDiff& diff)
+{
+    const std::vector<Size> before = sources_[index];
+    SetPages(index, std::move(pages));
+    for (size_t page = 0; page < diff.previous.size(); ++page)
+        if (diff.previous[page] != FolderDiff::kNone && before[diff.previous[page]].width) SetSource(index, page, before[diff.previous[page]]);
+}
+
 void Library::SetError(size_t index, LoadError error)
 {
     Clear(index);

@@ -18,6 +18,7 @@ enum class LoadError {
     BadImage,       // 画像が壊れている
     TooLarge,       // 大きすぎる
     OutOfMemory,
+    Cancelled,      // 利用者が中止した
 };
 
 } // namespace iv

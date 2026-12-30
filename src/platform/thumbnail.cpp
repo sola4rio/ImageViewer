@@ -106,6 +106,11 @@ void ThumbnailCache::Update(const std::vector<PageKey>& wanted, Size area, const
     }
 }
 
+void ThumbnailCache::Invalidate(uint64_t folder)
+{
+    if (const auto it = entries_.find(folder); it != entries_.end()) it->second.request = 0;
+}
+
 std::vector<uint64_t> ThumbnailCache::TakeFinished()
 {
     std::vector<Mailbox::Finished> finished;

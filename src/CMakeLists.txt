@@ -1,13 +1,16 @@
 add_library(iv_core STATIC
     core/auto_hide.cpp core/auto_hide.h
+    core/folder_diff.cpp core/folder_diff.h
     core/image_format.cpp core/image_format.h
     core/layout.cpp core/layout.h
     core/library.cpp core/library.h
     core/load_error.h
     core/memory_budget.cpp core/memory_budget.h
     core/navigator.cpp core/navigator.h
+    core/notice.cpp core/notice.h
     core/page_list.cpp core/page_list.h
     core/preload_plan.cpp core/preload_plan.h
+    core/reload_queue.cpp core/reload_queue.h
     core/saved_state.cpp core/saved_state.h
     core/tile_layout.cpp core/tile_layout.h
     core/utf8.cpp core/utf8.h
@@ -25,10 +28,11 @@ add_library(iv_platform STATIC
     platform/natural_order.cpp platform/natural_order.h
     platform/page_loader.cpp platform/page_loader.h
     platform/preloader.cpp platform/preloader.h
+    platform/sign_in.cpp platform/sign_in.h
     platform/state_store.cpp platform/state_store.h
     platform/thumbnail.cpp platform/thumbnail.h
     platform/win_error.cpp platform/win_error.h)
-target_link_libraries(iv_platform PUBLIC iv_core windowscodecs ole32 shell32 shlwapi)
+target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32 shlwapi)
 
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC
@@ -36,6 +40,7 @@ add_library(iv_ui STATIC
     ui/folder_tiles.cpp ui/folder_tiles.h
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
+    ui/notice_bar.cpp ui/notice_bar.h
     ui/resource.h
     ui/theme.h
     ui/window.h)

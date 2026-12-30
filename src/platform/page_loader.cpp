@@ -48,7 +48,7 @@ LoadError Guard(Function&& function) noexcept
 
 // 画像を含むサブフォルダーを、見つけるたびに post へ渡す。1件もなければ、その理由を返す。
 template <class Post>
-LoadError ReadEachSubfolder(const std::wstring& path, const std::stop_token& stop, Post&& post)
+LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFolderFunction& read, const std::stop_token& stop, Post&& post)
 {
     LoadError reason = LoadError::NoImages;
     bool found = false;
@@ -56,7 +56,7 @@ LoadError ReadEachSubfolder(const std::wstring& path, const std::stop_token& sto
         if (stop.stop_requested()) return LoadError::ReadFailed;
         std::wstring folder = JoinPath(path, name);
         PageList pages;
-        const LoadError error = Guard([&] { pages = std::make_shared<const std::vector<PageInfo>>(ReadFolder(folder, stop)); });
+        const LoadError error = Guard([&] { pages = std::make_shared<const std::vector<PageInfo>>(read(folder, stop)); });
         if (error == LoadError::OutOfMemory) throw std::bad_alloc();
         if (error != LoadError::None && reason == LoadError::NoImages) reason = error; // 読めないものは飛ばす
         if (error != LoadError::None || pages->empty()) continue;
@@ -68,8 +68,8 @@ LoadError ReadEachSubfolder(const std::wstring& path, const std::stop_token& sto
 
 } // namespace
 
-PageLoader::PageLoader(std::function<void()> notify, LoadImageFunction load)
-    : mailbox_(std::make_shared<Mailbox>()), load_(std::move(load))
+PageLoader::PageLoader(std::function<void()> notify, LoadImageFunction load, ReadFolderFunction readFolder)
+    : mailbox_(std::make_shared<Mailbox>()), load_(std::move(load)), readFolder_(std::move(readFolder))
 {
     mailbox_->notify = std::move(notify);
 }
@@ -83,13 +83,13 @@ PageLoader::~PageLoader()
 void PageLoader::OpenFolder(uint64_t id, std::wstring path, FolderOptions options)
 {
     std::wstring group = ConnectionName(path);
-    folders_.Submit({id, std::move(group), options.urgent, [mailbox = mailbox_, id, path = std::move(path), options](const std::stop_token& stop) {
+    folders_.Submit({id, std::move(group), options.urgent, [mailbox = mailbox_, read = readFolder_, id, path = std::move(path), options](const std::stop_token& stop) {
         LoadedFolder result{id, LoadError::None, path};
         result.error = Guard([&] {
-            result.pages = std::make_shared<const std::vector<PageInfo>>(ReadFolder(path, stop));
+            result.pages = std::make_shared<const std::vector<PageInfo>>(read(path, stop));
             result.readConcurrency = ReadConcurrency(path);
             if (!options.subfolders || !result.pages->empty()) return;
-            const LoadError reason = ReadEachSubfolder(path, stop, [&](std::wstring folder, PageList pages) {
+            const LoadError reason = ReadEachSubfolder(path, read, stop, [&](std::wstring folder, PageList pages) {
                 mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency}, stop);
             });
             if (reason != LoadError::None) throw LoadFailure(reason, "ReadEachSubfolder");

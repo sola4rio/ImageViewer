@@ -3,14 +3,18 @@
 #include "core/auto_hide.h"
 #include "core/library.h"
 #include "core/memory_budget.h"
+#include "core/notice.h"
+#include "core/reload_queue.h"
 #include "core/viewer_state.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
+#include "platform/sign_in.h"
 #include "platform/state_store.h"
 #include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
 #include "ui/folder_tiles.h"
 #include "ui/image_view.h"
+#include "ui/notice_bar.h"
 #include "ui/window.h"
 
 #include <deque>
@@ -29,6 +33,10 @@ public:
         int decodeThreads = 0; // 0 なら自動
         std::wstring stateFolder; // 一覧を保存する場所。空なら保存しない
         std::chrono::milliseconds saveDelay = std::chrono::seconds(5); // 最後に見た位置を保存するまで
+        std::chrono::milliseconds slowDelay = std::chrono::seconds(10); // 「応答がありません」と知らせるまで
+        PageLoader::ReadFolderFunction readFolder = ReadFolder;
+        Preloader::Functions pageFunctions;
+        std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -43,7 +51,11 @@ public:
     // 一覧から外す。元のフォルダーには触れない。
     void RemoveFolder(size_t index);
     void ShowList();
+    // 一覧モードでは選択中の、それ以外では表示中のフォルダーを再読み込みする。
+    void Reload();
+    void ReloadAll();
 
+    NoticeBar& Notices() { return *notice_; }
     ImageView& View() { return *view_; }
     FolderTiles& Tiles() { return *tiles_; }
     const Library& Folders() const { return library_; }
@@ -54,7 +66,7 @@ public:
     // 表示中のフォルダーの、展開済みの画像。なければ null
     ImageView::ImagePtr FindImage(size_t page) const;
     // 計画の作り直しも先読みも残っていない
-    bool Settled() const { return !replanTimer_ && arrived_.empty() && batches_.empty() && preloader_->Idle(); }
+    bool Settled() const { return !replanTimer_ && arrived_.empty() && batches_.empty() && reloads_.Count() == 0 && preloader_->Idle(); }
     uint64_t MemoryLimit() const { return budget_.Limit(); }
 
 private:
@@ -71,6 +83,13 @@ private:
     void OnLoaded();
     void OnFolder(LoadedFolder& folder);
     void OnOpened(LoadedFolder& folder);
+    void OnChecked(LoadedFolder& folder);
+    void OnSubfolder(const LoadedFolder& folder);
+    void FinishParent(size_t index);
+    void ApplyCheck(size_t index, LoadError error, const PageList& pages, int readConcurrency);
+    void ApplyChanges(size_t index, const PageList& pages, int readConcurrency);
+    void OnSignedIn();
+    void OnDeviceChange(WPARAM event, LPARAM data);
     void OnStateLoaded();
     void OnThumbnails();
     void OnDpiChanged(const RECT& suggested);
@@ -85,7 +104,15 @@ private:
     void MoveFolder(int delta);
     void OpenNext(uint64_t batch);
     void SetFolderPages(size_t index, LoadError error, PageList pages, int readConcurrency);
-    void Scan(size_t index, bool urgent);
+    ReloadFolder Describe(size_t index) const;
+    void Check(size_t index, bool urgent, bool shown);
+    void StartChecks();
+    void StopReading(size_t index);
+    void CancelLoading();
+    void StartSignIn();
+    void RefreshPage(size_t page, bool samePage, bool updated);
+    void ResetWaiting();
+    void UpdateNotice();
     size_t MoveTile(size_t from, size_t before);
     void SetListMode(bool list);
     void RefreshTiles(size_t selected);
@@ -117,6 +144,7 @@ private:
     // 利用者が一度に開いたフォルダー。1件ずつ順に読む
     struct Batch {
         uint64_t id = 0; // PageLoader への要求の番号
+        std::wstring current; // 読んでいるもの
         std::deque<std::wstring> rest;
         LoadError error = LoadError::None;
     };
@@ -128,15 +156,25 @@ private:
     uint64_t lastBatch_ = 0;
     uint64_t showing_ = 0; // 最初の1件が見つかったら表示する Batch の番号
     std::deque<LoadedFolder> arrived_; // 処理を待っている結果
+    ReloadQueue reloads_;
+    RetrySchedule retries_;
+    std::vector<std::pair<uint64_t, LoadError>> givenUp_; // 接続先が使えないので、確かめずに失敗とするフォルダー
 
     ViewerState state_;
     std::unique_ptr<ImageView> view_;
     std::unique_ptr<FolderTiles> tiles_;
     std::unique_ptr<BottomBar> bar_;
+    std::unique_ptr<NoticeBar> notice_;
     std::unique_ptr<PageLoader> loader_;
     std::unique_ptr<Preloader> preloader_;
     std::unique_ptr<ThumbnailCache> thumbnails_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
+    struct SignInBox;
+    std::shared_ptr<SignInBox> signInBox_;
+    std::function<SignInResult(HWND, const std::wstring&)> signIn_;
+    std::string signingIn_; // サインイン中の接続先。なければ空
+    GroupRunner background_{1, 1};
+    std::chrono::milliseconds slowDelay_;
     std::chrono::milliseconds saveDelay_;
     bool stateLoaded_ = false; // 前回の一覧を読み終えるまで、保存しない
     MemoryBudget budget_;
@@ -150,6 +188,11 @@ private:
     bool settled_ = true;
     bool planReduced_ = false;
     bool loadingTimer_ = false;
+    bool loadingShown_ = false; // 「読み込み中」を表示している
+    bool waiting_ = false, slow_ = false; // 読み込みを待っている。長い間、応答がない
+    bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
+    bool retryTimer_ = false;
+    int pageFailures_ = 0; // 表示中のページを、自動で読み直した回数
     bool replanTimer_ = false;
     bool saveTimer_ = false;
     int wheel_ = 0; // 1段階に満たないホイールの回転

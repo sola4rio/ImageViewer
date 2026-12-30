@@ -25,6 +25,8 @@ public:
 
     // wanted にないものは手放し、まだないものを作り始める。source は、展開済みの画像がなければ null を返す。
     void Update(const std::vector<PageKey>& wanted, Size area, const std::function<ImagePtr(PageKey)>& source);
+    // 元の画像が変わった。次の Update で作り直す
+    void Invalidate(uint64_t folder);
     // できあがったものを受け取り、そのフォルダーの番号を返す。
     std::vector<uint64_t> TakeFinished();
     // なければ null。作り直している間は、前のものを返す。
