@@ -763,6 +763,154 @@ void Sort(const std::vector<std::wstring>& folders)
 }
 
 // 再読み込みと、応答しない保存場所。\\nas\名前 を parent の中のフォルダーに読み替え、途中から応答を止める。
+// 履歴の画面。開く、選ぶ、スクロール、すべて消す、期限の過ぎた記録を消す。
+void HistoryScreen(const std::vector<std::wstring>& folders, size_t records)
+{
+    uint64_t clock = 1'600'100'000; // WriteState の記録が、どれも期限内になる時刻
+    const auto optionsOf = [&](const test::TempFolder& data) {
+        MainWindow::Options options;
+        options.stateFolder = data.Path().wstring();
+        options.now = [&clock] { return clock; };
+        options.confirmClear = [](HWND, size_t) { return true; };
+        return options;
+    };
+    const auto wait = [](const auto& condition) {
+        const auto begin = Clock::now();
+        while (!condition()) {
+            if (Ms(Clock::now() - begin) > 10000) return false;
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        return true;
+    };
+    const auto find = [] {
+        HWND dialog = nullptr;
+        while ((dialog = FindWindowExW(nullptr, dialog, L"#32770", nullptr)) != nullptr) {
+            DWORD id = 0;
+            GetWindowThreadProcessId(dialog, &id);
+            if (id == GetCurrentProcessId() && IsWindowVisible(dialog)) break;
+        }
+        return dialog;
+    };
+    const auto drawn = [](HWND window) { return !GetUpdateRect(window, nullptr, FALSE); };
+    // 別のスレッドから操作し、その間、このスレッドは画面の処理を続ける
+    const auto operate = [](Session& session, const auto& action) {
+        std::atomic<bool> done = false, ok = false;
+        std::jthread user([&] {
+            ok = action();
+            done = true;
+        });
+        session.Until([&] { return done.load(); }, std::chrono::seconds(120));
+        return ok.load();
+    };
+    const auto openScreen = [&](HWND window, HWND& dialog) {
+        PostMessageW(window, WM_COMMAND, IDC_HISTORY, 0);
+        const bool ok = wait([&] { return (dialog = find()) != nullptr; }) && wait([&] { return drawn(dialog) && drawn(GetDlgItem(dialog, IDC_HISTORY_LIST)); });
+        SendMessageW(dialog, WM_NULL, 0, 0);
+        return ok;
+    };
+    const auto close = [&](HWND window, HWND dialog) {
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+        return wait([&] { return !IsWindow(dialog) && IsWindowEnabled(window); });
+    };
+
+    struct Sample { double mb; DWORD gdi, user, handles; };
+    std::vector<Sample> samples;
+    std::vector<double> open, move, all, clear;
+    {
+        const test::TempFolder data;
+        WriteState(data, folders, records, FolderOrder::Manual);
+        Session session(optionsOf(data));
+        MainWindow& main = session.Window();
+        const HWND window = main.Handle();
+        if (!session.Until([&] { return main.Folders().Count() == folders.size() && main.Settled() && main.Records().Count() == records; })) throw std::runtime_error("timed out: restored");
+        printf("     %zu folders, %zu records\n", folders.size(), records);
+        const bool ok = operate(session, [&] {
+            HWND dialog = nullptr;
+            for (int i = 0; i < 100; ++i) {
+                const auto begin = Clock::now();
+                if (!openScreen(window, dialog)) return false;
+                if (i >= 3) open.push_back(Ms(Clock::now() - begin));
+                if (SendMessageW(GetDlgItem(dialog, IDC_HISTORY_LIST), LVM_GETITEMCOUNT, 0, 0) != static_cast<LRESULT>(records) || !close(window, dialog)) return false;
+                Sample s{PrivateMb(), GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS), 0};
+                GetProcessHandleCount(GetCurrentProcess(), &s.handles);
+                samples.push_back(s);
+            }
+            if (!openScreen(window, dialog)) return false;
+            const HWND list = GetDlgItem(dialog, IDC_HISTORY_LIST), openButton = GetDlgItem(dialog, IDOK);
+            const auto focused = [list] { return SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_FOCUSED); };
+            for (int i = 0; i < 33; ++i) {
+                const WPARAM key = records < 1000 ? (i / 15 % 2 ? VK_UP : VK_DOWN) : i % 2 ? VK_NEXT : VK_DOWN;
+                const LRESULT before = focused();
+                const auto begin = Clock::now();
+                PostMessageW(list, WM_KEYDOWN, key, 1);
+                if (!wait([&] { return focused() != before && drawn(list); })) return false;
+                if (i >= 3) move.push_back(Ms(Clock::now() - begin));
+            }
+            LVITEMW state{};
+            state.stateMask = LVIS_SELECTED;
+            for (int i = 0; i < 33; ++i) {
+                state.state = 0;
+                SendMessageW(list, LVM_SETITEMSTATE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(&state));
+                state.state = LVIS_SELECTED;
+                SendMessageW(list, LVM_SETITEMSTATE, 0, reinterpret_cast<LPARAM>(&state));
+                if (!wait([&] { return IsWindowEnabled(openButton) && drawn(list); })) return false;
+                const auto begin = Clock::now();
+                SendMessageW(list, LVM_SETITEMSTATE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(&state)); // Ctrl+A と同じ
+                if (!wait([&] { return !IsWindowEnabled(openButton) && drawn(list); })) return false;
+                if (i >= 3) all.push_back(Ms(Clock::now() - begin));
+            }
+            return close(window, dialog);
+        });
+        Expect("history screen works", ok);
+        Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
+    }
+    bool cleared = true;
+    for (int i = 0; i < 33; ++i) {
+        const test::TempFolder data;
+        WriteState(data, {}, records, FolderOrder::Manual); // フォルダーの読み込みは含めない
+        Session session(optionsOf(data));
+        MainWindow& main = session.Window();
+        cleared &= session.Until([&] { return main.Records().Count() == records; }) && operate(session, [&] {
+            HWND dialog = nullptr;
+            if (!openScreen(main.Handle(), dialog)) return false;
+            const HWND list = GetDlgItem(dialog, IDC_HISTORY_LIST);
+            const auto begin = Clock::now();
+            PostMessageW(dialog, WM_COMMAND, IDC_HISTORY_CLEAR, 0);
+            const bool ok = wait([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0 && !IsWindowEnabled(GetDlgItem(dialog, IDC_HISTORY_CLEAR)) && drawn(list); });
+            if (i >= 3) clear.push_back(Ms(Clock::now() - begin));
+            return close(main.Handle(), dialog) && ok;
+        }) && main.Records().Count() == 0;
+    }
+    Expect("history is cleared", cleared);
+    {
+        const test::TempFolder data;
+        WriteState(data, folders, records, FolderOrder::Manual);
+        clock = 1'900'000'000;
+        Session session(optionsOf(data));
+        MainWindow& main = session.Window();
+        const StallWatch stall(main.Handle());
+        Expect("expired records are removed", session.Until([&] { return main.Folders().Count() == folders.size() && main.Records().Count() == std::min(records, folders.size()) && main.Settled(); }));
+        session.Until([] { return false; }, std::chrono::seconds(6)); // 記録の保存も含める
+        Judge("longest UI stall while expiring", stall.Longest(), 50, "ms");
+    }
+    JudgeTimes("open history", open, 100);
+    JudgeTimes("select and scroll", move, 100);
+    JudgeTimes("select all", all, 100);
+    JudgeTimes("delete all", clear, 300);
+    const auto growth = [&samples](auto field) {
+        const auto median = [&](size_t from, size_t to) {
+            std::vector<double> values;
+            for (size_t i = from; i < std::min(to, samples.size()); ++i) values.push_back(static_cast<double>(samples[i].*field));
+            return Percentile(values, 50);
+        };
+        return median(80, 100) - median(10, 30);
+    };
+    Judge("private bytes growth over 70 cycles", growth(&Sample::mb), 5, "MB");
+    Judge("GDI growth", growth(&Sample::gdi), 0, "objects");
+    Judge("USER growth", growth(&Sample::user), 0, "objects");
+    Judge("handle growth", growth(&Sample::handles), 3, "handles");
+}
+
 void Reload(const fs::path& parent, size_t count)
 {
     struct Place {
@@ -1218,6 +1366,7 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"sort" && argc == 4) Sort(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
+        else if (command == L"history" && argc == 5) HistoryScreen(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))), static_cast<size_t>(_wtoi(argv[4])));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));
         else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));
         else if (command == L"flip") Flip(argv[2]);
