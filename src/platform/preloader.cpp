@@ -65,7 +65,7 @@ struct Preloader::Session {
         uint64_t bytes_ = 0;
     };
     struct File {
-        std::vector<uint8_t> bytes;
+        FileBytes bytes;
         Charge charge;
     };
     struct Picture {
@@ -225,7 +225,7 @@ struct Preloader::Session {
         std::shared_ptr<const File> file;
         Size source;
         const LoadError error = Guard([&] {
-            std::vector<uint8_t> bytes = functions.read(JoinPath(folder, ToWide((*pages)[page].name)), stop.get_token());
+            FileBytes bytes = functions.read(JoinPath(folder, ToWide((*pages)[page].name)), stop.get_token());
             source = functions.measure(bytes);
             file = std::make_shared<const File>(std::move(bytes), std::move(charge));
         });
@@ -463,12 +463,12 @@ std::shared_ptr<const Image> Preloader::Find(size_t page) const
     return picture ? std::shared_ptr<const Image>(picture, &picture->image) : nullptr;
 }
 
-std::shared_ptr<const std::vector<uint8_t>> Preloader::FindFile(size_t page) const
+std::shared_ptr<const FileBytes> Preloader::FindFile(size_t page) const
 {
     if (!session_) return nullptr;
     const std::scoped_lock lock(session_->mutex);
     const auto& file = session_->entries[page].file;
-    return file ? std::shared_ptr<const std::vector<uint8_t>>(file, &file->bytes) : nullptr;
+    return file ? std::shared_ptr<const FileBytes>(file, &file->bytes) : nullptr;
 }
 
 LoadError Preloader::Error(size_t page) const

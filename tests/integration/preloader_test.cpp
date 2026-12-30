@@ -50,7 +50,7 @@ Preloader::Functions Fake(const std::shared_ptr<Log>& log = std::make_shared<Log
 {
     Preloader::Functions f;
     f.read = [](const std::wstring& path, const std::stop_token&) {
-        std::vector<uint8_t> bytes(kFile);
+        FileBytes bytes(kFile);
         bytes[0] = static_cast<uint8_t>(_wtoi(path.substr(path.rfind(L'\\') + 1).c_str()));
         return bytes;
     };
@@ -120,6 +120,19 @@ TEST(CurrentPageComesBeforeEverything)
     CHECK_EQ(reads->load(), 4);
 }
 
+// 約1MB の元ファイルをヒープに置くと、解放しても OS に戻らず、開閉を繰り返すたびに消費が増えた
+TEST(ReleasedFileIsReturnedToSystem)
+{
+    for (const size_t size : {size_t{300} << 10, size_t{900} << 10, size_t{5} << 20}) {
+        auto file = std::make_unique<FileBytes>(size);
+        const void* data = file->data();
+        MEMORY_BASIC_INFORMATION info{};
+        CHECK(VirtualQuery(data, &info, sizeof info) && info.State == MEM_COMMIT);
+        file.reset();
+        CHECK(VirtualQuery(data, &info, sizeof info) && info.State == MEM_FREE);
+    }
+}
+
 TEST(NewPlanReleasesOldPages)
 {
     Preloader p(kIgnore, Fake(), 4);
@@ -159,7 +172,7 @@ TEST(ReadAheadLeavesRoomForDecoding)
     // 元ファイルを先に読みすぎると、展開する枠がなくなって止まる
     constexpr uint64_t kBigFile = 60000;
     auto f = Fake();
-    f.read = [](const std::wstring&, const std::stop_token&) { return std::vector<uint8_t>(kBigFile); };
+    f.read = [](const std::wstring&, const std::stop_token&) { return FileBytes(kBigFile); };
     std::vector<PageInfo> pages;
     for (int i = 0; i < 4; ++i) pages.push_back({std::to_string(i) + ".jpg", kBigFile});
     constexpr uint64_t kLimit = 4 * kDecoded + kBigFile + 10000;

@@ -21,7 +21,7 @@ class Preloader {
 public:
     // テストで差し替えられるようにする。
     struct Functions {
-        std::function<std::vector<uint8_t>(const std::wstring&, const std::stop_token&)> read = ReadImageFile;
+        std::function<FileBytes(const std::wstring&, const std::stop_token&)> read = ReadImageFile;
         std::function<Size(std::span<const uint8_t>)> measure = MeasureImage;
         std::function<Image(std::span<const uint8_t>, Size)> decode = DecodeImageTo;
     };
@@ -51,7 +51,7 @@ public:
 
     // なければ null。大きさや画質が計画と違っていても、差し替えるまでは今あるものを返す。
     std::shared_ptr<const Image> Find(size_t page) const;
-    std::shared_ptr<const std::vector<uint8_t>> FindFile(size_t page) const;
+    std::shared_ptr<const FileBytes> FindFile(size_t page) const;
     LoadError Error(size_t page) const;
     std::vector<Event> TakeEvents();
 

@@ -17,7 +17,7 @@ struct PageRequest {
     uint64_t id = 0;
     std::wstring path;
     Size area;
-    std::shared_ptr<const std::vector<uint8_t>> file; // 読み込み済みなら、これを使う
+    std::shared_ptr<const FileBytes> file; // 読み込み済みなら、これを使う
 };
 
 struct LoadedPage {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "platform/file_bytes.h"
 #include "core/layout.h"
 
 #include <cstddef>
@@ -30,7 +31,7 @@ Image DecodeImageTo(std::span<const uint8_t> file, Size target);
 // 画像の先頭だけを読み、向きを反映した大きさを調べる。
 Size MeasureImage(std::span<const uint8_t> file);
 
-std::vector<uint8_t> ReadImageFile(const std::wstring& path, const std::stop_token& stop);
+FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop);
 Image LoadImageFile(const std::wstring& path, Size area, const std::stop_token& stop);
 
 } // namespace iv

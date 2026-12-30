@@ -117,7 +117,7 @@ ComPtr<IWICBitmapSource> ToDisplayFormat(IWICImagingFactory* factory, IWICBitmap
 
 } // namespace
 
-std::vector<uint8_t> ReadImageFile(const std::wstring& path, const std::stop_token& stop)
+FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop)
 {
     const auto fail = [&path](const char* api, DWORD code) {
         LogFailure(api, code);
@@ -137,7 +137,7 @@ std::vector<uint8_t> ReadImageFile(const std::wstring& path, const std::stop_tok
     if (!GetFileSizeEx(file.Get(), &length)) fail("GetFileSizeEx", GetLastError());
     if (length.QuadPart > kMaxFileBytes) throw LoadFailure(LoadError::TooLarge, "ReadImageFile: size");
 
-    std::vector<uint8_t> data(static_cast<size_t>(length.QuadPart));
+    FileBytes data(static_cast<size_t>(length.QuadPart));
     for (size_t done = 0; done < data.size();) {
         checkStop();
         DWORD read = 0;
@@ -235,7 +235,7 @@ Image DecodeImageTo(std::span<const uint8_t> file, Size size)
 
 Image LoadImageFile(const std::wstring& path, Size area, const std::stop_token& stop)
 {
-    const std::vector<uint8_t> file = ReadImageFile(path, stop);
+    const FileBytes file = ReadImageFile(path, stop);
     if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "LoadImageFile: stopped");
     return DecodeImage(file, area);
 }
