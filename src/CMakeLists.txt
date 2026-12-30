@@ -1,5 +1,7 @@
 add_library(iv_core STATIC
     core/auto_hide.cpp core/auto_hide.h
+    core/copy_index.cpp core/copy_index.h
+    core/copy_plan.cpp core/copy_plan.h
     core/folder_diff.cpp core/folder_diff.h
     core/image_format.cpp core/image_format.h
     core/layout.cpp core/layout.h
@@ -12,6 +14,7 @@ add_library(iv_core STATIC
     core/preload_plan.cpp core/preload_plan.h
     core/reload_queue.cpp core/reload_queue.h
     core/saved_state.cpp core/saved_state.h
+    core/text_lines.h
     core/tile_layout.cpp core/tile_layout.h
     core/utf8.cpp core/utf8.h
     core/viewer_state.cpp core/viewer_state.h
@@ -19,10 +22,12 @@ add_library(iv_core STATIC
 target_include_directories(iv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(iv_platform STATIC
+    platform/copy_store.cpp platform/copy_store.h
     platform/folder_reader.cpp platform/folder_reader.h
     platform/group_runner.cpp platform/group_runner.h
     platform/handles.h
     platform/image_decoder.cpp platform/image_decoder.h
+    platform/image_shrinker.cpp platform/image_shrinker.h
     platform/latest_runner.cpp platform/latest_runner.h
     platform/location.cpp platform/location.h
     platform/natural_order.cpp platform/natural_order.h
@@ -30,6 +35,7 @@ add_library(iv_platform STATIC
     platform/preloader.cpp platform/preloader.h
     platform/sign_in.cpp platform/sign_in.h
     platform/state_store.cpp platform/state_store.h
+    platform/text_file.cpp platform/text_file.h
     platform/thumbnail.cpp platform/thumbnail.h
     platform/win_error.cpp platform/win_error.h)
 target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32 shlwapi)

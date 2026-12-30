@@ -83,6 +83,7 @@ int Run(int show)
 
     iv::MainWindow::Options options;
     options.stateFolder = StateFolder();
+    if (!options.stateFolder.empty()) options.copies.folder = iv::JoinPath(options.stateFolder, L"copies");
     const SingleInstance instance(options.stateFolder); // window より後に破棄し、保存が終わってから次を起動させる
     if (!instance.ShouldRun()) return 0;
     iv::MainWindow window(options);

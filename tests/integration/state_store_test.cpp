@@ -113,3 +113,22 @@ TEST(UnreadableFileIsNotOverwritten)
     }
     CHECK(Load(temp.Path()) == kState);
 }
+
+TEST(FlushTriesAgainWithoutWaiting)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"folders.txt";
+    WriteText(file, FormatState({}));
+    StateStore store(temp.Path().wstring(), kIgnore, std::chrono::hours(1));
+    CHECK(WaitUntil([&] { return store.TakeLoaded().has_value(); }));
+    CHECK(store.Flush(10s)); // 待っている保存がない
+    {
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(static_cast<bool>(lock));
+        store.Save(kState);
+        CHECK(!store.Flush(10s) && store.Failing());
+        CHECK(!store.Flush(10s));
+    }
+    CHECK(store.Flush(10s) && !store.Failing());
+    CHECK_EQ(ReadText(file), FormatState(kState));
+}

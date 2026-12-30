@@ -12,6 +12,8 @@
 #include <windowsx.h>
 #include <wrl/client.h>
 
+#include <commctrl.h>
+
 #include <algorithm>
 
 namespace iv {
@@ -23,6 +25,7 @@ constexpr UINT kPreloadedMessage = WM_APP + 2; // 同じく Preloader が持つ
 constexpr UINT kStateMessage = WM_APP + 3;     // 同じく StateStore が持つ
 constexpr UINT kThumbnailMessage = WM_APP + 4; // 同じく ThumbnailCache が持つ
 constexpr UINT kSignedInMessage = WM_APP + 5;  // 同じく SignInBox が持つ
+constexpr UINT kCopiesMessage = WM_APP + 6;    // 同じく CopyStore が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
@@ -39,8 +42,12 @@ constexpr UINT_PTR kSaveTimer = 7; // 最後に見た位置を保存する
 constexpr UINT_PTR kSlowTimer = 8;   // 応答がないことを知らせる
 constexpr UINT_PTR kNoticeTimer = 9; // すぐに終わる再読み込みでは、帯を出さない
 constexpr UINT kNoticeDelayMs = 100;
+constexpr UINT kCheckingDelayMs = 500; // 複製を表示した後の確認。ふつうはすぐに終わるので、帯を点滅させない
+constexpr int kUnknownReads = 1; // 保存場所を確かめるまでの、同時に読む数
+constexpr std::chrono::milliseconds kExitSaveTimeout{800};
 constexpr UINT_PTR kRetryTimer = 10; // フォルダーの自動再試行
 constexpr UINT kRetryIntervalMs = 250;
+constexpr UINT_PTR kCheckingTimer = 12; // 複製を表示した後の確認が、すぐには終わらない
 constexpr UINT_PTR kPageRetryTimer = 11; // 表示中のページの自動再試行
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
 constexpr uint64_t kBatchBit = 1ull << 63; // 一覧のフォルダーの番号と区別する
@@ -100,7 +107,7 @@ struct MainWindow::SignInBox {
 
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
-      signIn_(options.signIn), slowDelay_(options.slowDelay),
+      signIn_(options.signIn), confirmExit_(options.confirmExit), slowDelay_(options.slowDelay),
       budget_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed), options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -109,8 +116,11 @@ MainWindow::MainWindow(const Options& options)
     view_ = std::make_unique<ImageView>(hwnd_);
     bar_ = std::make_unique<BottomBar>(hwnd_);
     notice_ = std::make_unique<NoticeBar>(hwnd_);
-    loader_ = std::make_unique<PageLoader>(Notifier(hwnd_, kLoadedMessage), LoadImageFile, options.readFolder);
-    preloader_ = std::make_unique<Preloader>(Notifier(hwnd_, kPreloadedMessage), options.pageFunctions, options.decodeThreads);
+    if (!options.copies.folder.empty()) copies_ = std::make_unique<CopyStore>(options.copies, Notifier(hwnd_, kCopiesMessage));
+    PageLoader::LoadImageFunction loadImage = LoadImageFile;
+    loader_ = std::make_unique<PageLoader>(Notifier(hwnd_, kLoadedMessage), copies_ ? copies_->Connect(loadImage) : loadImage, options.readFolder);
+    preloader_ = std::make_unique<Preloader>(Notifier(hwnd_, kPreloadedMessage), copies_ ? copies_->Connect(options.pageFunctions) : options.pageFunctions,
+                                             options.decodeThreads);
     thumbnails_ = std::make_unique<ThumbnailCache>(Notifier(hwnd_, kThumbnailMessage), ToRgb(kDarkBackground));
     // 一覧の操作の途中で例外を通り抜けさせない。
     const auto guarded = [this](auto action) {
@@ -189,6 +199,7 @@ void MainWindow::Recover()
 {
     UpdateBar();
     OnLoaded();
+    for (size_t i = 0; copies_ && i < library_.Count(); ++i) ShowCopy(i); // 記録を受け取る途中で止まった分
     StartChecks();
     UpdateNotice();
     if (listMode_) {
@@ -228,6 +239,10 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kStateMessage: OnStateLoaded(); return 0;
     case kThumbnailMessage: OnThumbnails(); return 0;
     case kSignedInMessage: OnSignedIn(); return 0;
+    case kCopiesMessage: OnCopies(); return 0;
+    case WM_CLOSE:
+        if (!ConfirmExit()) return 0;
+        return std::nullopt;
     case WM_DEVICECHANGE: OnDeviceChange(wParam, lParam); return TRUE;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
     case WM_TIMER: OnTimer(wParam); return 0;
@@ -281,6 +296,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
         SaveState();
         // 応答しない保存場所があっても、それぞれ1秒以内に終わる。
         if (preloader_) preloader_->Clear();
+        copies_.reset();
         loader_.reset();
         PostQuitMessage(0);
         return 0;
@@ -434,6 +450,15 @@ void MainWindow::OpenNext(uint64_t batch)
             if (showing_ == batch) ShowFolder(*existing);
             continue;
         }
+        if (copies_ && copies_->Listing(ToUtf8(path))) { // 前に複製したフォルダー。先に表示し、裏で確かめる
+            const size_t index = library_.Add(ToUtf8(path));
+            ShowCopy(index);
+            if (listMode_) RefreshTiles(tiles_->Selected());
+            if (showing_ == batch) ShowFolder(index, false);
+            Check(index, true, false);
+            SaveState();
+            continue;
+        }
         try {
             it->current = path;
             loader_->OpenFolder(batch, path, {true, true});
@@ -483,6 +508,7 @@ void MainWindow::OnOpened(LoadedFolder& folder)
     const auto batch = std::ranges::find(batches_, folder.id, &Batch::id);
     if (batch == batches_.end()) return;
     const LoadError error = folder.error;
+    RememberListing(folder);
     if (error != LoadError::None && batch->error == LoadError::None) batch->error = error;
     // 接続できないなど、後で開ける見込みがあれば、エラーのまま一覧に残す。
     const bool keep = error != LoadError::None && error != LoadError::NoImages && error != LoadError::NotFolder && error != LoadError::OutOfMemory;
@@ -500,6 +526,77 @@ void MainWindow::OnOpened(LoadedFolder& folder)
         SaveState();
     }
     if (folder.last) OpenNext(folder.id);
+}
+
+// 保存場所で確かめた一覧を、複製の記録に伝える。preloader_ に渡す前に呼ぶ。
+void MainWindow::RememberListing(const LoadedFolder& folder)
+{
+    if (copies_ && folder.error == LoadError::None && folder.pages && !folder.pages->empty()) copies_->SetListing(ToUtf8(folder.path), folder.pages, folder.external);
+}
+
+// 複製の記録があれば、保存場所の応答を待たずに、前回の一覧で表示する(docs/behavior.md 3.2)。
+void MainWindow::ShowCopy(size_t index)
+{
+    const LoadError error = library_.At(index).error;
+    const PageList pages = copies_ ? copies_->Listing(library_.At(index).path) : nullptr;
+    if (!pages || pages->empty() || library_.At(index).status == FolderStatus::Ready) return;
+    if (error == LoadError::NoImages || error == LoadError::NotFolder || error == LoadError::Cancelled) return; // 保存場所の答えか、利用者の指示に従う
+    SetFolderPages(index, LoadError::None, pages, kUnknownReads);
+    if (library_.At(index).status != FolderStatus::Ready) return; // メモリかスレッドが足りない
+    library_.SetFromCopy(index);
+    if (error != LoadError::None) library_.SetCheckResult(index, error); // 確認には、もう失敗している
+    if (listMode_) UpdateThumbnails();
+    UpdateNotice();
+}
+
+// 複製の記録を読んだか、複製の状態が変わった。
+void MainWindow::OnCopies()
+{
+    if (!copies_) return;
+    std::vector<std::string> keys = copies_->TakeLoaded();
+    std::ranges::sort(keys);
+    for (size_t i = 0; i < library_.Count(); ++i)
+        if (std::ranges::binary_search(keys, library_.At(i).key)) ShowCopy(i);
+    if (!keys.empty()) ReplanSoon(); // 先に確かめ終えたフォルダーでも、複製を使えるようにする
+    UpdateNotice();
+}
+
+// 一覧を保存できないまま終わろうとしたら、試し直すか、そのまま終えるかを選べるようにする(docs/spec.md 7.5)。
+bool MainWindow::ConfirmExit()
+{
+    if (exiting_) return false; // もう尋ねている
+    if (!store_ || !store_->Failing()) return true; // 普段は待たない。終了の処理の中で書き終える
+    RememberPosition();
+    SaveState();
+    struct Asking {
+        bool& flag;
+        explicit Asking(bool& f) : flag(f) { flag = true; }
+        ~Asking() { flag = false; }
+    } const asking(exiting_);
+    while (!store_->Flush(kExitSaveTimeout)) {
+        if (confirmExit_) return confirmExit_(hwnd_);
+        const std::wstring title = LoadText(IDS_APP_NAME), text = LoadText(IDS_EXIT_UNSAVED), detail = LoadText(IDS_EXIT_UNSAVED_DETAIL),
+                           retry = LoadText(IDS_RETRY_SAVE), leave = LoadText(IDS_EXIT_WITHOUT_SAVING);
+        const TASKDIALOG_BUTTON buttons[] = {{IDRETRY, retry.c_str()}, {IDOK, leave.c_str()}};
+        TASKDIALOGCONFIG config{sizeof config};
+        config.hwndParent = hwnd_;
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+        config.pszWindowTitle = title.c_str();
+        config.pszMainIcon = TD_WARNING_ICON;
+        config.pszMainInstruction = text.c_str();
+        config.pszContent = detail.c_str();
+        config.cButtons = static_cast<UINT>(std::size(buttons));
+        config.pButtons = buttons;
+        config.nDefaultButton = IDRETRY;
+        int pressed = 0;
+        if (const HRESULT hr = TaskDialogIndirect(&config, &pressed, nullptr, nullptr); FAILED(hr)) {
+            LogFailure("TaskDialogIndirect", static_cast<DWORD>(hr));
+            return true; // 確認できないときも、終了はできるようにする
+        }
+        if (pressed != IDRETRY) return pressed == IDOK;
+    }
+    return true;
 }
 
 void MainWindow::SetFolderPages(size_t index, LoadError error, PageList pages, int readConcurrency)
@@ -592,6 +689,7 @@ void MainWindow::OnChecked(LoadedFolder& folder)
         return;
     }
     const ReloadFolder described = Describe(*index);
+    RememberListing(folder);
     const bool parent = folder.error == LoadError::None && !folder.pages;
     if (parent) FinishParent(*index);
     else ApplyCheck(*index, folder.error, folder.pages, folder.readConcurrency);
@@ -609,6 +707,7 @@ void MainWindow::OnChecked(LoadedFolder& folder)
 // 開けなかった親フォルダーを読み直したら、画像のあるサブフォルダーが見つかった。
 void MainWindow::OnSubfolder(const LoadedFolder& folder)
 {
+    RememberListing(folder);
     const size_t count = library_.Count(), index = library_.Add(ToUtf8(folder.path));
     if (library_.Count() == count && library_.At(index).status == FolderStatus::Ready) return;
     SetFolderPages(index, folder.error, folder.pages, folder.readConcurrency);
@@ -656,15 +755,17 @@ void MainWindow::ApplyChanges(size_t index, const PageList& pages, int readConcu
     RememberPosition();
     const uint64_t id = library_.At(index).id;
     const FolderDiff diff = CompareFolders(*library_.At(index).pages, *pages);
+    const bool copied = library_.At(index).fromCopy;
     const bool viewing = id == current_ && !listMode_ && state_.Pages();
     const std::string shown = viewing ? state_.PageName() : std::string();
     const size_t before = library_.Representative(index);
-    if (diff.same) {
+    if (diff.same && !copied) { // 複製で表示していたら、分かった並列数で読み直す
         library_.SetCheckResult(index, LoadError::None);
         preloader_->RetryFolder(id);
     } else {
         try {
             preloader_->SetFolder(id, ToWide(library_.At(index).path), pages, readConcurrency, diff.previous);
+            if (diff.same) preloader_->RetryFolder(id);
             library_.UpdatePages(index, pages, diff);
         } catch (const std::exception& e) { // メモリかスレッドが足りない
             LogFailure(e.what(), 0);
@@ -677,10 +778,13 @@ void MainWindow::ApplyChanges(size_t index, const PageList& pages, int readConcu
     if (updated) thumbnails_->Invalidate(id);
     if (!viewing) {
         tiles_->Redraw(index);
-        if (diff.same) return;
+        if (diff.same) {
+            ReplanSoon();
+            return;
+        }
         if (listMode_) UpdateThumbnails();
         ReplanSoon();
-    } else if (!diff.same || state_.CurrentScreen() != Screen::Page) {
+    } else if (!diff.same || copied || state_.CurrentScreen() != Screen::Page) {
         RefreshPage(after, (*pages)[after].name == shown, updated);
     }
 }
@@ -842,6 +946,13 @@ void MainWindow::UpdateNotice()
     NoticeState state;
     const std::optional<size_t> index = CurrentIndex();
     state.progress = reloads_.ShownProgress();
+    const bool checking = !listMode_ && index && library_.At(*index).fromCopy && reloads_.Active(current_);
+    if (!checking) {
+        if (checkingTimer_) KillTimer(hwnd_, kCheckingTimer);
+        checkingTimer_ = checkingShown_ = false;
+    } else if (!checkingShown_ && !checkingTimer_) {
+        checkingTimer_ = SetTimer(hwnd_, kCheckingTimer, kCheckingDelayMs, nullptr) != 0;
+    }
     if (state.progress.total == 0) {
         if (noticeTimer_) KillTimer(hwnd_, kNoticeTimer);
         noticeTimer_ = reloadShown_ = false;
@@ -856,7 +967,21 @@ void MainWindow::UpdateNotice()
     state.waitingForFolder = showing_ != 0 || (index && (!state_.Pages() || reloads_.Shown(current_)));
     state.slow = slow_;
     state.reloading = reloadShown_;
-    if (index) state.folderError = library_.At(*index).error;
+    state.checking = checkingShown_;
+    if (index) {
+        state.folderError = library_.At(*index).error;
+        state.fromCopy = library_.At(*index).fromCopy;
+        const PageKey page{current_, state_.Position().Index()};
+        state.reducedShown = !listMode_ && state.screen == Screen::Page && preloader_ && preloader_->Error(page) != LoadError::None;
+    }
+    // 全画面では、見るのを妨げないように出さない。閲覧はそのまま続けられる
+    if (!beforeFullscreen_) {
+        const CopyStore::Status status = copies_ ? copies_->State() : CopyStore::Status::Ok;
+        state.storage = store_ && store_->Failing()                    ? StorageState::SaveFailed
+                        : status == CopyStore::Status::Unavailable ? StorageState::CopyUnavailable
+                        : status == CopyStore::Status::LowSpace    ? StorageState::LowSpace
+                                                                   : StorageState::Ok;
+    }
     for (size_t i = 0; listMode_ && !state.signInNeeded && i < library_.Count(); ++i)
         state.signInNeeded = library_.At(i).error == LoadError::Authentication;
 
@@ -873,18 +998,25 @@ void MainWindow::UpdateNotice()
                                                         std::to_wstring(state.progress.failed)});
     if (notice.text == NoticeText::Reason) {
         content.text = LoadText(ErrorText(notice.reason, false));
-        if (!listMode_) content.text = FormatText(IDS_STALE, {content.text});
+        if (!listMode_) content.text = FormatText(notice.copy ? IDS_COPY_SHOWN : IDS_STALE, {content.text});
     }
+    if (notice.text == NoticeText::Checking) content.text = LoadText(IDS_CHECKING);
+    if (notice.text == NoticeText::Reduced) content.text = LoadText(IDS_REDUCED_SHOWN);
+    if (notice.text == NoticeText::LowSpace) content.text = LoadText(IDS_LOW_SPACE);
+    if (notice.text == NoticeText::CopyUnavailable) content.text = LoadText(IDS_COPY_UNAVAILABLE);
+    if (notice.text == NoticeText::SaveFailed) content.text = LoadText(IDS_SAVE_FAILED);
     const bool focused = notice_->HasFocus();
     if (!notice_->Show(std::move(content))) return;
     Layout();
     if (focused && !notice_->HasFocus()) SetFocus(Content());
 }
+
 void MainWindow::ShowFolder(size_t index, bool retry)
 {
     RememberPosition();
     showing_ = 0;
     current_ = library_.At(index).id;
+    if (copies_) copies_->Touch(library_.At(index).path);
     SetListMode(false);
     ApplyFolder();
     SaveSoon();
@@ -902,7 +1034,9 @@ void MainWindow::ApplyFolder()
     const FolderEntry& entry = library_.At(*index);
     pageRequest_ = detailRequest_ = 0;
     openRequest_ = state_.BeginOpen(entry.path);
-    if (entry.status != FolderStatus::Reading) state_.FinishOpen(openRequest_, entry.error, entry.pages, library_.Representative(*index));
+    // 確認に失敗していても、前の内容があれば表示する。理由は帯に出る
+    const LoadError error = entry.status == FolderStatus::Failed ? entry.error : LoadError::None;
+    if (entry.status != FolderStatus::Reading) state_.FinishOpen(openRequest_, error, entry.pages, library_.Representative(*index));
     SetWindowTextW(hwnd_, (FolderName(ToWide(entry.path)) + L" - " + LoadText(IDS_APP_NAME)).c_str());
     UpdateBar();
     settled_ = true;
@@ -1019,6 +1153,7 @@ FolderTiles::Tile MainWindow::DescribeTile(size_t index) const
     }
     tile.picture = thumbnails_->Find(entry.id);
     if (entry.error != LoadError::None) tile.message = LoadText(ErrorText(entry.error, false)); // 前の内容を表示している
+    tile.badge = entry.fromCopy ? LoadText(IDS_COPY_BADGE) : L"!";
     if (entry.status == FolderStatus::Reading && reloads_.Shown(entry.id)) tile.action = LoadText(IDS_CANCEL_LOADING);
     if (tile.picture || !tile.message.empty()) return tile;
     const LoadError error = preloader_->Error({entry.id, library_.Representative(index)});
@@ -1071,6 +1206,7 @@ void MainWindow::OnStateLoaded()
     }
     stateLoaded_ = true;
     if (listMode_) RefreshTiles(saved->current);
+    for (const size_t index : restored) ShowCopy(index); // 複製の記録を、先に読み終えていた分
     for (const size_t index : restored) reloads_.Add(Describe(index), false, false);
     StartChecks();
     if (added) SaveState();
@@ -1125,7 +1261,8 @@ void MainWindow::OnPreloaded()
         nearby |= distance <= kNearDistance && event.kind == Preloader::Event::Kind::Decoded;
         show |= distance == 0;
     }
-    if (representative) UpdateThumbnails();    if (show) ShowPage();
+    if (representative) UpdateThumbnails();
+    if (show) ShowPage();
     if (failed) {
         // これ以上下げられなくても計画を渡し直す。続けて失敗したページは Preloader があきらめる。
         budget_.ReduceAfterFailure();
@@ -1140,6 +1277,7 @@ ImageView::ImagePtr MainWindow::FindImage(size_t page) const { return preloader_
 void MainWindow::WatchMemory()
 {
     const MemoryStatus memory = GetMemoryStatus();
+    UpdateNotice(); // 保存の失敗と回復は、通知されない
     if (memory.installed && budget_.Update(memory.available, memory.installed, std::chrono::steady_clock::now())) Replan();
 }
 
@@ -1165,6 +1303,11 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kNoticeTimer);
         noticeTimer_ = false;
         reloadShown_ = true;
+        UpdateNotice();
+    } else if (timer == kCheckingTimer) {
+        KillTimer(hwnd_, kCheckingTimer);
+        checkingTimer_ = false;
+        checkingShown_ = true;
         UpdateNotice();
     } else if (timer == kRetryTimer) {
         for (const ReloadFolder& folder : retries_.TakeDue(std::chrono::steady_clock::now()))
@@ -1398,6 +1541,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
     bar_->SetFullscreen(fullscreen);
+    UpdateNotice();
     Layout();
     OnAreaChanged();
 }

@@ -20,6 +20,7 @@ public:
     struct Tile {
         std::wstring name;
         std::wstring path;    // ツールチップに出す
+        std::wstring badge = L"!"; // 画像と message の両方があるときに、画像の隅に出す印
         std::wstring message; // 画像の代わりに出す文。画像があれば、印だけを付ける。読み上げにも使う
         std::shared_ptr<const Image> picture; // なければ null
         std::wstring action; // タイルの中に出すボタンの文字。空なら出さない

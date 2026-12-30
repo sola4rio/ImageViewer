@@ -45,6 +45,17 @@ BEGIN
     IDS_ERROR_CANCELLED "読み込みを中止しました"
     IDS_NO_RESPONSE "保存場所から応答がありません。このまま待つか、中止してください"
     IDS_STALE "{0}(前に読み込んだ内容を表示中)"
+    IDS_COPY_SHOWN "{0}(複製を表示中)"
+    IDS_CHECKING "複製を表示し、保存場所を確認中"
+    IDS_REDUCED_SHOWN "元の画像を読み込めないため、縮小版を表示中"
+    IDS_LOW_SPACE "ディスクの空きが少ないため、複製を停止中"
+    IDS_COPY_UNAVAILABLE "複製先を使えません"
+    IDS_SAVE_FAILED "フォルダーの一覧を保存できません。自動で再試行します"
+    IDS_COPY_BADGE "複製"
+    IDS_EXIT_UNSAVED "フォルダーの一覧を保存できません"
+    IDS_EXIT_UNSAVED_DETAIL "このまま終了すると、最近の変更(追加、削除、並べ替え、最後に見た位置)が失われます。元の画像には影響しません。"
+    IDS_RETRY_SAVE "再試行"
+    IDS_EXIT_WITHOUT_SAVING "保存せずに終了"
 END
 
 VS_VERSION_INFO VERSIONINFO

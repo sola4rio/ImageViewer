@@ -88,9 +88,10 @@ void PageLoader::OpenFolder(uint64_t id, std::wstring path, FolderOptions option
         result.error = Guard([&] {
             result.pages = std::make_shared<const std::vector<PageInfo>>(read(path, stop));
             result.readConcurrency = ReadConcurrency(path);
+            result.external = IsExternalLocation(path);
             if (!options.subfolders || !result.pages->empty()) return;
             const LoadError reason = ReadEachSubfolder(path, read, stop, [&](std::wstring folder, PageList pages) {
-                mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency}, stop);
+                mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency, result.external}, stop);
             });
             if (reason != LoadError::None) throw LoadFailure(reason, "ReadEachSubfolder");
         });

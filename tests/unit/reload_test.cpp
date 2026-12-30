@@ -201,3 +201,36 @@ TEST(NoticeForList)
     s.progress = {0, 12, 0};
     CHECK(MakeNotice(s) == (Notice{NoticeText::Progress, LoadError::None, false, false, false, true}));
 }
+
+TEST(NoticeForCopies)
+{
+    NoticeState s;
+    s.registered = s.fromCopy = true;
+    s.screen = Screen::Page;
+    CHECK(MakeNotice(s) == Notice{}); // すぐに終わる確認では、何も出さない
+    s.checking = true;
+    CHECK(MakeNotice(s) == Notice{NoticeText::Checking});
+    s.folderError = LoadError::Unreachable;
+    Notice failed{NoticeText::Reason, LoadError::Unreachable, false, true, false, false, true};
+    CHECK(MakeNotice(s) == failed); // 理由と、複製を表示していること
+    s = {};
+    s.registered = s.reducedShown = true;
+    s.screen = Screen::Page;
+    CHECK(MakeNotice(s) == (Notice{NoticeText::Reduced, LoadError::None, false, true, false, false}));
+}
+
+TEST(NoticeForStorageComesLast)
+{
+    NoticeState s;
+    s.registered = true;
+    s.screen = Screen::Page;
+    s.storage = StorageState::LowSpace;
+    CHECK(MakeNotice(s) == Notice{NoticeText::LowSpace});
+    s.storage = StorageState::CopyUnavailable;
+    CHECK(MakeNotice(s) == Notice{NoticeText::CopyUnavailable});
+    s.storage = StorageState::SaveFailed;
+    s.list = true;
+    CHECK(MakeNotice(s) == Notice{NoticeText::SaveFailed}); // 一覧でも出す
+    s.signInNeeded = true;
+    CHECK(MakeNotice(s).text == NoticeText::Reason); // 利用者が対処できるものを先に出す
+}

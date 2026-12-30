@@ -28,10 +28,21 @@ struct PageKey {
 class Preloader {
 public:
     // テストで差し替えられるようにする。
+    struct Copy {
+        FileBytes bytes;
+        Size original; // 縮小版なら、元の大きさ。そのままの複製なら 0
+    };
+    using FindCopyFunction = std::function<bool(const PageInfo&)>;
     struct Functions {
         std::function<FileBytes(const std::wstring&, const std::stop_token&)> read = ReadImageFile;
         std::function<Size(std::span<const uint8_t>)> measure = MeasureImage;
         std::function<Image(std::span<const uint8_t>, Size)> decode = DecodeImageTo;
+
+        // 手元の複製。CopyStore がつなぐ。使わないときは空
+        std::function<FindCopyFunction(const std::wstring& folder)> copies; // 複製しないフォルダーなら空を返す
+        std::function<Copy(const std::wstring& folder, const PageInfo&, const std::stop_token&)> readCopy;
+        std::function<void(const std::wstring& folder, const PageInfo&)> badCopy; // 読めないか、開けない
+        std::function<void(const std::wstring& folder, const PageInfo&, std::shared_ptr<const FileBytes>)> loaded; // 保存場所から読んだ
     };
 
     struct Event {
@@ -48,7 +59,7 @@ public:
     Preloader(const Preloader&) = delete;
     Preloader& operator=(const Preloader&) = delete;
 
-    // フォルダーを加える。同じ番号があれば、中身を捨てて置き換える。readThreads は、接続先ごとに最初の値を使う。
+    // フォルダーを加える。同じ番号があれば、中身を捨てて置き換える。readThreads は、接続先ごとに一番大きい値を使う。
     // previous を渡すと、ページごとに前の番号の中身を引き継ぐ。範囲外の番号なら引き継がない。その後、計画を渡し直す。
     void SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads, const std::vector<size_t>& previous = {});
     // 処理を中止し、待たずに切り離す。

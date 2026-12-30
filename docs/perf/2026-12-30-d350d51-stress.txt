@@ -1,0 +1,153 @@
+﻿date: 2026-12-30 23:26
+commit: d350d51
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 14.6 GB, free 7.3 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 3040x1625
+--- folder with 500 images
+--- 500 images
+OK   opens
+     open to first image: 33 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 10.6 ms (target <= 50)
+     private 18.3 MB
+OK   close while opening: 33.8 ms (target <= 1000)
+0 item(s) missed
+--- folder with 10000 images
+--- 10000 images
+OK   opens
+     open to first image: 34 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 2.8 ms (target <= 50)
+     private 19.3 MB
+OK   close while opening: 45.3 ms (target <= 1000)
+0 item(s) missed
+--- folder with 100000 images
+--- 100000 images
+OK   opens
+     open to first image: 229 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 5.5 ms (target <= 50)
+     private 36.0 MB
+OK   close while opening: 40.7 ms (target <= 1000)
+0 item(s) missed
+--- cleanup of 50,000 copies
+OK   longest UI stall: 1.7 ms (target <= 50)
+OK   cleanup starts
+     50000 copies found, 1.2 s
+OK   close during cleanup: 111.9 ms (target <= 1000)
+OK   cleanup stops halfway
+OK   longest UI stall: 0.8 ms (target <= 50)
+OK   cleanup ends
+     44001 copies found, 8.5 s
+OK   close: 34.7 ms (target <= 1000)
+OK   nothing is left
+0 item(s) missed
+--- 1000 folders
+     open 1000 folders: first image 33 ms, all listed 513 ms, preloaded 663 ms (13 MB)
+     move to the next folder: n=80 median 31.2 p95 31.6 max 31.7 ms
+OK   move to the next folder: 31.6 ms p95 (target <= 100)
+     open the list, first paint: n=30 median 29.5 p95 36.0 max 36.7 ms
+OK   open the list, first paint: 36.0 ms p95 (target <= 300)
+     open the list, all pictures: n=30 median 29.5 p95 36.0 max 36.7 ms
+OK   open the list, all pictures: 36.0 ms p95 (target <= 300)
+     select or scroll in the list: n=90 median 2.6 p95 6.9 max 8.8 ms
+OK   select or scroll in the list: 6.9 ms p95 (target <= 100)
+     reorder: n=30 median 4.4 p95 7.0 max 7.8 ms
+OK   reorder: 7.0 ms p95 (target <= 300)
+     open a folder from the list: n=30 median 7.4 p95 15.1 max 16.3 ms
+OK   open a folder from the list: 15.1 ms p95 (target <= 300)
+OK   longest UI stall: 29.4 ms (target <= 50)
+OK   peak memory without preloading: 24.9 MB (target <= 300)
+     round 20: other private 24.0 MB, gdi 54, user 46, handles 311
+     round 40: other private 24.0 MB, gdi 52, user 46, handles 311
+     round 60: other private 24.0 MB, gdi 52, user 46, handles 311
+     round 80: other private 24.0 MB, gdi 52, user 46, handles 311
+     round 100: other private 24.0 MB, gdi 52, user 46, handles 311
+OK   other private bytes growth over 70 rounds: 0.0 MB (target <= 5)
+OK   GDI growth: -2.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 0.0 handles (target <= 3)
+0 item(s) missed
+--- 1000 folders: reload, unresponsive location
+     reload 1000 folders: n=10 median 111 p95 112 max 112 ms
+OK   no folder failed
+OK   longest UI stall while reloading: 0.8 ms (target <= 50)
+     the location stops responding
+     unresponsive: move to the next folder: n=30 median 18.8 p95 20.3 max 21.9 ms
+OK   unresponsive: move to the next folder: 20.3 ms p95 (target <= 100)
+     unresponsive: flip, first paint: n=60 median 28.4 p95 75.8 max 76.6 ms
+OK   unresponsive: flip, first paint: 75.8 ms p95 (target <= 100)
+     unresponsive: open the list: n=30 median 11.4 p95 12.3 max 13.4 ms
+OK   unresponsive: open the list: 12.3 ms p95 (target <= 300)
+     unresponsive: select in the list: n=30 median 0.4 p95 0.8 max 0.8 ms
+OK   unresponsive: select in the list: 0.8 ms p95 (target <= 100)
+     unresponsive: cancel reloading: n=30 median 20.0 p95 21.6 max 21.8 ms
+OK   unresponsive: cancel reloading: 21.6 ms p95 (target <= 1000)
+OK   unresponsive: longest UI stall: 18.7 ms (target <= 50)
+OK   peak memory without preloading: 33.4 MB (target <= 300)
+     unresponsive: cancel loading a page: n=30 median 8.1 p95 9.6 max 10.4 ms
+OK   unresponsive: cancel loading a page: 9.6 ms p95 (target <= 1000)
+OK   unresponsive: close: 838.4 ms (target <= 1000)
+0 item(s) missed
+--- process limited to 300 MB
+     process limit 300 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 4.9 ms (target <= 50)
+     preload limit went down to 153 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 450 MB
+     process limit 450 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 3.9 ms (target <= 50)
+     preload limit went down to 153 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 600 MB
+     process limit 600 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 3.1 ms (target <= 50)
+     preload limit went down to 486 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- huge images
+--- huge images (12000x9000)
+OK   JPEG is shown
+     JPEG: 46 ms
+OK   PNG is shown
+     PNG: 78 ms
+OK   longest UI stall: 5.3 ms (target <= 50)
+0 item(s) missed
+steps with missed items: 0

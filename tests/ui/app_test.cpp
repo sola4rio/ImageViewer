@@ -1158,3 +1158,175 @@ TEST(ReloadButtonWorksByKeyboardAndAutomation)
     CHECK(WaitUntil([&] { return automation.Find(app.Tiles(), L"2 (フォルダーが見つかりません。移動または削除された可能性があります)") != nullptr; }));
     CHECK_EQ(app.Close(), 0);
 }
+
+namespace {
+
+// 複製を使う設定。手元の空き容量に左右されないようにする
+iv::MainWindow::Options WithCopies(const Nas& nas, const TempFolder& data)
+{
+    iv::MainWindow::Options options = nas.Options();
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    options.copies.freeSpace = [](const std::wstring&) { return std::optional<uint64_t>(100ull << 30); };
+    return options;
+}
+
+// count 個のフォルダーを開き、すべて複製して閉じる
+void MakeCopies(const Nas& nas, const TempFolder& data, int count, size_t images)
+{
+    Local app(WithCopies(nas, data));
+    app.window.OpenFolders(nas.Paths(count));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == static_cast<size_t>(count) && app.Shows("1.jpg") && app.window.Settled(); }));
+    CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Copies()->Count() == images; }));
+}
+
+} // namespace
+
+TEST(CopiesAreShownWhileDisconnected)
+{
+    const Nas nas(2);
+    const TempFolder data;
+    MakeCopies(nas, data, 2, 7);
+    nas.state->folderError = nas.state->pageError = iv::LoadError::Unreachable;
+    Local app(WithCopies(nas, data));
+    CHECK(app.Until([&] {
+        return app.window.Folders().Count() == 2 && app.window.Folders().At(0).fromCopy && app.window.Folders().At(1).fromCopy && app.window.FindThumbnail(1) != nullptr;
+    }));
+    app.Key(VK_HOME);
+    app.Key(VK_RETURN);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    CHECK(app.Until([&] { return app.window.Settled(); }));
+    app.texts = 0;
+    app.Key(VK_END);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
+    app.Key(VK_DOWN);
+    CHECK(app.Until([&] { return app.window.State().Position().Count() == 4 && app.Shows("1.jpg"); }));
+    CHECK_EQ(app.texts, 0);
+    CHECK(app.Until([&] { return NoticeLine(app.window).ends_with(L"(複製を表示中)") && NoticeButton(app.window, IDC_RELOAD); }));
+
+    nas.state->folderError = nas.state->pageError = iv::LoadError::None;
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return !app.window.Folders().At(1).fromCopy && !app.window.Notices().Visible(); }));
+    CHECK(app.Shows("1.jpg") && app.texts == 0);
+}
+
+TEST(CopiesDoNotWaitForUnresponsiveLocation)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    MakeCopies(nas, data, 1, 3);
+    std::filesystem::remove(data.Path() / L"folders.txt"); // 一覧にないフォルダーを、改めて開く
+    nas.state->folderStuck = nas.state->pageStuck = true;
+    Local app(WithCopies(nas, data));
+    CHECK(app.Until([&] { return app.window.Copies()->Idle(); }));
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    app.Key(VK_END);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"複製を表示し、保存場所を確認中"; }));
+    app.Key(VK_F5); // 確認中でも、再読み込みを求めたらすぐに知らせる
+    CHECK(app.Until([&] { return NoticeButton(app.window, IDC_CANCEL_LOADING) != nullptr; }));
+    nas.state->folderStuck = nas.state->pageStuck = false;
+    SetEvent(nas.state->release);
+    CHECK(app.Until([&] { return !app.window.Folders().At(0).fromCopy && !app.window.Notices().Visible(); }));
+    CHECK(app.Shows("3.jpg"));
+}
+
+TEST(UpdatedSourceReplacesShownCopy)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    MakeCopies(nas, data, 1, 3);
+    nas.album.root.Write(L"1\\1.jpg", MakeJpeg(900, 300));
+    std::filesystem::remove(nas.album.Path(1) + L"\\2.jpg");
+    Local app(WithCopies(nas, data));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 1; }));
+    app.Key(VK_RETURN);
+    CHECK(app.Until([&] { return app.window.State().Position().Count() == 2 && app.Shows("1.jpg"); }));
+    CHECK(app.Until([&] { return app.window.FindImage(0) && app.window.FindImage(0)->sourceSize == iv::Size{900, 300}; }));
+    CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Copies()->Count() == 2; })); // 古い複製は残さない
+}
+
+TEST(StorageProblemsAreShownInStrip)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    const auto space = std::make_shared<std::atomic<uint64_t>>(1ull << 30);
+    options.copies.freeSpace = [space](const std::wstring&) { return std::optional<uint64_t>(space->load()); };
+    options.copies.retryInterval = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        app.window.OpenFolders(nas.Paths(1));
+        CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(app.window) == L"ディスクの空きが少ないため、複製を停止中"; }));
+        app.Key(VK_F11);
+        CHECK(app.Until([&] { return !app.window.Notices().Visible(); })); // 全画面では、見るのを妨げない
+        app.Key(VK_ESCAPE);
+        CHECK(app.Until([&] { return app.window.Notices().Visible(); }));
+        *space = 100ull << 30;
+        CHECK(app.Until([&] { return !app.window.Notices().Visible(); }));
+    }
+    data.Write(L"file", std::vector<uint8_t>(1));
+    options.copies.folder = (data.Path() / L"file" / L"copies").wstring(); // フォルダーを作れない
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(app.window) == L"複製先を使えません"; }));
+}
+
+TEST(ExitAsksWhenListCannotBeSaved)
+{
+    const Album album(1);
+    const TempFolder data;
+    data.Write(L"folders.txt", std::vector<uint8_t>());
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    const auto asked = std::make_shared<int>(0);
+    const auto answer = std::make_shared<bool>(false);
+    options.confirmExit = [=](HWND) { ++*asked; return *answer; };
+    Local app(options);
+    CHECK(app.Until([&] { return std::filesystem::exists(data.Path() / L"folders.damaged.txt") || !std::filesystem::exists(data.Path() / L"folders.txt"); }));
+    app.window.OpenFolder(album.Path(1));
+    const auto file = data.Path() / L"folders.txt";
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && std::filesystem::exists(file); }));
+    iv::UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    app.window.ShowList();
+    app.window.RemoveFolder(0);
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"フォルダーの一覧を保存できません。自動で再試行します"; }));
+    const HWND window = app.window.Handle();
+    SendMessageW(window, WM_CLOSE, 0, 0);
+    CHECK(*asked == 1 && IsWindow(window)); // 取り消したら、そのまま使える
+    lock = {};
+    SendMessageW(window, WM_CLOSE, 0, 0);
+    CHECK(*asked == 1 && !IsWindow(window)); // 保存できるようになったら、尋ねずに終わる
+}
+
+TEST(ExitDialogLeavesWithoutSaving)
+{
+    const Album album(2);
+    const TempFolder data;
+    const Automation automation;
+    const App app(IV_APP_PATH, data);
+    app.Drop(album.Path(1));
+    const auto file = data.Path() / L"folders.txt";
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg" && std::filesystem::exists(file); }));
+    const iv::UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    app.Drop(album.Path(2));
+    const HWND strip = FindWindowExW(app.Main(), nullptr, L"ImageViewerNotice", nullptr);
+    CHECK(strip != nullptr);
+    CHECK(WaitUntil([&] { return IsWindowVisible(strip) != FALSE; }));
+    PostMessageW(app.Main(), WM_CLOSE, 0, 0);
+    HWND dialog = nullptr;
+    CHECK(WaitUntil([&] {
+        while ((dialog = FindWindowExW(nullptr, dialog, L"#32770", nullptr)) != nullptr) {
+            DWORD id = 0;
+            GetWindowThreadProcessId(dialog, &id);
+            if (id == app.ProcessId() && IsWindowVisible(dialog)) return true;
+        }
+        return false;
+    }));
+    CHECK(automation.Find(dialog, L"再試行") != nullptr);
+    CHECK(WaitUntil([&] { // 出た直後の画面には、押しても届かないことがある
+        automation.Press(dialog, L"保存せずに終了");
+        return WaitForSingleObject(app.Process(), 1000) == WAIT_OBJECT_0;
+    }));
+}

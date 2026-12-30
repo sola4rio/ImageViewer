@@ -27,6 +27,7 @@ namespace {
 constexpr int kMaxDecodeThreads = 8;
 // ワーカーが、確保の失敗を気にせずに追加できる件数。計画の件数より十分に大きい。
 constexpr size_t kReserved = kMaxPlanItems * 4;
+constexpr int kCopyReads = 4; // 複製を同時に読む数
 constexpr int kMaxMemoryFailures = 4; // 同じページで続けて失敗したら、あきらめる
 
 int DefaultDecodeThreads()
@@ -71,6 +72,9 @@ struct Preloader::Session {
     struct File {
         FileBytes bytes;
         Charge charge;
+        bool copy = false; // 手元の複製から読んだ
+        Size original;     // 縮小版なら、元の大きさ
+        Size pixels;       // 縮小版なら、その大きさ
     };
     struct Picture {
         Image image;
@@ -84,6 +88,9 @@ struct Preloader::Session {
         bool reading = false, decoding = false;
         int memoryFailures = 0;
         LoadError error = LoadError::None;
+        bool hasCopy = false, needOriginal = false; // 複製がある。縮小版では足りないので、保存場所から読む
+
+        bool UseCopy() const { return hasCopy && !needOriginal; }
     };
     enum class Work { Read, Decode };
 
@@ -101,8 +108,9 @@ struct Preloader::Session {
         PageList pages;
         std::shared_ptr<Connection> connection;
         std::shared_ptr<std::vector<Entry>> entries; // 外したら null
+        FindCopyFunction findCopy; // 複製しないなら空
         std::stop_source stop;
-        size_t reading = 0, decoding = 0; // 処理中の件数
+        size_t reading = 0, copying = 0, decoding = 0; // 処理中の件数。reading は保存場所から、copying は複製から読む分
         size_t replaced = 0; // 外したときに、代わりを用意した読み込みスレッドの数
     };
     struct Ref {
@@ -122,6 +130,7 @@ struct Preloader::Session {
     std::condition_variable wake, reap, finished;
     std::vector<std::shared_ptr<Folder>> folders;
     std::vector<std::shared_ptr<Connection>> connections;
+    std::shared_ptr<Connection> copies; // 複製を読むスレッドの組。保存場所の応答を待たない
     std::vector<Ref> order;  // 計画の優先順
     bool hasCurrent = false; // 計画の先頭が、表示中のページ
     size_t firstPending = 0; // これより前は完了している
@@ -155,7 +164,7 @@ struct Preloader::Session {
     // 接続先が使えないので、読むのを見合わせている
     bool Blocked(const Ref& ref, bool current) const
     {
-        return !current && ref.folder->connection->error != LoadError::None && !ref.Get().file;
+        return !current && ref.folder->connection->error != LoadError::None && !ref.Get().file && !ref.Get().UseCopy();
     }
 
     bool PictureReady(const Entry& e, bool current) const
@@ -183,7 +192,8 @@ struct Preloader::Session {
             const Entry& e = ref.Get();
             const bool current = IsCurrent(i);
             if (Complete(e, current) || Blocked(ref, current)) continue;
-            const bool mine = work == Work::Decode || ref.folder->connection.get() == connection;
+            // 展開は、保存場所の応答を待っているだけなら、複製から読んだほかのページを先に進める
+            const bool mine = work == Work::Decode ? e.file || e.UseCopy() || !ref.folder->findCopy : (e.UseCopy() ? copies : ref.folder->connection).get() == connection;
             const bool unread = !e.file && !e.reading && !e.decoding;
             const bool eligible = work == Work::Read ? mine && unread : e.file && !e.decoding && e.wantDecode && !PictureReady(e, current);
             if (eligible) {
@@ -235,6 +245,7 @@ struct Preloader::Session {
     {
         if (!e.wantDecode) Discard(e.picture);
         if (!e.wantFile && !e.wantDecode) Discard(e.file);
+        if (!e.file && !e.picture) e.needOriginal = false;
     }
     void OnFailure(const Ref& ref, LoadError error)
     {
@@ -260,7 +271,7 @@ struct Preloader::Session {
         firstPending = 0;
         std::erase(folders, folder);
         folder->stop.request_stop();
-        reading -= folder->reading;
+        reading -= folder->reading + folder->copying;
         decoding -= folder->decoding;
         Discard(folder->entries);
 
@@ -309,49 +320,71 @@ struct Preloader::Session {
     bool Read(const Ref& ref, std::unique_lock<std::mutex>& lock)
     {
         const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id); // 途中で外されても残す
-        if (folder->connection->error == LoadError::Authentication) return OnFailure(ref, LoadError::Authentication), true;
+        const bool copy = ref.Get().UseCopy();
+        if (!copy && folder->connection->error == LoadError::Authentication) return OnFailure(ref, LoadError::Authentication), true;
         ref.Get().reading = true;
         ++reading;
-        ++folder->reading;
+        ++(copy ? folder->copying : folder->reading);
+        const std::shared_ptr<const std::vector<PageInfo>> pages = folder->pages;
+        const PageInfo& info = (*pages)[ref.page];
         std::shared_ptr<const File> file;
         Size source;
         LoadError error = LoadError::None;
         {
-            Charge charge(meter, ref.Info().bytes); // 確保する前に数える
+            Charge charge(meter, info.bytes); // 確保する前に数える
             lock.unlock();
             error = Guard([&] {
-                FileBytes bytes = functions.read(JoinPath(folder->path, ToWide(ref.Info().name)), folder->stop.get_token());
-                source = functions.measure(bytes);
-                file = std::make_shared<const File>(std::move(bytes), std::move(charge));
+                Copy data;
+                if (copy) data = functions.readCopy(folder->path, info, folder->stop.get_token());
+                else data.bytes = functions.read(JoinPath(folder->path, ToWide(info.name)), folder->stop.get_token());
+                const Size pixels = functions.measure(data.bytes);
+                const bool shrunk = data.original.width != 0;
+                source = shrunk ? data.original : pixels;
+                file = std::make_shared<const File>(std::move(data.bytes), std::move(charge), copy, data.original, shrunk ? pixels : Size{});
             });
+            if (copy && error != LoadError::None && error != LoadError::OutOfMemory && !folder->stop.stop_requested()) functions.badCopy(folder->path, info);
         }
         lock.lock();
         if (!folder->entries) {
             Discard(file);
-            if (folder->replaced == 0) return true;
+            if (copy || folder->replaced == 0) return true;
             --folder->replaced;
             return false;
         }
         --reading;
-        --folder->reading;
+        --(copy ? folder->copying : folder->reading);
         Entry& e = ref.Get();
         e.reading = false;
         if (closed) return true;
+        if (copy && error != LoadError::None && error != LoadError::OutOfMemory) {
+            e.hasCopy = false; // 保存場所から読み直す
+            return true;
+        }
         if (error != LoadError::None) return OnFailure(ref, error), true;
-        folder->connection->error = LoadError::None;
+        if (!copy) folder->connection->error = LoadError::None;
         if (e.source != source) {
             e.source = source;
             Post({Event::Kind::Measured, ref.Key(), source});
         }
+        const std::shared_ptr<const FileBytes> bytes(file, &file->bytes);
         e.file = std::move(file);
         DropUnwanted(e);
+        if (!copy && folder->findCopy && functions.loaded) {
+            lock.unlock();
+            wake.notify_all();
+            Guard([&] { functions.loaded(folder->path, info, bytes); }); // 複製できなくても、表示には影響しない
+            lock.lock();
+        }
         return true;
     }
 
     void Decode(const Ref& ref, std::unique_lock<std::mutex>& lock)
     {
         const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id);
-        const Size target = DecodeTarget(ref.Get().source, area, ref.Get().wantReduced);
+        const Size wanted = DecodeTarget(ref.Get().source, area, ref.Get().wantReduced), pixels = ref.Get().file->pixels;
+        // 縮小版では足りない。先に表示し、元の画像を読んで差し替える(docs/behavior.md 7.4)。
+        const bool tooSmall = pixels.width && (pixels.width < wanted.width || pixels.height < wanted.height);
+        const Size target = tooSmall ? pixels : wanted;
         ref.Get().decoding = true;
         ++decoding;
         ++folder->decoding;
@@ -361,7 +394,12 @@ struct Preloader::Session {
         {
             Charge charge(meter, DecodedBytes(target));
             lock.unlock();
-            error = Guard([&] { picture = std::make_shared<const Picture>(functions.decode(file->bytes, target), std::move(charge)); });
+            error = Guard([&] {
+                Image image = functions.decode(file->bytes, target);
+                if (file->original.width) image.sourceSize = file->original;
+                picture = std::make_shared<const Picture>(std::move(image), std::move(charge));
+            });
+            if (file->copy && error != LoadError::None && error != LoadError::OutOfMemory) functions.badCopy(folder->path, (*folder->pages)[ref.page]);
         }
         lock.lock();
         if (!folder->entries) {
@@ -374,16 +412,25 @@ struct Preloader::Session {
         Entry& e = ref.Get();
         e.decoding = false;
         if (closed) return;
+        if (file->copy && error != LoadError::None && error != LoadError::OutOfMemory) {
+            e.hasCopy = false; // 複製が壊れていた。保存場所から読み直す
+            Discard(e.file);
+            return;
+        }
         if (error != LoadError::None) return OnFailure(ref, error);
         e.memoryFailures = 0;
         // 展開中に大きさや計画が変わっていても、ほかに何もなければ、とりあえず使う。
-        const bool useful = target == DecodeTarget(e.source, area, e.wantReduced) || !e.picture;
+        const bool useful = target == DecodeTarget(e.source, area, e.wantReduced) || !e.picture || (tooSmall && target.width > e.picture->image.size.width);
         if (e.wantDecode && useful) {
             Discard(e.picture);
             e.picture = std::move(picture);
             Post({Event::Kind::Decoded, ref.Key()});
         } else {
             Discard(picture);
+        }
+        if (tooSmall) {
+            e.needOriginal = true;
+            Discard(e.file);
         }
         if (!e.wantFile && PictureReady(e, !order.empty() && IsCurrent(ref))) Discard(e.file);
         DropUnwanted(e);
@@ -531,6 +578,7 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
     folder->entries = std::make_shared<std::vector<Session::Entry>>(pages->size());
     folder->pages = std::move(pages);
     const std::wstring name = ConnectionName(path);
+    if (functions_.copies) folder->findCopy = functions_.copies(path);
     folder->path = std::move(path);
 
     Session& s = *session_;
@@ -544,6 +592,7 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
             to.file = from.file;
             to.picture = from.picture;
             to.source = from.source;
+            to.needOriginal = from.needOriginal;
             to.wantFile = from.wantFile;
             to.wantDecode = from.wantDecode;
             to.wantReduced = from.wantReduced;
@@ -556,6 +605,11 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
     const auto existing = std::ranges::find(s.connections, name, &Session::Connection::name);
     if (existing != s.connections.end()) {
         folder->connection = *existing;
+        try {
+            for (int& count = folder->connection->threads; count < readThreads; ++count) Session::Start(session_, Session::Work::Read, folder->connection);
+        } catch (const std::system_error& e) { // 今あるスレッドで続ける
+            LogFailure(e.what(), 0);
+        }
     } else {
         folder->connection = std::make_shared<Session::Connection>(name);
         folder->connection->threads = std::max(1, readThreads);
@@ -567,6 +621,17 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
             s.connections.pop_back();
             s.wake.notify_all();
             throw;
+        }
+    }
+    if (folder->findCopy && !s.copies) {
+        auto copies = std::make_shared<Session::Connection>();
+        try {
+            for (int i = 0; i < kCopyReads; ++i) {
+                Session::Start(session_, Session::Work::Read, copies);
+                s.copies = copies;
+            }
+        } catch (const std::system_error& e) { // 1つでも始められれば使う
+            LogFailure(e.what(), 0);
         }
     }
     folder->connection->error = LoadError::None;
@@ -604,6 +669,7 @@ void Preloader::SetPlan(const Plan& plan, const std::vector<uint64_t>& ids, Size
             e.wantDecode = item.decode;
             e.wantFile = item.keepFile;
             e.wantReduced = item.reduced;
+            if (!e.hasCopy && !e.file && !e.picture && !e.reading && folder->findCopy && s.copies) e.hasCopy = folder->findCopy((*folder->pages)[item.page]);
             if (limit > s.limit && e.error == LoadError::OutOfMemory) { // 余裕が戻ったので、もう一度試す
                 e.error = LoadError::None;
                 e.memoryFailures = 0;
@@ -692,6 +758,7 @@ std::shared_ptr<const FileBytes> Preloader::FindFile(PageKey key) const
     if (!session_) return nullptr;
     const std::scoped_lock lock(session_->mutex);
     const Session::Entry* e = session_->FindEntry(key);
+    if (e && e->file && e->file->original.width) return nullptr; // 縮小版は、拡大に使えない
     return e && e->file ? std::shared_ptr<const FileBytes>(e->file, &e->file->bytes) : nullptr;
 }
 

@@ -6,6 +6,7 @@
 #include "core/notice.h"
 #include "core/reload_queue.h"
 #include "core/viewer_state.h"
+#include "platform/copy_store.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
 #include "platform/sign_in.h"
@@ -37,6 +38,8 @@ public:
         PageLoader::ReadFolderFunction readFolder = ReadFolder;
         Preloader::Functions pageFunctions;
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
+        CopyStore::Options copies; // folder が空なら複製しない
+        std::function<bool(HWND)> confirmExit; // 保存できないまま終了するか。空なら確認画面を出す
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -67,6 +70,7 @@ public:
     ImageView::ImagePtr FindImage(size_t page) const;
     // 計画の作り直しも先読みも残っていない
     bool Settled() const { return !replanTimer_ && arrived_.empty() && batches_.empty() && reloads_.Count() == 0 && preloader_->Idle(); }
+    const CopyStore* Copies() const { return copies_.get(); }
     uint64_t MemoryLimit() const { return budget_.Limit(); }
 
 private:
@@ -91,6 +95,10 @@ private:
     void OnSignedIn();
     void OnDeviceChange(WPARAM event, LPARAM data);
     void OnStateLoaded();
+    void OnCopies();
+    void ShowCopy(size_t index);
+    void RememberListing(const LoadedFolder& folder);
+    bool ConfirmExit();
     void OnThumbnails();
     void OnDpiChanged(const RECT& suggested);
     void ChooseFolder();
@@ -168,6 +176,8 @@ private:
     std::unique_ptr<PageLoader> loader_;
     std::unique_ptr<Preloader> preloader_;
     std::unique_ptr<ThumbnailCache> thumbnails_;
+    std::unique_ptr<CopyStore> copies_; // 複製しないときは null
+    std::function<bool(HWND)> confirmExit_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;
@@ -191,6 +201,8 @@ private:
     bool loadingShown_ = false; // 「読み込み中」を表示している
     bool waiting_ = false, slow_ = false; // 読み込みを待っている。長い間、応答がない
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
+    bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
+    bool exiting_ = false; // 終了の確認画面を出している
     bool retryTimer_ = false;
     int pageFailures_ = 0; // 表示中のページを、自動で読み直した回数
     bool replanTimer_ = false;

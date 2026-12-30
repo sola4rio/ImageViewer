@@ -312,11 +312,14 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
     if (tile.picture) {
         DrawPicture(dc, area, *tile.picture);
         if (!tile.message.empty()) { // 前の内容を表示している
+            const std::wstring& mark = tile.badge;
             const int size = ScaleForDpi(kBadgeSize, GetDpiForWindow(hwnd_));
-            RECT badge{area.right - size, area.top, area.right, area.top + size};
+            SIZE text{};
+            GetTextExtentPoint32W(dc, mark.c_str(), static_cast<int>(mark.size()), &text);
+            RECT badge{area.right - std::max<LONG>(size, text.cx + size / 2), area.top, area.right, area.top + size};
             Fill(dc, badge, palette.button);
             SetTextColor(dc, palette.buttonText);
-            DrawTextW(dc, L"!", 1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(dc, mark.c_str(), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SetTextColor(dc, selected ? palette.selectedText : palette.text);
         }
     } else if (!tile.message.empty()) {
