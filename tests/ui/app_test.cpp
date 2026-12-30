@@ -4,7 +4,22 @@
 #include "test.h"
 #include "ui/main_window.h"
 
+#include <cstdlib>
 #include <functional>
+#include <new>
+
+// 確保の失敗を再現する。0 になった確保を1回だけ失敗させる。負なら何もしない。
+// 16 バイト以下は除く。Debug の標準ライブラリが、例外を出せない場所で使うため。
+static thread_local int g_allocationsUntilFailure = -1;
+
+void* operator new(size_t size)
+{
+    if (size > 16 && g_allocationsUntilFailure >= 0 && g_allocationsUntilFailure-- == 0) throw std::bad_alloc();
+    if (void* memory = std::malloc(size ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
 
 using namespace iv::test;
 
@@ -197,6 +212,48 @@ TEST(RepeatedZoomReleasesDetail)
         CHECK(app.Until([&] { return view.UploadedBytes() <= pages; }));
     }
     CHECK(app.Until([&] { return app.window.Preload().UsedBytes() < 2 * detail; }));
+}
+
+// 不具合: メモリの枯渇中にキーを押すと、例外がメッセージループへ抜けてアプリが終了した
+TEST(AllocationFailureOnInputIsRecovered)
+{
+    const TempFolder folder;
+    FillFolder(folder);
+    Local app;
+    iv::ImageView& view = app.window.View();
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page && app.window.Preload().Idle(); }));
+
+    const auto survives = [](int failure, const auto& input) {
+        bool escaped = false;
+        g_allocationsUntilFailure = failure;
+        try {
+            input();
+        } catch (...) {
+            escaped = true;
+        }
+        const bool failed = g_allocationsUntilFailure < 0;
+        g_allocationsUntilFailure = -1;
+        CHECK(!escaped);
+        return failed;
+    };
+    int injected = 0;
+    for (int i = 0; i < 40; ++i) {
+        const size_t target = i % 2 ? 0 : 1;
+        injected += survives(i / 2, [&] { app.window.PreTranslate({view.Handle(), WM_KEYDOWN, WPARAM(target ? VK_RIGHT : VK_LEFT), 1}); });
+        CHECK(app.Until([&] {
+            wchar_t text[20]{};
+            GetWindowTextW(view.Handle(), text, 20);
+            return app.window.State().Position().Index() == target && app.window.State().CurrentScreen() == iv::Screen::Page &&
+                   std::wstring(text) == (target ? L"2.png" : L"1.jpg");
+        }));
+    }
+    for (int i = 0; i < 20; ++i) {
+        injected += survives(i, [&] { SendMessageW(view.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, 4 * WHEEL_DELTA), 0); });
+        CHECK(app.Until([&] { return view.ZoomState().Percent() == 400 && !view.WantedDetail(); }));
+        view.ZoomBy(-10);
+    }
+    CHECK(injected > 10); // 失敗を実際に起こせている
 }
 
 TEST(ResizeRedecodesForNewSize)

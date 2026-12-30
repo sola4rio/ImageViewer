@@ -27,6 +27,8 @@ constexpr UINT_PTR kMeasuredTimer = 4; // 画像の大きさの反映を、100ms
 constexpr UINT kMeasuredDelayMs = 100;
 constexpr UINT_PTR kMemoryTimer = 5; // PC の空きメモリを確かめる
 constexpr UINT kMemoryIntervalMs = 1000;
+constexpr UINT_PTR kRecoverTimer = 6; // メモリの確保に失敗して途中で止まった処理を、やり直す
+constexpr UINT kRecoverDelayMs = 100;
 constexpr size_t kNearDistance = 2; // GPU へ転送しておく前後の枚数
 constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr SIZE kInitialSize{1024, 768}; // 96 DPI 基準
@@ -85,6 +87,55 @@ MainWindow::~MainWindow() = default;
 
 std::optional<LRESULT> MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
+    try {
+        return HandleMessage(message, wParam, lParam);
+    } catch (const std::bad_alloc&) {
+        OnOutOfMemory();
+        return 0;
+    }
+}
+
+// メッセージループから直接呼ばれるので、例外を外へ出すとアプリが終了する。
+bool MainWindow::PreTranslate(const MSG& message)
+{
+    try {
+        return HandleKey(message);
+    } catch (const std::bad_alloc&) {
+        OnOutOfMemory();
+    } catch (const std::exception& e) {
+        LogFailure(e.what(), 0);
+    }
+    return true;
+}
+
+void MainWindow::OnOutOfMemory() noexcept
+{
+    LogFailure("MainWindow: out of memory", ERROR_NOT_ENOUGH_MEMORY);
+    budget_.ReduceAfterFailure();
+    SetTimer(hwnd_, kRecoverTimer, kRecoverDelayMs, nullptr);
+}
+
+// どこで止まったかによらず、今の状態に画面と計画を合わせ直す。再び失敗したら、OnOutOfMemory が次の機会を作る。
+void MainWindow::Recover()
+{
+    UpdateBar();
+    if (folders_.empty()) {
+        if (state_.CurrentScreen() == Screen::Error) ShowState();
+        return;
+    }
+    OnPreloaded();
+    if (state_.CurrentScreen() == Screen::Loading) {
+        StartPage();
+    } else {
+        if (state_.CurrentScreen() == Screen::Page) ShowPage();
+        else ShowState();
+        Replan();
+    }
+    RequestDetail();
+}
+
+std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
+{
     switch (message) {
     case kLoadedMessage: OnLoaded(); return 0;
     case kPreloadedMessage: OnPreloaded(); return 0;
@@ -136,7 +187,7 @@ std::optional<LRESULT> MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM
     }
 }
 
-bool MainWindow::PreTranslate(const MSG& message)
+bool MainWindow::HandleKey(const MSG& message)
 {
     if (message.message != WM_KEYDOWN || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
@@ -227,8 +278,15 @@ void MainWindow::OpenFolder(const std::wstring& path)
     folders_.clear();
     sources_.clear();
     planReduced_ = false;
-    loader_->OpenFolder(state_.BeginOpen(ToUtf8(path)), path);
-    ShowPageSoon();
+    const uint64_t request = state_.BeginOpen(ToUtf8(path));
+    try {
+        loader_->OpenFolder(request, path);
+        ShowPageSoon();
+    } catch (const std::exception& e) { // メモリかスレッドが足りない
+        LogFailure(e.what(), 0);
+        state_.FinishOpen(request, LoadError::OutOfMemory, nullptr);
+        ShowState();
+    }
     const std::wstring trimmed = path.ends_with(L'\\') ? path.substr(0, path.size() - 1) : path;
     SetWindowTextW(hwnd_, (trimmed.substr(trimmed.rfind(L'\\') + 1) + L" - " + LoadText(IDS_APP_NAME)).c_str());
     UpdateBar();
@@ -243,12 +301,21 @@ void MainWindow::OnLoaded()
             ShowState();
             continue;
         }
-        PlanFolder plan;
-        plan.pages.reserve(folder.pages->size());
-        for (const PageInfo& page : *folder.pages) plan.pages.push_back({page.bytes, 0, page.notDownloaded});
-        folders_.assign(1, std::move(plan));
-        sources_.assign(folder.pages->size(), Size{});
-        preloader_->SetFolder(ToWide(state_.Folder()), folder.pages, folder.readConcurrency);
+        try {
+            PlanFolder plan;
+            plan.pages.reserve(folder.pages->size());
+            for (const PageInfo& page : *folder.pages) plan.pages.push_back({page.bytes, 0, page.notDownloaded});
+            sources_.assign(folder.pages->size(), Size{});
+            preloader_->SetFolder(ToWide(state_.Folder()), folder.pages, folder.readConcurrency);
+            folders_.assign(1, std::move(plan));
+        } catch (const std::exception& e) { // メモリかスレッドが足りない。開き直せるように、理由を示す
+            LogFailure(e.what(), 0);
+            preloader_->Clear();
+            folders_.clear();
+            state_.FinishPage(state_.BeginPage(), LoadError::OutOfMemory);
+            ShowState();
+            continue;
+        }
         settled_ = true;
         StartPage();
     }
@@ -307,6 +374,9 @@ void MainWindow::OnTimer(UINT_PTR timer)
         Replan();
     } else if (timer == kMemoryTimer) {
         WatchMemory();
+    } else if (timer == kRecoverTimer) {
+        KillTimer(hwnd_, kRecoverTimer);
+        Recover();
     } else if (timer == kFullscreenTimer && beforeFullscreen_) {
         POINT cursor{};
         RECT window{};
@@ -430,11 +500,12 @@ void MainWindow::RequestDetail()
     if (!wanted) {
         detailRequest_ = 0;
     } else if (!detailRequest_ || detailSize_ != *wanted) {
-        detailSize_ = *wanted;
-        detailRequest_ = ++lastDetailRequest_;
+        const uint64_t request = ++lastDetailRequest_;
         const size_t page = state_.Position().Index();
-        loader_->RequestPages({{detailRequest_, JoinPath(ToWide(state_.Folder()), ToWide(state_.PageName())), *wanted,
+        loader_->RequestPages({{request, JoinPath(ToWide(state_.Folder()), ToWide(state_.PageName())), *wanted,
                                 preloader_->FindFile(page)}});
+        detailSize_ = *wanted; // 要求が失敗したら、次の機会にやり直す
+        detailRequest_ = request;
     }
     UpdateDetailCost();
 }

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <map>
+#include <new>
 #include <stdexcept>
 
 using Microsoft::WRL::ComPtr;
@@ -338,6 +339,8 @@ void ImageView::Paint()
     } catch (const GraphicsFailure&) {
         // デバイスが失われたか、作れなかった。少し待って作り直す。
         SimulateDeviceLoss();
+    } catch (const std::bad_alloc&) {
+        SetTimer(hwnd_, kRestoreTimer, kRestoreIntervalMs, nullptr); // 少し待って描き直す
     }
 }
 

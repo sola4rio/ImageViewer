@@ -133,6 +133,23 @@ TEST(ReleasedFileIsReturnedToSystem)
     }
 }
 
+// メモリが枯渇すると、例外を処理するためのスタックも広げられず、捕まえる前に異常終了した
+TEST(ThreadStackIsCommittedUpFront)
+{
+    size_t committed = 0;
+    std::thread([&committed] {
+        char here = 0;
+        MEMORY_BASIC_INFORMATION info{};
+        if (!VirtualQuery(&here, &info, sizeof info)) return;
+        // 予約した範囲の下端から、使える状態の領域が始まる所を探す
+        const char* page = static_cast<const char*>(info.AllocationBase);
+        while (page < &here && VirtualQuery(page, &info, sizeof info) && (info.State != MEM_COMMIT || (info.Protect & PAGE_GUARD)))
+            page = static_cast<const char*>(info.BaseAddress) + info.RegionSize;
+        committed = static_cast<size_t>(&here - page);
+    }).join();
+    CHECK(committed >= 128 * 1024);
+}
+
 TEST(NewPlanReleasesOldPages)
 {
     Preloader p(kIgnore, Fake(), 4);

@@ -41,6 +41,10 @@ private:
     friend class Window<MainWindow>;
 
     std::optional<LRESULT> OnMessage(UINT message, WPARAM wParam, LPARAM lParam);
+    std::optional<LRESULT> HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
+    bool HandleKey(const MSG& message);
+    void OnOutOfMemory() noexcept;
+    void Recover();
     void OnCommand(int command);
     void OnTimer(UINT_PTR timer);
     void OnDrop(WPARAM drop);
