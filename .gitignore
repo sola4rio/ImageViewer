@@ -1,0 +1,15 @@
+/build/
+/.vs/
+/testdata/
+*.user
+
+# 署名鍵と証明書
+*.pfx
+*.p12
+*.key
+*.cer
+
+# 個人情報を含みうる解析ファイル
+*.etl
+*.diagsession
+*.dmp

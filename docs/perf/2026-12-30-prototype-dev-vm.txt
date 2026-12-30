@@ -1,0 +1,69 @@
+date: 2026-12-30 14:39
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor          
+ram: 12.6 GB, free 4.2 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 1920x1080
+--- read (B5)
+test,detail,threads,count,median_ms,p95_ms,max_ms,per_second,mb_per_second
+read,uncached,1,500,4.09,5.04,6.70,239.5,242.4
+read,uncached,2,500,0.94,1.21,1.47,2077.7,2102.5
+read,uncached,4,500,1.00,1.39,1.88,3855.0,3901.1
+read,uncached,8,500,1.32,2.04,2.85,5701.9,5770.1
+--- decode (B2, B4)
+test,detail,threads,count,median_ms,p95_ms,max_ms,per_second,mb_per_second
+decode,jpg-reduced-fhd,1,100,12.74,18.60,21.52,70.0,0.0
+decode,jpg-reduced-fhd,16,300,19.99,34.70,51.03,793.9,0.0
+decode,jpg-full-fhd,1,100,15.85,31.60,34.21,44.3,0.0
+decode,jpg-full-fhd,16,300,36.07,55.51,83.48,461.8,0.0
+decode,jpg-reduced-4k,1,100,20.60,35.93,38.11,38.8,0.0
+decode,jpg-reduced-4k,16,300,36.13,59.27,70.34,430.9,0.0
+decode,jpg-full-4k,1,100,21.54,40.41,44.63,34.9,0.0
+decode,jpg-full-4k,16,300,49.75,84.07,107.63,333.2,0.0
+--- pdf (B6)
+test,detail,threads,count,median_ms,p95_ms,max_ms,per_second,mb_per_second
+pdf,fhd,1,30,29.20,32.04,58.73,33.1,0.0
+pdf,4k,1,30,43.57,46.79,57.40,22.5,0.0
+pdf,fhd,4,30,105.79,115.53,121.00,36.4,0.0
+pdf,4k,4,30,153.83,170.62,179.46,25.1,0.0
+--- flip 1920x1080
+adapter: Microsoft Basic Render Driver
+driver hardware, budget 1536 MB, view 1920x1080, folders 1
+preload finished in 276 ms
+after preload: private 953 MB (decoded 442, raw 483, other 28), gpu 0 MB, gdi 7, user 28, handles 293, oom 0
+after test: private 989 MB (decoded 436, raw 483, other 70), gpu 0 MB, gdi 7, user 28, handles 293, oom 0
+flip: n=200 latency median 0.4 p95 0.7 max 1.0 ms | image shown p95 0.7 max 1.0 ms | loading shown 0, skipped 0, failures 0
+--- holdcold 1920x1080
+adapter: Microsoft Basic Render Driver
+driver hardware, budget 1536 MB, view 1920x1080, folders 1
+after preload: private 299 MB (decoded 112, raw 25, other 161), gpu 0 MB, gdi 7, user 30, handles 293, oom 0
+after test: private 977 MB (decoded 439, raw 483, other 56), gpu 0 MB, gdi 7, user 28, handles 293, oom 0
+holdcold: n=499 latency median 0.4 p95 0.8 max 29.1 ms | image shown p95 0.8 max 29.1 ms | loading shown 0, skipped 0, failures 0
+--- folders 1920x1080
+adapter: Microsoft Basic Render Driver
+driver hardware, budget 1536 MB, view 1920x1080, folders 40
+preload finished in 145 ms
+after preload: private 1110 MB (decoded 495, raw 576, other 40), gpu 0 MB, gdi 7, user 29, handles 293, oom 0
+after test: private 675 MB (decoded 237, raw 65, other 373), gpu 0 MB, gdi 7, user 28, handles 295, oom 0
+folders: n=234 latency median 0.4 p95 1.9 max 24.9 ms | image shown p95 1.9 max 24.9 ms | loading shown 0, skipped 0, failures 0
+--- flip 3840x2160
+adapter: Microsoft Basic Render Driver
+driver hardware, budget 1536 MB, view 3840x2160, folders 1
+preload finished in 0 ms
+after preload: private 976 MB (decoded 436, raw 483, other 58), gpu 0 MB, gdi 7, user 30, handles 291, oom 0
+after test: private 1097 MB (decoded 412, raw 483, other 202), gpu 0 MB, gdi 7, user 28, handles 293, oom 0
+flip: n=200 latency median 0.5 p95 0.7 max 0.9 ms | image shown p95 0.7 max 0.9 ms | loading shown 0, skipped 0, failures 0
+--- holdcold 3840x2160
+adapter: Microsoft Basic Render Driver
+driver hardware, budget 1536 MB, view 3840x2160, folders 1
+after preload: private 1001 MB (decoded 436, raw 483, other 83), gpu 0 MB, gdi 7, user 30, handles 293, oom 0
+after test: private 1098 MB (decoded 436, raw 483, other 179), gpu 0 MB, gdi 7, user 28, handles 294, oom 0
+holdcold: n=499 latency median 0.5 p95 0.8 max 31.1 ms | image shown p95 0.8 max 31.1 ms | loading shown 0, skipped 0, failures 0
+--- folders 3840x2160
+adapter: Microsoft Basic Render Driver
+driver hardware, budget 1536 MB, view 3840x2160, folders 40
+preload finished in 26 ms
+after preload: private 1187 MB (decoded 503, raw 576, other 109), gpu 0 MB, gdi 7, user 30, handles 293, oom 0
+after test: private 1257 MB (decoded 308, raw 89, other 859), gpu 0 MB, gdi 7, user 28, handles 302, oom 0
+folders: n=234 latency median 0.7 p95 7.9 max 31.3 ms | image shown p95 7.9 max 31.3 ms | loading shown 0, skipped 0, failures 0
+finished, failed steps: 0
