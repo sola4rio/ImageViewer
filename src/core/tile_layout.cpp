@@ -5,7 +5,7 @@
 namespace iv {
 
 namespace {
-constexpr uint32_t kPerSide = 4;
+constexpr uint32_t kColumns = 4;
 constexpr int kMinimumWidth = 96, kMinimumHeight = 72, kMargin = 6, kCaption = 22; // 96 DPI 基準
 }
 
@@ -16,9 +16,9 @@ TileLayout LayOutTiles(Size area, uint32_t scrollBarWidth, unsigned dpi)
     const uint32_t width = area.width > scrollBarWidth ? area.width - scrollBarWidth : 0;
 
     TileLayout layout;
-    layout.columns = std::clamp(width / minimumWidth, 1u, kPerSide);
+    layout.columns = std::clamp(width / minimumWidth, 1u, kColumns);
     layout.cell.width = std::max(minimumWidth, width / static_cast<uint32_t>(layout.columns));
-    layout.cell.height = std::max(minimumHeight, area.height / kPerSide);
+    layout.cell.height = std::max(minimumHeight, area.height / static_cast<uint32_t>(TileLayout::kRows));
     layout.margin = ScaleForDpi(kMargin, dpi);
     layout.caption = ScaleForDpi(kCaption, dpi);
     const auto inner = [&](uint32_t side, int used) {

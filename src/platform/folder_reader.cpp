@@ -7,6 +7,8 @@
 #include "platform/natural_order.h"
 #include "platform/win_error.h"
 
+#include <algorithm>
+
 namespace iv {
 
 std::wstring ExtendedPath(const std::wstring& path)
@@ -26,38 +28,82 @@ std::wstring JoinPath(const std::wstring& folder, const std::wstring& name)
     return folder.ends_with(L'\\') ? folder + name : folder + L'\\' + name;
 }
 
-std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop)
+namespace {
+
+// 中身を1件ずつ visit に渡す。
+template <class Visit>
+void ForEachEntry(const std::wstring& path, const std::stop_token& stop, Visit&& visit)
 {
     const auto fail = [&path](const char* api, DWORD code) {
         LogFailure(api, code);
         throw LoadFailure(ClassifyError(code, GetLocationKind(path)), api);
     };
 
-    std::vector<FileEntry> files;
-    {
-        const IoCancelScope cancel(stop);
-        if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadFolder: stopped");
-        WIN32_FIND_DATAW data;
-        const UniqueFind find(FindFirstFileExW(JoinPath(ExtendedPath(path), L"*").c_str(), FindExInfoBasic, &data,
-                                               FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
-        if (!find) {
-            const DWORD code = GetLastError();
-            if (code == ERROR_FILE_NOT_FOUND) return {}; // 空のドライブには「.」もない
-            fail("FindFirstFileExW", code);
-        }
-        do {
-            if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadFolder: stopped");
-            const bool directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            std::string name = ToUtf8(data.cFileName);
-            if (!directory && IsSupportedImage(name)) {
-                constexpr DWORD kRecall = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
-                const uint64_t bytes = uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
-                files.push_back({std::move(name), directory, bytes, (data.dwFileAttributes & kRecall) != 0});
-            }
-        } while (FindNextFileW(find.Get(), &data));
-        if (const DWORD code = GetLastError(); code != ERROR_NO_MORE_FILES) fail("FindNextFileW", code);
+    const IoCancelScope cancel(stop);
+    if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadFolder: stopped");
+    WIN32_FIND_DATAW data;
+    const UniqueFind find(FindFirstFileExW(JoinPath(ExtendedPath(path), L"*").c_str(), FindExInfoBasic, &data,
+                                           FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
+    if (!find) {
+        const DWORD code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND) return; // 空のドライブには「.」もない
+        fail("FindFirstFileExW", code);
     }
+    do {
+        if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadFolder: stopped");
+        visit(data);
+    } while (FindNextFileW(find.Get(), &data));
+    if (const DWORD code = GetLastError(); code != ERROR_NO_MORE_FILES) fail("FindNextFileW", code);
+}
+
+} // namespace
+
+std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop)
+{
+    std::vector<FileEntry> files;
+    ForEachEntry(path, stop, [&files](const WIN32_FIND_DATAW& data) {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return;
+        std::string name = ToUtf8(data.cFileName);
+        if (!IsSupportedImage(name)) return;
+        constexpr DWORD kRecall = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+        const uint64_t bytes = uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
+        files.push_back({std::move(name), false, bytes, (data.dwFileAttributes & kRecall) != 0});
+    });
     return BuildPageList(std::move(files), CompareNatural);
+}
+
+std::vector<std::wstring> ReadSubfolders(const std::wstring& path, const std::stop_token& stop)
+{
+    std::vector<std::string> names; // 比較のたびに変換しないよう、CompareNatural と同じ UTF-8 で持つ
+    ForEachEntry(path, stop, [&names](const WIN32_FIND_DATAW& data) {
+        const std::wstring_view name = data.cFileName;
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) && name != L"." && name != L"..")
+            names.push_back(ToUtf8(name));
+    });
+    std::ranges::sort(names, [](const std::string& a, const std::string& b) { return CompareNatural(a, b) < 0; });
+    std::vector<std::wstring> result;
+    result.reserve(names.size());
+    for (const std::string& name : names) result.push_back(ToWide(name));
+    return result;
+}
+
+std::string PathKey(std::string_view path)
+{
+    std::wstring key = ToWide(path);
+    if (key.starts_with(L"\\\\?\\UNC\\")) key = L"\\\\" + key.substr(8);
+    else if (key.starts_with(L"\\\\?\\")) key = key.substr(4);
+    while (key.size() > 1 && key.ends_with(L'\\')) key.pop_back();
+    CharLowerBuffW(key.data(), static_cast<DWORD>(key.size()));
+    return ToUtf8(key);
+}
+
+std::wstring FolderName(const std::wstring& path)
+{
+    std::wstring trimmed = path;
+    while (trimmed.size() > 1 && trimmed.ends_with(L'\\')) trimmed.pop_back();
+    const size_t slash = trimmed.rfind(L'\\');
+    if (slash == std::wstring::npos) return path;
+    return trimmed.substr(slash + 1);
 }
 
 } // namespace iv

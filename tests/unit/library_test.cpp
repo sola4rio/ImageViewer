@@ -8,9 +8,11 @@ using namespace iv;
 
 namespace {
 
-bool SameText(std::string_view a, std::string_view b)
+std::string Lower(std::string_view text)
 {
-    return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
+    std::string lower(text);
+    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower;
 }
 
 int Compare(std::string_view a, std::string_view b) { return a.compare(b); }
@@ -24,7 +26,7 @@ PageList Pages(const std::vector<std::string>& names)
 
 Library Make(const std::vector<std::string>& paths)
 {
-    Library library(SameText, Compare);
+    Library library(Lower, Compare);
     for (const std::string& path : paths) library.Add(path);
     return library;
 }
@@ -94,7 +96,7 @@ TEST(RepresentativeFollowsLastViewed)
 
 TEST(SavedPositionIsUsedWhenPagesArrive)
 {
-    Library library(SameText, Compare);
+    Library library(Lower, Compare);
     library.Add("a", "2");
     CHECK_EQ(library.Representative(0), 0u);
     library.SetPages(0, Pages({"1", "2"}));

@@ -1,18 +1,23 @@
 #pragma once
 
 #include "core/auto_hide.h"
+#include "core/library.h"
 #include "core/memory_budget.h"
-#include "core/preload_plan.h"
 #include "core/viewer_state.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
+#include "platform/state_store.h"
+#include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
+#include "ui/folder_tiles.h"
 #include "ui/image_view.h"
 #include "ui/window.h"
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace iv {
 
@@ -22,6 +27,8 @@ public:
         uint64_t memoryLimit = 0; // 0 なら搭載メモリから決める
         std::chrono::milliseconds restoreDelay = std::chrono::seconds(60);
         int decodeThreads = 0; // 0 なら自動
+        std::wstring stateFolder; // 一覧を保存する場所。空なら保存しない
+        std::chrono::milliseconds saveDelay = std::chrono::seconds(5); // 最後に見た位置を保存するまで
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -30,13 +37,24 @@ public:
 
     // 子ウィンドウにフォーカスがあっても働くキーを処理する。処理したら true
     bool PreTranslate(const MSG& message);
-    void OpenFolder(const std::wstring& path);
+    void OpenFolder(const std::wstring& path) { OpenFolders({path}); }
+    // すべて追加し、最初の1件を表示する。
+    void OpenFolders(std::vector<std::wstring> paths);
+    // 一覧から外す。元のフォルダーには触れない。
+    void RemoveFolder(size_t index);
+    void ShowList();
 
     ImageView& View() { return *view_; }
+    FolderTiles& Tiles() { return *tiles_; }
+    const Library& Folders() const { return library_; }
+    bool ListShown() const { return listMode_; }
+    ImageView::ImagePtr FindThumbnail(size_t index) const { return thumbnails_->Find(library_.At(index).id); }
     const ViewerState& State() const { return state_; }
     const Preloader& Preload() const { return *preloader_; }
     // 表示中のフォルダーの、展開済みの画像。なければ null
     ImageView::ImagePtr FindImage(size_t page) const;
+    // 計画の作り直しも先読みも残っていない
+    bool Settled() const { return !replanTimer_ && arrived_.empty() && batches_.empty() && preloader_->Idle(); }
     uint64_t MemoryLimit() const { return budget_.Limit(); }
 
 private:
@@ -51,19 +69,40 @@ private:
     void OnTimer(UINT_PTR timer);
     void OnDrop(WPARAM drop);
     void OnLoaded();
+    void OnFolder(LoadedFolder& folder);
+    void OnOpened(LoadedFolder& folder);
+    void OnStateLoaded();
+    void OnThumbnails();
     void OnDpiChanged(const RECT& suggested);
     void ChooseFolder();
 
     void OnPreloaded();
     void WatchMemory();
 
+    std::optional<size_t> CurrentIndex() const { return library_.IndexOf(current_); }
+    void ShowFolder(size_t index, bool retry = true);
+    void ApplyFolder();
+    void MoveFolder(int delta);
+    void OpenNext(uint64_t batch);
+    void SetFolderPages(size_t index, LoadError error, PageList pages, int readConcurrency);
+    void Scan(size_t index, bool urgent);
+    size_t MoveTile(size_t from, size_t before);
+    void SetListMode(bool list);
+    void RefreshTiles(size_t selected);
+    FolderTiles::Tile DescribeTile(size_t index) const;
+    void UpdateThumbnails();
+    void RememberPosition();
+    void SaveState();
+    void SaveSoon();
+    HWND Content() const;
+
     void AfterMove(bool moved);
     void StartPage();
     void ShowPage();
     void ShowPageSoon();
     void Replan();
+    void ReplanSoon();
     void PrepareNearPages();
-    void UpdateCosts();
     void OnAreaChanged();
     void RequestDetail();
     uint64_t DetailCost() const;
@@ -75,16 +114,35 @@ private:
     void CoverMonitor();
     void Layout();
 
+    // 利用者が一度に開いたフォルダー。1件ずつ順に読む
+    struct Batch {
+        uint64_t id = 0; // PageLoader への要求の番号
+        std::deque<std::wstring> rest;
+        LoadError error = LoadError::None;
+    };
+
+    Library library_;
+    uint64_t current_ = 0; // 閲覧中のフォルダーの番号。0 ならない
+    bool listMode_ = true;
+    std::vector<Batch> batches_;
+    uint64_t lastBatch_ = 0;
+    uint64_t showing_ = 0; // 最初の1件が見つかったら表示する Batch の番号
+    std::deque<LoadedFolder> arrived_; // 処理を待っている結果
+
     ViewerState state_;
     std::unique_ptr<ImageView> view_;
+    std::unique_ptr<FolderTiles> tiles_;
     std::unique_ptr<BottomBar> bar_;
     std::unique_ptr<PageLoader> loader_;
     std::unique_ptr<Preloader> preloader_;
+    std::unique_ptr<ThumbnailCache> thumbnails_;
+    std::unique_ptr<StateStore> store_; // 保存しないときは null
+    std::chrono::milliseconds saveDelay_;
+    bool stateLoaded_ = false; // 前回の一覧を読み終えるまで、保存しない
     MemoryBudget budget_;
-    std::vector<PlanFolder> folders_; // 今は1件だけ。一覧ができたら増やす
-    std::vector<Size> sources_;       // ページごとの元の大きさ。0 なら未確認
     Size plannedArea_;
     uint64_t plannedDetail_ = 0; // 計画に織り込んだ、拡大用の画像の分
+    uint64_t openRequest_ = 0;   // ページの一覧を待っているフォルダーの番号
     uint64_t pageRequest_ = 0;   // 表示を待っているページの番号
     uint64_t detailRequest_ = 0; // 拡大用の画像の番号
     uint64_t lastDetailRequest_ = 0;
@@ -92,6 +150,8 @@ private:
     bool settled_ = true;
     bool planReduced_ = false;
     bool loadingTimer_ = false;
+    bool replanTimer_ = false;
+    bool saveTimer_ = false;
     int wheel_ = 0; // 1段階に満たないホイールの回転
     AutoHide autoHide_;
     bool barVisible_ = true;

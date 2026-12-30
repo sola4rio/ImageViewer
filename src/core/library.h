@@ -22,14 +22,16 @@ struct FolderEntry {
     FolderStatus status = FolderStatus::Reading;
     LoadError error = LoadError::None;
     PageList pages; // Ready 以外では null
+    std::string key; // 同じフォルダーかを比べるための、書き方をそろえたパス
 };
 
-using SamePath = std::function<bool(std::string_view a, std::string_view b)>;
+// パスの書き方の違い(大文字と小文字など)をそろえる。
+using PathKeyFunction = std::function<std::string(std::string_view path)>;
 
 // 登録したフォルダーの一覧。先読みの計画に渡す情報も、同じ並びで持つ。
 class Library {
 public:
-    Library(SamePath samePath, CompareNames compare);
+    Library(PathKeyFunction pathKey, CompareNames compare);
 
     size_t Count() const { return entries_.size(); }
     const FolderEntry& At(size_t index) const { return entries_[index]; }
@@ -59,7 +61,7 @@ private:
     void Clear(size_t index);
     void UpdateRepresentative(size_t index);
 
-    SamePath samePath_;
+    PathKeyFunction pathKey_;
     CompareNames compare_;
     // 3つとも同じ並び
     std::vector<FolderEntry> entries_;

@@ -8,6 +8,7 @@ namespace iv {
 
 // 一覧モードのタイル。約 4×4 件が収まる大きさにする(docs/spec.md 4.1)。
 struct TileLayout {
+    static constexpr size_t kRows = 4; // 1画面の行数
     size_t columns = 1;
     Size cell;    // 1マス。余白を含む
     Size picture; // 画像を置く広さ

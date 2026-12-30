@@ -17,6 +17,7 @@ target_include_directories(iv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(iv_platform STATIC
     platform/folder_reader.cpp platform/folder_reader.h
+    platform/group_runner.cpp platform/group_runner.h
     platform/handles.h
     platform/image_decoder.cpp platform/image_decoder.h
     platform/latest_runner.cpp platform/latest_runner.h
@@ -25,15 +26,18 @@ add_library(iv_platform STATIC
     platform/page_loader.cpp platform/page_loader.h
     platform/preloader.cpp platform/preloader.h
     platform/state_store.cpp platform/state_store.h
+    platform/thumbnail.cpp platform/thumbnail.h
     platform/win_error.cpp platform/win_error.h)
 target_link_libraries(iv_platform PUBLIC iv_core windowscodecs ole32 shell32 shlwapi)
 
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC
     ui/bottom_bar.cpp ui/bottom_bar.h
+    ui/folder_tiles.cpp ui/folder_tiles.h
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
     ui/resource.h
+    ui/theme.h
     ui/window.h)
 target_link_libraries(iv_ui PUBLIC iv_platform comctl32 d2d1 d3d11 dwrite dxgi gdi32 shell32 user32)
 

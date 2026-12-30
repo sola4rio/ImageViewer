@@ -17,7 +17,7 @@ constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧
 constexpr int kExitFullscreenIcon = 4;
 
 class SelectScope {
@@ -158,12 +158,13 @@ void BottomBar::Rebuild()
         b.fsStyle = BTNS_SEP;
         return b;
     };
-    const std::wstring open = LoadText(IDS_OPEN), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
+    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
                        zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
                        full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
     const TBBUTTON buttons[] = {
         button(0, IDC_OPEN, open),
+        button(7, IDC_LIST, list),
         space(gap, 0),
         button(1, IDC_PREVIOUS, previous),
         space(widthOf(L"000000/000000") + 2 * gap, kPageCommand),
@@ -185,6 +186,7 @@ void BottomBar::Rebuild()
     };
     pageLabel_ = label(page_); // 読み上げの順になるよう、画面の並びどおりに作る
     zoomLabel_ = label(zoom_);
+    Enable(IDC_LIST, canOpenList_);
     Enable(IDC_PREVIOUS, canMoveBack_);
     Enable(IDC_NEXT, canMoveForward_);
     Enable(IDC_ZOOM_IN, canZoomIn_);
@@ -240,6 +242,12 @@ void BottomBar::SetPage(size_t index, size_t count)
     if (forward != canMoveForward_) Enable(IDC_NEXT, forward);
     canMoveBack_ = back;
     canMoveForward_ = forward;
+}
+
+void BottomBar::SetList(bool canOpen)
+{
+    if (canOpen != canOpenList_) Enable(IDC_LIST, canOpen);
+    canOpenList_ = canOpen;
 }
 
 void BottomBar::SetFullscreen(bool fullscreen)

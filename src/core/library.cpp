@@ -16,7 +16,7 @@ void MoveItem(std::vector<T>& items, size_t from, size_t to)
 
 } // namespace
 
-Library::Library(SamePath samePath, CompareNames compare) : samePath_(std::move(samePath)), compare_(std::move(compare)) {}
+Library::Library(PathKeyFunction pathKey, CompareNames compare) : pathKey_(std::move(pathKey)), compare_(std::move(compare)) {}
 
 std::optional<size_t> Library::IndexOf(uint64_t id) const
 {
@@ -27,9 +27,9 @@ std::optional<size_t> Library::IndexOf(uint64_t id) const
 
 std::optional<size_t> Library::Find(std::string_view path) const
 {
-    for (size_t i = 0; i < entries_.size(); ++i)
-        if (samePath_(entries_[i].path, path)) return i;
-    return std::nullopt;
+    const auto it = std::ranges::find(entries_, pathKey_(path), &FolderEntry::key);
+    if (it == entries_.end()) return std::nullopt;
+    return static_cast<size_t>(it - entries_.begin());
 }
 
 size_t Library::Add(std::string path, std::string lastViewed)
@@ -42,6 +42,7 @@ size_t Library::Add(std::string path, std::string lastViewed)
     if (sources_.capacity() == count) sources_.reserve(count * 2 + 8);
     FolderEntry entry;
     entry.id = ++lastId_;
+    entry.key = pathKey_(path);
     entry.path = std::move(path);
     entry.lastViewed = std::move(lastViewed);
     entries_.push_back(std::move(entry));

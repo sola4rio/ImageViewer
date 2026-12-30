@@ -2,7 +2,9 @@
 
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
+#include "platform/natural_order.h"
 #include "ui/resource.h"
+#include "ui/theme.h"
 
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -17,23 +19,26 @@ namespace {
 
 constexpr UINT kLoadedMessage = WM_APP + 1; // 結果は PageLoader が持つので、引数は使わない
 constexpr UINT kPreloadedMessage = WM_APP + 2; // 同じく Preloader が持つ
+constexpr UINT kStateMessage = WM_APP + 3;     // 同じく StateStore が持つ
+constexpr UINT kThumbnailMessage = WM_APP + 4; // 同じく ThumbnailCache が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 80;
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
 constexpr UINT kFullscreenIntervalMs = 100;
 constexpr UINT_PTR kSettleTimer = 3; // めくりが止まったことを知る
 constexpr UINT kSettleDelayMs = 200;
-constexpr UINT_PTR kMeasuredTimer = 4; // 画像の大きさの反映を、100ms 分まとめる
-constexpr UINT kMeasuredDelayMs = 100;
+constexpr UINT_PTR kReplanTimer = 4; // 計画の作り直しを、100ms 分まとめる
+constexpr UINT kReplanDelayMs = 100;
 constexpr UINT_PTR kMemoryTimer = 5; // PC の空きメモリを確かめる
 constexpr UINT kMemoryIntervalMs = 1000;
 constexpr UINT_PTR kRecoverTimer = 6; // メモリの確保に失敗して途中で止まった処理を、やり直す
 constexpr UINT kRecoverDelayMs = 100;
-constexpr uint64_t kOnlyFolder = 1; // 一覧ができるまで、フォルダーは1つだけ
+constexpr UINT_PTR kSaveTimer = 7; // 最後に見た位置を保存する
+constexpr uint64_t kBatchBit = 1ull << 63; // 一覧のフォルダーの番号と区別する
 constexpr size_t kNearDistance = 2; // GPU へ転送しておく前後の枚数
 constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr SIZE kInitialSize{1024, 768}; // 96 DPI 基準
-constexpr SIZE kMinimumSize{480, 320};
+constexpr SIZE kMinimumSize{640, 360};
 
 UINT ErrorText(LoadError error, bool page)
 {
@@ -54,25 +59,53 @@ UINT ErrorText(LoadError error, bool page)
     }
 }
 
+constexpr uint32_t ToRgb(COLORREF color) { return uint32_t{GetRValue(color)} << 16 | uint32_t{GetGValue(color)} << 8 | GetBValue(color); }
+
+// ワーカースレッドから、結果があることだけを知らせる。
+std::function<void()> Notifier(HWND window, UINT message)
+{
+    return [=] {
+        if (!PostMessageW(window, message, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 結果は送り手に残る
+    };
+}
+
 } // namespace
 
 MainWindow::MainWindow(const Options& options)
-    : budget_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed), options.restoreDelay)
+    : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay),
+      budget_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed), options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
     Create(L"ImageViewerMain", LoadText(IDS_APP_NAME).c_str(), kStyle, WS_EX_CONTROLPARENT, nullptr,
            ScaleForDpi(kInitialSize.cx, dpi), ScaleForDpi(kInitialSize.cy, dpi));
     view_ = std::make_unique<ImageView>(hwnd_);
     bar_ = std::make_unique<BottomBar>(hwnd_);
-    loader_ = std::make_unique<PageLoader>([hwnd = hwnd_] {
-        if (!PostMessageW(hwnd, kLoadedMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 結果は PageLoader に残る
+    loader_ = std::make_unique<PageLoader>(Notifier(hwnd_, kLoadedMessage));
+    preloader_ = std::make_unique<Preloader>(Notifier(hwnd_, kPreloadedMessage), Preloader::Functions{}, options.decodeThreads);
+    thumbnails_ = std::make_unique<ThumbnailCache>(Notifier(hwnd_, kThumbnailMessage), ToRgb(kDarkBackground));
+    // 一覧の操作の途中で例外を通り抜けさせない。
+    const auto guarded = [this](auto action) {
+        return [this, action](auto... arguments) {
+            try {
+                action(arguments...);
+            } catch (const std::bad_alloc&) {
+                OnOutOfMemory();
+            }
+        };
+    };
+    tiles_ = std::make_unique<FolderTiles>(hwnd_, FolderTiles::Handler{
+        [this](size_t index) { return DescribeTile(index); },
+        guarded([this](size_t index) { ShowFolder(index); }),
+        guarded([this](size_t index) { RemoveFolder(index); }),
+        [this](size_t from, size_t before) { return MoveTile(from, before); },
+        guarded([this] {
+            UpdateThumbnails();
+            Replan();
+        }),
     });
-    preloader_ = std::make_unique<Preloader>([hwnd = hwnd_] {
-        if (!PostMessageW(hwnd, kPreloadedMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 結果は Preloader に残る
-    }, Preloader::Functions{}, options.decodeThreads);
     view_->SetZoomObserver([this] {
         const Zoom& zoom = view_->ZoomState();
-        const bool image = state_.CurrentScreen() == Screen::Page;
+        const bool image = !listMode_ && state_.CurrentScreen() == Screen::Page;
         bar_->SetZoom(zoom.Percent(), image && zoom.CanZoomIn(), image && zoom.CanZoomOut());
         RequestDetail();
     });
@@ -81,7 +114,8 @@ MainWindow::MainWindow(const Options& options)
     Layout();
     ShowState();
     UpdateBar();
-    SetFocus(view_->Handle());
+    SetFocus(Content());
+    if (!options.stateFolder.empty()) store_ = std::make_unique<StateStore>(options.stateFolder, Notifier(hwnd_, kStateMessage));
 }
 
 MainWindow::~MainWindow() = default;
@@ -120,8 +154,23 @@ void MainWindow::OnOutOfMemory() noexcept
 void MainWindow::Recover()
 {
     UpdateBar();
-    if (folders_.empty()) {
-        if (state_.CurrentScreen() == Screen::Error) ShowState();
+    OnLoaded();
+    if (listMode_) {
+        RefreshTiles(CurrentIndex().value_or(tiles_->Selected()));
+        Replan();
+        return;
+    }
+    const std::optional<size_t> index = CurrentIndex();
+    if (index) {
+        const FolderEntry& entry = library_.At(*index);
+        if (state_.Folder() != entry.path || (entry.status == FolderStatus::Ready) != (state_.Pages() != nullptr)) {
+            ApplyFolder();
+            return;
+        }
+    }
+    if (!state_.Pages()) {
+        if (state_.CurrentScreen() != Screen::Loading) ShowState();
+        Replan();
         return;
     }
     OnPreloaded();
@@ -140,6 +189,8 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     switch (message) {
     case kLoadedMessage: OnLoaded(); return 0;
     case kPreloadedMessage: OnPreloaded(); return 0;
+    case kStateMessage: OnStateLoaded(); return 0;
+    case kThumbnailMessage: OnThumbnails(); return 0;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
     case WM_TIMER: OnTimer(wParam); return 0;
     case WM_DROPFILES: OnDrop(wParam); return 0;
@@ -154,7 +205,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
         OnAreaChanged();
         return 0;
     case WM_MOUSEWHEEL: { // 子ウィンドウが処理しなかったものが届く
-        if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 || !view_) return std::nullopt;
+        if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 || !view_ || listMode_) return std::nullopt;
         wheel_ += GET_WHEEL_DELTA_WPARAM(wParam);
         const int steps = wheel_ / WHEEL_DELTA;
         wheel_ %= WHEEL_DELTA;
@@ -164,7 +215,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
         return 0;
     }
     case WM_SETFOCUS:
-        if (view_) SetFocus(view_->Handle());
+        if (tiles_) SetFocus(Content());
         return 0;
     case WM_GETMINMAXINFO: {
         const UINT dpi = GetDpiForWindow(hwnd_);
@@ -175,10 +226,20 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case WM_SYSCOLORCHANGE:
     case WM_THEMECHANGED:
         if (bar_) bar_->Rebuild();
+        if (tiles_) tiles_->Rebuild();
         if (view_) InvalidateRect(view_->Handle(), nullptr, FALSE);
         return 0;
     case WM_ERASEBKGND: return 1; // 子ウィンドウが全体を覆う
+    case WM_ENDSESSION: // Windows の終了。この後すぐに止められるので、ここで書き終える
+        if (wParam) {
+            RememberPosition();
+            SaveState();
+            store_.reset();
+        }
+        return 0;
     case WM_DESTROY:
+        RememberPosition();
+        SaveState();
         // 応答しない保存場所があっても、それぞれ1秒以内に終わる。
         if (preloader_) preloader_->Clear();
         loader_.reset();
@@ -190,7 +251,12 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
 
 bool MainWindow::HandleKey(const MSG& message)
 {
-    if (message.message != WM_KEYDOWN || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
+    if (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd)) return false;
+    if (message.message == WM_SYSKEYDOWN && listMode_ && !bar_->HasFocus() && message.wParam >= VK_LEFT && message.wParam <= VK_DOWN) {
+        tiles_->MoveSelected(message.wParam); // Alt+矢印。VK_LEFT、VK_UP、VK_RIGHT、VK_DOWN は連番
+        return true;
+    }
+    if (message.message != WM_KEYDOWN) return false;
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
     const bool repeated = (message.lParam & (1 << 30)) != 0;
     switch (message.wParam) {
@@ -198,12 +264,13 @@ bool MainWindow::HandleKey(const MSG& message)
         if (!repeated) SetFullscreen(!beforeFullscreen_);
         return true;
     case VK_ESCAPE:
-        SetFocus(view_->Handle());
+        if (tiles_->CancelDrag()) return true;
+        SetFocus(Content());
         if (beforeFullscreen_ && !repeated) SetFullscreen(false);
         return true;
     case VK_TAB:
         if (bar_->HasFocus()) {
-            SetFocus(view_->Handle());
+            SetFocus(Content());
         } else {
             if (beforeFullscreen_) {
                 barVisible_ = true;
@@ -214,10 +281,12 @@ bool MainWindow::HandleKey(const MSG& message)
         return true;
     default: break;
     }
-    if (bar_->HasFocus()) return false; // 矢印と Enter は、標準のツールバーが処理する
+    if (bar_->HasFocus() || listMode_) return false; // 矢印と Enter は、標準のツールバーとリストが処理する
     switch (message.wParam) {
     case VK_LEFT: AfterMove(state_.MoveBy(-1)); return true;
     case VK_RIGHT: AfterMove(state_.MoveBy(1)); return true;
+    case VK_UP: MoveFolder(-1); return true;
+    case VK_DOWN: MoveFolder(1); return true;
     case VK_HOME: AfterMove(state_.MoveToFirst()); return true;
     case VK_END: AfterMove(state_.MoveToLast()); return true;
     default: return false;
@@ -228,6 +297,7 @@ void MainWindow::OnCommand(int command)
 {
     switch (command) {
     case IDC_OPEN: ChooseFolder(); break;
+    case IDC_LIST: ShowList(); break;
     case IDC_PREVIOUS: AfterMove(state_.MoveBy(-1)); break;
     case IDC_NEXT: AfterMove(state_.MoveBy(1)); break;
     case IDC_FULLSCREEN: SetFullscreen(!beforeFullscreen_); break;
@@ -266,59 +336,69 @@ void MainWindow::OnDrop(WPARAM wParam)
         HDROP drop;
         ~Finish() { DragFinish(drop); }
     } const files{reinterpret_cast<HDROP>(wParam)};
-    // 複数のフォルダーは、一覧ができてから扱う。今は最初の1つだけを開く。
-    std::wstring path(DragQueryFileW(files.drop, 0, nullptr, 0), L'\0');
-    if (path.empty() || DragQueryFileW(files.drop, 0, path.data(), static_cast<UINT>(path.size() + 1)) == 0) return;
-    OpenFolder(path);
+    std::vector<std::wstring> paths(DragQueryFileW(files.drop, 0xFFFFFFFF, nullptr, 0));
+    for (UINT i = 0; i < paths.size(); ++i) {
+        paths[i].resize(DragQueryFileW(files.drop, i, nullptr, 0));
+        if (DragQueryFileW(files.drop, i, paths[i].data(), static_cast<UINT>(paths[i].size() + 1)) == 0) paths[i].clear();
+    }
+    std::erase_if(paths, [](const std::wstring& path) { return path.empty(); });
+    std::ranges::sort(paths, [](const std::wstring& a, const std::wstring& b) { return CompareNatural(ToUtf8(a), ToUtf8(b)) < 0; });
+    if (!paths.empty()) OpenFolders(std::move(paths));
 }
 
-void MainWindow::OpenFolder(const std::wstring& path)
+void MainWindow::OpenFolders(std::vector<std::wstring> paths)
 {
+    if (paths.empty()) return;
+    RememberPosition();
+    current_ = 0;
     pageRequest_ = detailRequest_ = 0;
-    preloader_->Clear();
-    folders_.clear();
-    sources_.clear();
-    planReduced_ = false;
-    const uint64_t request = state_.BeginOpen(ToUtf8(path));
-    try {
-        loader_->OpenFolder(request, path);
-        ShowPageSoon();
-    } catch (const std::exception& e) { // メモリかスレッドが足りない
-        LogFailure(e.what(), 0);
-        state_.FinishOpen(request, LoadError::OutOfMemory, nullptr);
-        ShowState();
-    }
-    const std::wstring trimmed = path.ends_with(L'\\') ? path.substr(0, path.size() - 1) : path;
-    SetWindowTextW(hwnd_, (trimmed.substr(trimmed.rfind(L'\\') + 1) + L" - " + LoadText(IDS_APP_NAME)).c_str());
+    openRequest_ = state_.BeginOpen(ToUtf8(paths.front()));
+    SetListMode(false);
+    SetWindowTextW(hwnd_, (FolderName(paths.front()) + L" - " + LoadText(IDS_APP_NAME)).c_str());
+    ShowPageSoon();
     UpdateBar();
+
+    const uint64_t id = ++lastBatch_ | kBatchBit;
+    batches_.push_back({id, {std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end())}});
+    showing_ = id;
+    OpenNext(id);
+}
+
+// まとめて開いたフォルダーの、次の1件を読む。1件ずつ読むので、渡した順に並ぶ。
+void MainWindow::OpenNext(uint64_t batch)
+{
+    const auto it = std::ranges::find(batches_, batch, &Batch::id);
+    if (it == batches_.end()) return;
+    while (!it->rest.empty()) {
+        const std::wstring path = std::move(it->rest.front());
+        it->rest.pop_front();
+        if (const std::optional<size_t> existing = library_.Find(ToUtf8(path))) {
+            if (showing_ == batch) ShowFolder(*existing);
+            continue;
+        }
+        try {
+            loader_->OpenFolder(batch, path, {true, true});
+            return;
+        } catch (const std::exception& e) { // メモリかスレッドが足りない
+            LogFailure(e.what(), 0);
+            it->error = LoadError::OutOfMemory;
+        }
+    }
+    const LoadError error = it->error;
+    batches_.erase(it);
+    if (showing_ != batch) return;
+    showing_ = 0;
+    state_.FinishOpen(openRequest_, error, nullptr);
+    ShowState();
 }
 
 void MainWindow::OnLoaded()
 {
-    for (LoadedFolder& folder : loader_->TakeFolders()) {
-        if (!state_.FinishOpen(folder.id, folder.error, folder.pages)) continue;
-        UpdateBar();
-        if (state_.CurrentScreen() == Screen::Error) {
-            ShowState();
-            continue;
-        }
-        try {
-            PlanFolder plan;
-            plan.pages.reserve(folder.pages->size());
-            for (const PageInfo& page : *folder.pages) plan.pages.push_back({page.bytes, 0, page.notDownloaded});
-            sources_.assign(folder.pages->size(), Size{});
-            preloader_->SetFolder(kOnlyFolder, ToWide(state_.Folder()), folder.pages, folder.readConcurrency);
-            folders_.assign(1, std::move(plan));
-        } catch (const std::exception& e) { // メモリかスレッドが足りない。開き直せるように、理由を示す
-            LogFailure(e.what(), 0);
-            preloader_->Clear();
-            folders_.clear();
-            state_.FinishPage(state_.BeginPage(), LoadError::OutOfMemory);
-            ShowState();
-            continue;
-        }
-        settled_ = true;
-        StartPage();
+    for (LoadedFolder& folder : loader_->TakeFolders()) arrived_.push_back(std::move(folder));
+    while (!arrived_.empty()) {
+        LoadedFolder folder = std::move(arrived_.front()); // 途中で失敗しても、残りは次の機会に処理する
+        arrived_.pop_front();
+        OnFolder(folder);
     }
     for (LoadedPage& page : loader_->TakePages()) {
         if (page.id != detailRequest_) continue;
@@ -329,25 +409,302 @@ void MainWindow::OnLoaded()
     }
 }
 
-void MainWindow::OnPreloaded()
+void MainWindow::OnFolder(LoadedFolder& folder)
 {
-    bool nearby = false, show = false, failed = false;
-    const size_t current = state_.Position().Index();
-    for (const Preloader::Event& event : preloader_->TakeEvents()) {
-        const size_t page = event.key.page;
-        if (page >= sources_.size()) continue;
-        const size_t distance = page > current ? page - current : current - page;
-        switch (event.kind) {
-        case Preloader::Event::Kind::Measured:
-            sources_[page] = event.size;
-            SetTimer(hwnd_, kMeasuredTimer, kMeasuredDelayMs, nullptr);
-            break;
-        case Preloader::Event::Kind::Decoded: nearby |= distance <= kNearDistance; [[fallthrough]];
-        case Preloader::Event::Kind::Failed: show |= distance == 0; break;
-        case Preloader::Event::Kind::OutOfMemory: failed = true; break;
+    if (folder.id & kBatchBit) {
+        OnOpened(folder);
+    } else if (const std::optional<size_t> index = library_.IndexOf(folder.id)) {
+        SetFolderPages(*index, folder.error, std::move(folder.pages), folder.readConcurrency);
+    }
+}
+
+void MainWindow::OnOpened(LoadedFolder& folder)
+{
+    const auto batch = std::ranges::find(batches_, folder.id, &Batch::id);
+    if (batch == batches_.end()) return;
+    const LoadError error = folder.error;
+    if (error != LoadError::None && batch->error == LoadError::None) batch->error = error;
+    // 接続できないなど、後で開ける見込みがあれば、エラーのまま一覧に残す。
+    const bool keep = error != LoadError::None && error != LoadError::NoImages && error != LoadError::NotFolder && error != LoadError::OutOfMemory;
+    if (folder.pages || keep) {
+        const size_t count = library_.Count(), index = library_.Add(ToUtf8(folder.path));
+        if (library_.Count() != count) {
+            SetFolderPages(index, error, std::move(folder.pages), folder.readConcurrency);
+            if (listMode_) RefreshTiles(tiles_->Selected());
+        }
+        if (showing_ == folder.id) ShowFolder(index, false);
+        SaveState();
+    }
+    if (folder.last) OpenNext(folder.id);
+}
+
+void MainWindow::SetFolderPages(size_t index, LoadError error, PageList pages, int readConcurrency)
+{
+    const uint64_t id = library_.At(index).id;
+    if (error == LoadError::None && (!pages || pages->empty())) error = LoadError::NoImages;
+    if (error == LoadError::None) {
+        try {
+            library_.SetPages(index, pages);
+            preloader_->SetFolder(id, ToWide(library_.At(index).path), std::move(pages), readConcurrency);
+        } catch (const std::exception& e) { // メモリかスレッドが足りない。開き直せるように、理由を示す
+            LogFailure(e.what(), 0);
+            error = LoadError::OutOfMemory;
         }
     }
-    if (show) ShowPage();
+    if (error != LoadError::None) {
+        library_.SetError(index, error);
+        preloader_->RemoveFolder(id);
+    }
+    if (id == current_ && !listMode_) {
+        ApplyFolder();
+    } else {
+        tiles_->Redraw(index);
+        ReplanSoon();
+    }
+}
+
+void MainWindow::Scan(size_t index, bool urgent)
+{
+    try {
+        loader_->OpenFolder(library_.At(index).id, ToWide(library_.At(index).path), {false, urgent});
+    } catch (const std::exception& e) {
+        LogFailure(e.what(), 0);
+        library_.SetError(index, LoadError::OutOfMemory);
+    }
+}
+
+void MainWindow::ShowFolder(size_t index, bool retry)
+{
+    RememberPosition();
+    showing_ = 0;
+    current_ = library_.At(index).id;
+    SetListMode(false);
+    ApplyFolder();
+    SaveSoon();
+    if (retry && library_.At(index).status == FolderStatus::Failed) Scan(index, true); // 前に失敗したフォルダーは、開くたびに確かめる
+}
+
+// 閲覧中のフォルダーを、一覧が持つ今の状態に合わせて表示する。
+void MainWindow::ApplyFolder()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    if (!index) return;
+    const FolderEntry& entry = library_.At(*index);
+    pageRequest_ = detailRequest_ = 0;
+    openRequest_ = state_.BeginOpen(entry.path);
+    if (entry.status != FolderStatus::Reading) state_.FinishOpen(openRequest_, entry.error, entry.pages, library_.Representative(*index));
+    SetWindowTextW(hwnd_, (FolderName(ToWide(entry.path)) + L" - " + LoadText(IDS_APP_NAME)).c_str());
+    UpdateBar();
+    settled_ = true;
+    if (entry.status == FolderStatus::Ready) {
+        StartPage();
+        return;
+    }
+    if (entry.status == FolderStatus::Failed) ShowState();
+    else ShowPageSoon();
+    Replan();
+}
+
+void MainWindow::MoveFolder(int delta)
+{
+    const size_t count = library_.Count();
+    if (count == 0) return;
+    const std::optional<size_t> index = CurrentIndex();
+    // 開けなかったフォルダーの表示中は、一覧の末尾の次にいるものとして扱う。
+    const size_t here = index.value_or(count);
+    if (delta < 0 ? here == 0 : here + 1 >= count) return;
+    ShowFolder(delta < 0 ? here - 1 : here + 1);
+}
+
+void MainWindow::RemoveFolder(size_t index)
+{
+    if (index >= library_.Count()) return;
+    const uint64_t id = library_.At(index).id;
+    loader_->CancelFolder(id);
+    preloader_->RemoveFolder(id);
+    library_.Remove(index);
+    if (id == current_) {
+        current_ = 0;
+        pageRequest_ = detailRequest_ = 0;
+        state_.Close();
+        ShowState();
+        UpdateBar();
+    }
+    if (listMode_) RefreshTiles(index);
+    SaveState();
+    Replan();
+}
+
+size_t MainWindow::MoveTile(size_t from, size_t before)
+{
+    const size_t landed = library_.Move(from, before);
+    try {
+        SaveState();
+        ReplanSoon();
+    } catch (const std::bad_alloc&) {
+        OnOutOfMemory();
+    }
+    return landed;
+}
+
+void MainWindow::ShowList()
+{
+    if (listMode_) return;
+    RememberPosition();
+    showing_ = 0;
+    if (state_.CurrentScreen() == Screen::Error && !current_) state_.Close(); // 開けなかったフォルダーは、一覧に残らない
+    detailRequest_ = 0;
+    view_->ResetZoom();
+    SetListMode(true);
+    RefreshTiles(CurrentIndex().value_or(library_.Count()));
+    SetWindowTextW(hwnd_, LoadText(IDS_APP_NAME).c_str());
+    UpdateBar();
+    Replan();
+    SaveSoon();
+}
+
+void MainWindow::SetListMode(bool list)
+{
+    const bool focused = !bar_->HasFocus();
+    listMode_ = list;
+    KillTimer(hwnd_, kLoadingTimer);
+    loadingTimer_ = false;
+    const HWND shown = Content(), hidden = shown == view_->Handle() ? tiles_->Handle() : view_->Handle();
+    ShowWindow(shown, SW_SHOWNA);
+    ShowWindow(hidden, SW_HIDE);
+    if (focused && GetActiveWindow() == hwnd_) SetFocus(shown);
+}
+
+// 一覧の件数が変わったか、一覧を開いた。1件もなければ、案内を表示する。
+void MainWindow::RefreshTiles(size_t selected)
+{
+    if (library_.Count() == 0) {
+        state_.Close();
+        ShowState();
+    }
+    tiles_->Reset(library_.Count(), selected);
+    SetListMode(listMode_);
+    UpdateThumbnails();
+}
+
+// 今の画面で、操作の対象になる子ウィンドウ
+HWND MainWindow::Content() const { return listMode_ && library_.Count() > 0 ? tiles_->Handle() : view_->Handle(); }
+
+FolderTiles::Tile MainWindow::DescribeTile(size_t index) const
+{
+    const FolderEntry& entry = library_.At(index);
+    FolderTiles::Tile tile;
+    tile.path = ToWide(entry.path);
+    tile.name = FolderName(tile.path);
+    if (entry.status == FolderStatus::Failed) {
+        tile.message = LoadText(ErrorText(entry.error, false));
+        return tile;
+    }
+    tile.picture = thumbnails_->Find(entry.id);
+    if (tile.picture) return tile;
+    const LoadError error = preloader_->Error({entry.id, library_.Representative(index)});
+    tile.message = LoadText(error == LoadError::None ? IDS_LOADING : ErrorText(error, true));
+    return tile;
+}
+
+// 見えている範囲と、その前後1画面のタイルの画像を用意する。
+void MainWindow::UpdateThumbnails()
+{
+    if (library_.Count() == 0) thumbnails_->Update({}, {}, {});
+    if (Content() != tiles_->Handle()) return;
+    const ListPosition visible = tiles_->Visible();
+    std::vector<PageKey> wanted;
+    const auto add = [&](size_t from, size_t to) {
+        for (size_t i = from; i < std::min(to, library_.Count()); ++i)
+            if (library_.At(i).status == FolderStatus::Ready) wanted.push_back({library_.At(i).id, library_.Representative(i)});
+    };
+    const size_t end = visible.first + visible.count;
+    add(visible.first, end);
+    add(end, end + visible.count);
+    add(visible.first - std::min(visible.first, visible.count), visible.first);
+    thumbnails_->Update(wanted, tiles_->PictureSize(), [this](PageKey page) { return preloader_->Find(page); });
+}
+
+void MainWindow::OnThumbnails()
+{
+    for (const uint64_t id : thumbnails_->TakeFinished())
+        if (const std::optional<size_t> index = library_.IndexOf(id)) tiles_->Redraw(*index);
+    PrepareNearPages(); // 使用量に数える
+}
+
+// 代表画像を、今のページに更新する(docs/spec.md 4.2)。
+void MainWindow::RememberPosition()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    if (index && !listMode_ && state_.Pages()) library_.SetLastViewed(*index, state_.PageName());
+}
+
+void MainWindow::OnStateLoaded()
+{
+    const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
+    if (!saved) return;
+    const bool added = library_.Count() > 0; // 読み終える前に、利用者が追加した
+    std::vector<size_t> restored;
+    for (const SavedFolder& folder : saved->folders) {
+        const size_t count = library_.Count(), index = library_.Add(folder.path, folder.lastViewed);
+        if (library_.Count() != count) restored.push_back(index);
+    }
+    stateLoaded_ = true;
+    if (listMode_) RefreshTiles(saved->current);
+    for (const size_t index : restored) Scan(index, false);
+    if (added) SaveState();
+}
+
+void MainWindow::SaveState()
+{
+    KillTimer(hwnd_, kSaveTimer);
+    saveTimer_ = false;
+    if (!store_ || !stateLoaded_) return;
+    SavedState state;
+    const std::optional<size_t> current = CurrentIndex();
+    state.folders.reserve(library_.Count());
+    for (size_t i = 0; i < library_.Count(); ++i) {
+        const FolderEntry& entry = library_.At(i);
+        const bool viewing = i == current && !listMode_ && state_.Pages();
+        state.folders.push_back({entry.path, viewing ? state_.PageName() : entry.lastViewed});
+    }
+    state.current = listMode_ ? tiles_->Selected() : current.value_or(0);
+    store_->Save(state);
+}
+
+void MainWindow::SaveSoon()
+{
+    if (saveTimer_ || !store_) return;
+    saveTimer_ = SetTimer(hwnd_, kSaveTimer, static_cast<UINT>(saveDelay_.count()), nullptr) != 0;
+}
+void MainWindow::OnPreloaded()
+{
+    bool nearby = false, show = false, failed = false, representative = false;
+    const size_t page = state_.Position().Index();
+    uint64_t id = 0;
+    std::optional<size_t> index; // 続けて同じフォルダーのものが届くことが多い
+    for (const Preloader::Event& event : preloader_->TakeEvents()) {
+        if (event.kind == Preloader::Event::Kind::OutOfMemory) {
+            failed = true;
+            continue;
+        }
+        if (event.key.folder != id) index = library_.IndexOf(id = event.key.folder);
+        if (!index) continue;
+        if (event.kind == Preloader::Event::Kind::Measured) {
+            library_.SetSource(*index, event.key.page, event.size);
+            ReplanSoon();
+            continue;
+        }
+        if (listMode_ && event.key.page == library_.Representative(*index)) {
+            representative = true;
+            if (event.kind == Preloader::Event::Kind::Failed) tiles_->Redraw(*index);
+        }
+        if (listMode_ || id != current_) continue;
+        const size_t distance = event.key.page > page ? event.key.page - page : page - event.key.page;
+        nearby |= distance <= kNearDistance && event.kind == Preloader::Event::Kind::Decoded;
+        show |= distance == 0;
+    }
+    if (representative) UpdateThumbnails();    if (show) ShowPage();
     if (failed) {
         // これ以上下げられなくても計画を渡し直す。続けて失敗したページは Preloader があきらめる。
         budget_.ReduceAfterFailure();
@@ -357,7 +714,7 @@ void MainWindow::OnPreloaded()
     }
 }
 
-ImageView::ImagePtr MainWindow::FindImage(size_t page) const { return preloader_->Find({kOnlyFolder, page}); }
+ImageView::ImagePtr MainWindow::FindImage(size_t page) const { return preloader_->Find({current_, page}); }
 
 void MainWindow::WatchMemory()
 {
@@ -368,15 +725,15 @@ void MainWindow::WatchMemory()
 void MainWindow::OnTimer(UINT_PTR timer)
 {
     if (timer == kLoadingTimer) {
-        ShowState();
+        if (!listMode_) ShowState();
     } else if (timer == kSettleTimer) {
         KillTimer(hwnd_, kSettleTimer);
         settled_ = true;
         if (planReduced_) Replan(); // 表示中のページを、本来の画質に戻す
-    } else if (timer == kMeasuredTimer) {
-        KillTimer(hwnd_, kMeasuredTimer);
-        UpdateCosts();
+    } else if (timer == kReplanTimer) {
         Replan();
+    } else if (timer == kSaveTimer) {
+        SaveState();
     } else if (timer == kMemoryTimer) {
         WatchMemory();
     } else if (timer == kRecoverTimer) {
@@ -405,13 +762,14 @@ void MainWindow::AfterMove(bool moved)
     SetTimer(hwnd_, kSettleTimer, kSettleDelayMs, nullptr);
     UpdateBar();
     StartPage();
+    SaveSoon();
 }
 
 void MainWindow::StartPage()
 {
     detailRequest_ = 0;
     pageRequest_ = state_.BeginPage();
-    preloader_->Retry({kOnlyFolder, state_.Position().Index()}); // 前に失敗したページも、開くたびに読み直す
+    preloader_->Retry({current_, state_.Position().Index()}); // 前に失敗したページも、開くたびに読み直す
     ShowPage();
     // 描画は、溜まった入力を処理した後の WM_PAINT で行う。画面の更新を待つ前に、次の先読みを始める。
     Replan();
@@ -421,13 +779,13 @@ void MainWindow::StartPage()
 void MainWindow::ShowPage()
 {
     const size_t page = state_.Position().Index();
-    if (ImageView::ImagePtr image = preloader_->Find({kOnlyFolder, page})) {
+    if (ImageView::ImagePtr image = preloader_->Find({current_, page})) {
         const bool newPage = state_.FinishPage(pageRequest_, LoadError::None);
         if (newPage) view_->ResetZoom();
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
         view_->ShowImage(std::move(image), ToWide(state_.PageName()));
-    } else if (const LoadError error = preloader_->Error({kOnlyFolder, page}); error != LoadError::None) {
+    } else if (const LoadError error = preloader_->Error({current_, page}); error != LoadError::None) {
         if (state_.FinishPage(pageRequest_, error)) ShowState();
     } else {
         ShowPageSoon();
@@ -441,33 +799,52 @@ void MainWindow::ShowPageSoon()
     SetTimer(hwnd_, kLoadingTimer, kLoadingDelayMs, nullptr);
 }
 
+void MainWindow::ReplanSoon()
+{
+    if (!replanTimer_) replanTimer_ = SetTimer(hwnd_, kReplanTimer, kReplanDelayMs, nullptr) != 0;
+}
+
 void MainWindow::Replan()
 {
-    if (folders_.empty() || !preloader_) return;
+    if (replanTimer_) KillTimer(hwnd_, kReplanTimer);
+    replanTimer_ = false;
+    if (!preloader_ || !loader_) return;
     const Size area = view_->Area();
     if (area.width == 0 || area.height == 0) return;
     plannedArea_ = area;
+    library_.SetArea(area);
     const uint64_t limit = budget_.Limit(), worst = DecodedBytes(area);
-    // GPU へ転送する分は「その他」の枠を使う。足りない分は、先読みの枠から引いておく。
-    const uint64_t uploads = std::min(limit / 2, worst * (1 + 2 * kNearDistance));
+    // GPU へ転送する分とタイルの画像は「その他」の枠を使う。足りない分は、先読みの枠から引いておく。
+    const uint64_t uploads = listMode_ ? 0 : std::min(limit / 2, worst * (1 + 2 * kNearDistance));
     plannedDetail_ = DetailCost();
-    const uint64_t others = uploads + plannedDetail_;
+    const uint64_t others = uploads + plannedDetail_ + thumbnails_->Bytes();
     const uint64_t shortage = others > limit / 8 ? std::min(others - limit / 8, limit / 4 * 3) : 0;
-    const PlanPosition position{0, state_.Position().Index(), state_.Direction(), settled_};
-    const Plan plan = BuildPlan(folders_, position, worst, SplitBudget(limit - shortage), planReduced_ && !settled_);
-    planReduced_ = plan.reduced;
-    preloader_->SetPlan(plan, {kOnlyFolder}, area, limit);
+    const PlanBudget budget = SplitBudget(limit - shortage);
+    const std::optional<size_t> index = CurrentIndex();
+    const Plan plan = listMode_ || !index
+        ? BuildListPlan(library_.Plans(), listMode_ ? tiles_->Visible() : ListPosition{library_.Count(), 0, library_.Count()}, worst, budget)
+        : BuildPlan(library_.Plans(), {*index, state_.Position().Index(), state_.Direction(), settled_}, worst, budget, planReduced_ && !settled_);
+    planReduced_ = plan.hasCurrent && plan.reduced;
+    std::vector<uint64_t> ids(library_.Count());
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = library_.At(i).id;
+    preloader_->SetPlan(plan, ids, area, limit);
     PrepareNearPages();
 }
 
 void MainWindow::PrepareNearPages()
 {
+    const uint64_t others = thumbnails_->Bytes() + plannedDetail_;
+    if (listMode_ || !state_.Pages()) {
+        view_->Prepare({});
+        preloader_->SetExternalBytes(others);
+        return;
+    }
     const size_t current = state_.Position().Index(), count = state_.Position().Count();
     const uint64_t room = budget_.Limit() / 4; // 上限が小さいときは、表示中の分だけにする
     uint64_t bytes = 0;
     std::vector<ImageView::ImagePtr> images;
     const auto add = [&](size_t page) {
-        ImageView::ImagePtr image = preloader_->Find({kOnlyFolder, page});
+        ImageView::ImagePtr image = preloader_->Find({current_, page});
         if (!image || bytes + image->ByteCount() > room) return;
         bytes += image->ByteCount();
         images.push_back(std::move(image));
@@ -479,36 +856,26 @@ void MainWindow::PrepareNearPages()
             if (!forward && distance <= current) add(current - distance);
         }
     view_->Prepare(std::move(images));
-    preloader_->SetExternalBytes(bytes + plannedDetail_);
+    preloader_->SetExternalBytes(bytes + others);
 }
-
-void MainWindow::UpdateCosts()
-{
-    if (folders_.empty()) return;
-    const Size area = view_->Area();
-    std::vector<PlanPage>& pages = folders_.front().pages;
-    for (size_t i = 0; i < pages.size(); ++i)
-        if (sources_[i].width) pages[i].decodedBytes = DecodedBytes(Fit(sources_[i], area));
-}
-
 void MainWindow::OnAreaChanged()
 {
     if (IsIconic(hwnd_) || view_->Area() == plannedArea_) return;
-    UpdateCosts();
+    UpdateThumbnails();
     Replan();
     RequestDetail();
 }
 
 void MainWindow::RequestDetail()
 {
-    const std::optional<Size> wanted = view_->WantedDetail();
+    const std::optional<Size> wanted = listMode_ ? std::nullopt : view_->WantedDetail();
     if (!wanted) {
         detailRequest_ = 0;
     } else if (!detailRequest_ || detailSize_ != *wanted) {
         const uint64_t request = ++lastDetailRequest_;
         const size_t page = state_.Position().Index();
         loader_->RequestPages({{request, JoinPath(ToWide(state_.Folder()), ToWide(state_.PageName())), *wanted,
-                                preloader_->FindFile({kOnlyFolder, page})}});
+                                preloader_->FindFile({current_, page})}});
         detailSize_ = *wanted; // 要求が失敗したら、次の機会にやり直す
         detailRequest_ = request;
     }
@@ -543,7 +910,13 @@ void MainWindow::ShowState()
     }
 }
 
-void MainWindow::UpdateBar() { bar_->SetPage(state_.Position().Index(), state_.Position().Count()); }
+void MainWindow::UpdateBar()
+{
+    if (listMode_) bar_->SetPage(0, 0);
+    else bar_->SetPage(state_.Position().Index(), state_.Position().Count());
+    if (listMode_) bar_->SetZoom(100, false, false);
+    bar_->SetList(!listMode_);
+}
 
 void MainWindow::SetFullscreen(bool fullscreen)
 {
@@ -592,6 +965,7 @@ void MainWindow::OnDpiChanged(const RECT& suggested)
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
     Layout();
+    tiles_->Rebuild();
     InvalidateRect(view_->Handle(), nullptr, FALSE);
 }
 
@@ -601,11 +975,12 @@ void MainWindow::Layout()
     GetClientRect(hwnd_, &client);
     const int barHeight = bar_->Height();
     const int viewHeight = beforeFullscreen_ ? client.bottom : std::max(0L, client.bottom - barHeight);
-    SetWindowPos(view_->Handle(), nullptr, 0, 0, client.right, viewHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    for (const HWND content : {view_->Handle(), tiles_->Handle()})
+        SetWindowPos(content, nullptr, 0, 0, client.right, viewHeight, SWP_NOZORDER | SWP_NOACTIVATE);
     // 全画面では画像の上に重ねる。画像の大きさは変えない。
     SetWindowPos(bar_->Handle(), HWND_TOP, 0, client.bottom - barHeight, client.right, barHeight,
                  SWP_NOACTIVATE | (barVisible_ ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
-    if (!barVisible_ && bar_->HasFocus()) SetFocus(view_->Handle());
+    if (!barVisible_ && bar_->HasFocus()) SetFocus(Content());
 }
 
 } // namespace iv

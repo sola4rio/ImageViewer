@@ -14,6 +14,13 @@ if (-not $Images) {
 Start-Report 'perf'
 # One at a time: running them together would distort the results.
 Invoke-Step 'startup' $perf @('startup', $app)
+$parent = Join-Path $Root 'testdata\jpg'
+if (-not (Test-Path -LiteralPath (Join-Path $parent 'folder30'))) {
+    & (Find-Binary 'prototype\Release\proto_gen.exe') (Join-Path $Root 'testdata') 30 500
+    if ($LASTEXITCODE -ne 0) { throw 'proto_gen failed' }
+}
+Invoke-Step 'startup with 30 folders' $perf @('startup', $app, $parent, '30')
+Invoke-Step '30 folders: move, list, reorder' $perf @('folders', $parent, '30')
 Invoke-Step 'flip' $perf @('flip', $Images)
 foreach ($case in @(1920, 1080, 0), @(3840, 2160, 0), @(1920, 1080, 256), @(3840, 2160, 512), @(3840, 2160, 256)) {
     $name = if ($case[2]) { "$($case[2]) MB" } else { 'default limit' }

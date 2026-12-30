@@ -1,5 +1,7 @@
 #include "ui/image_view.h"
 
+#include "ui/theme.h"
+
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dwrite.h>
@@ -24,8 +26,6 @@ constexpr UINT_PTR kRestoreTimer = 1;
 constexpr UINT kRestoreIntervalMs = 200;
 constexpr int kTextSize = 16; // 96 DPI 基準
 constexpr int kTextMargin = 24;
-constexpr COLORREF kBackground = RGB(32, 32, 32);
-constexpr COLORREF kText = RGB(240, 240, 240);
 
 struct GraphicsFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -36,12 +36,6 @@ void Check(HRESULT hr, const char* api)
     if (SUCCEEDED(hr)) return;
     LogFailure(api, static_cast<DWORD>(hr));
     throw GraphicsFailure(api);
-}
-
-bool HighContrast()
-{
-    HIGHCONTRASTW info{sizeof info};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof info, &info, 0) && (info.dwFlags & HCF_HIGHCONTRASTON);
 }
 
 D2D1_COLOR_F ToColor(COLORREF c) { return {GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, 1.0f}; }
@@ -84,7 +78,7 @@ struct ImageView::Graphics {
         ComPtr<ID2D1Device> device;
         Check(d2d->CreateDevice(dxgi.Get(), &device), "ID2D1Factory1::CreateDevice");
         Check(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context), "CreateDeviceContext");
-        Check(context->CreateSolidColorBrush(ToColor(kText), &brush), "CreateSolidColorBrush");
+        Check(context->CreateSolidColorBrush(ToColor(kDarkText), &brush), "CreateSolidColorBrush");
         Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &write), "DWriteCreateFactory");
         AttachBackBuffer();
     }
@@ -355,12 +349,12 @@ void ImageView::Draw()
         bitmap = g.Upload(useDetail ? detail_ : image_);
     }
     g.context->BeginDraw();
-    g.context->Clear(ToColor(highContrast ? GetSysColor(COLOR_WINDOW) : kBackground));
+    g.context->Clear(ToColor(highContrast ? GetSysColor(COLOR_WINDOW) : kDarkBackground));
     if (image_) {
         // 大きさが変わった直後は、今ある画像を引き伸ばして描く。
         g.context->DrawBitmap(bitmap, ToRect(zoom_.Place(image_->sourceSize, g.size)), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
     } else {
-        g.DrawMessage(text_, highContrast ? GetSysColor(COLOR_WINDOWTEXT) : kText);
+        g.DrawMessage(text_, highContrast ? GetSysColor(COLOR_WINDOWTEXT) : kDarkText);
     }
     Check(g.context->EndDraw(), "ID2D1DeviceContext::EndDraw");
     Check(g.swapChain->Present(1, 0), "IDXGISwapChain::Present");
