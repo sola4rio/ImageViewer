@@ -32,5 +32,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # 並び順は地域の設定で変わるので、利用PC と合わせる
+      - name: Use Japanese regional settings
+        run: Set-Culture ja-JP
       - name: Configure, build and test
         run: cmake --workflow --preset ${{ matrix.preset }}

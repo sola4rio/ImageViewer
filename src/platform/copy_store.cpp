@@ -27,7 +27,6 @@ namespace {
 
 constexpr uint64_t kMaxQueuedBytes = 128ull << 20; // 書き込みを待つ分。先読みの使用量にも数えられている
 constexpr uint64_t kHurryBytes = 16ull << 20;     // これよりたまったら、優先度を戻して書く
-constexpr std::chrono::milliseconds kRoomTimeout{500}; // 待つ分がいっぱいのとき、空くのを待つ時間
 constexpr uint64_t kAccessSeconds = 3600;          // 見た日時を書く間隔
 constexpr Size kShrunkSize{1920, 1080};
 constexpr wchar_t kIndexName[] = L"index.txt";
@@ -166,7 +165,7 @@ struct CopyStore::Shared {
         std::unique_lock lock(mutex);
         const auto full = [&] { return queuedBytes > 0 && queuedBytes + page.bytes > kMaxQueuedBytes; };
         // 保存場所のほうが速い。先のページの読み込みを少し待たせ、複製できないページを残さない
-        if (full()) room.wait_for(lock, kRoomTimeout, [&] { return closing || status != Status::Ok || !full(); });
+        if (full()) room.wait_for(lock, options.roomTimeout, [&] { return closing || status != Status::Ok || !full(); });
         const std::shared_ptr<Folder> folder = Find(key);
         if (closing || status != Status::Ok || !folder || !folder->eligible || !(folder->external || page.notDownloaded)) return;
         if (const auto it = folder->copies.find(page.name); it != folder->copies.end() && Matches(it->second, page)) return;
