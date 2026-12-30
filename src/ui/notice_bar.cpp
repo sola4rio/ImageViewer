@@ -15,6 +15,7 @@ constexpr int kHeight = 40;
 constexpr int kButtonHeight = 28;
 constexpr int kButtonPadding = 14;
 constexpr int kGap = 8;
+constexpr int kFrameWidth = 3, kFrameGap = 2; // 選んでいるボタンの枠。ボタンの周りの余白(6 以上)に収める
 
 struct Button {
     int command;
@@ -37,7 +38,7 @@ NoticeBar::NoticeBar(HWND parent)
         return window;
     };
     label_ = child(L"STATIC", {}, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0);
-    for (const Button& button : kButtons) buttons_.push_back(child(L"BUTTON", LoadText(button.text), WS_TABSTOP | BS_PUSHBUTTON, button.command));
+    for (const Button& button : kButtons) buttons_.push_back(child(L"BUTTON", LoadText(button.text), WS_TABSTOP | BS_PUSHBUTTON | BS_NOTIFY, button.command));
     Rebuild();
 }
 
@@ -129,17 +130,41 @@ COLORREF NoticeBar::Background() const
     return HighContrast() ? GetSysColor(COLOR_WINDOW) : kDarkBackground;
 }
 
+// 標準のボタンは、選ばれたときの色の変化が淡くて見分けにくいので、外側に太い枠を描く。
+void NoticeBar::DrawFocusFrame(HDC dc) const
+{
+    const HWND focus = GetFocus();
+    if (std::ranges::find(buttons_, focus) == buttons_.end() || (GetWindowLongW(focus, GWL_STYLE) & WS_VISIBLE) == 0) return;
+    RECT frame{};
+    GetWindowRect(focus, &frame);
+    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&frame), 2);
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    const int gap = ScaleForDpi(kFrameGap, dpi), width = ScaleForDpi(kFrameWidth, dpi);
+    InflateRect(&frame, gap, gap);
+    const RECT inner = frame;
+    InflateRect(&frame, width, width);
+    SetDCBrushColor(dc, HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : content_.centered ? kFocusOnDark : kFocusOnLight);
+    const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    for (const RECT& side : {RECT{frame.left, frame.top, frame.right, inner.top}, RECT{frame.left, inner.bottom, frame.right, frame.bottom},
+                             RECT{frame.left, inner.top, inner.left, inner.bottom}, RECT{inner.right, inner.top, frame.right, inner.bottom}})
+        FillRect(dc, &side, brush);
+}
+
 std::optional<LRESULT> NoticeBar::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (!label_) return std::nullopt;
     const auto dc = reinterpret_cast<HDC>(wParam);
     switch (message) {
-    case WM_SIZE: Arrange(); return 0;
+    case WM_SIZE:
+        Arrange();
+        InvalidateRect(hwnd_, nullptr, TRUE); // ボタンと一緒に、枠の位置も変わる
+        return 0;
     case WM_ERASEBKGND: {
         RECT client{};
         GetClientRect(hwnd_, &client);
         SetDCBrushColor(dc, Background());
         FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        DrawFocusFrame(dc);
         return 1;
     }
     case WM_CTLCOLORSTATIC:
@@ -148,7 +173,10 @@ std::optional<LRESULT> NoticeBar::OnMessage(UINT message, WPARAM wParam, LPARAM 
         SetBkColor(dc, Background());
         SetDCBrushColor(dc, Background());
         return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
-    case WM_COMMAND: return SendMessageW(GetParent(hwnd_), message, wParam, lParam);
+    case WM_COMMAND:
+        if (HIWORD(wParam) == BN_SETFOCUS || HIWORD(wParam) == BN_KILLFOCUS) InvalidateRect(hwnd_, nullptr, TRUE);
+        // 親は通知の種類を見ないので、押されたときだけ伝える。
+        return HIWORD(wParam) == BN_CLICKED ? SendMessageW(GetParent(hwnd_), message, wParam, lParam) : 0;
     default: return std::nullopt;
     }
 }

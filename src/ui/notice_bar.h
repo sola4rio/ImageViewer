@@ -41,6 +41,7 @@ private:
     void Arrange();
     int WidthOf(const std::wstring& text) const;
     COLORREF Background() const;
+    void DrawFocusFrame(HDC dc) const;
 
     Content content_;
     HWND label_ = nullptr; // 子なので、一緒に破棄される

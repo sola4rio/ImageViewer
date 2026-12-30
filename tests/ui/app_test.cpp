@@ -7,7 +7,9 @@
 
 #include <dbt.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -885,6 +887,70 @@ TEST(SignInReadsFolderAgain)
     CHECK(app.Until([&] { return !app.window.Notices().Visible(); }));
 }
 
+namespace {
+
+// 背景との明暗の比が3以上ある枠が、ボタンの四方を囲む太さ。一番細い辺の値を返す
+int FocusRing(iv::MainWindow& window, HWND button)
+{
+    const HWND notice = window.Notices().Handle();
+    RECT client{}, area{};
+    GetClientRect(notice, &client);
+    GetWindowRect(button, &area);
+    MapWindowPoints(nullptr, notice, reinterpret_cast<POINT*>(&area), 2);
+    const HDC screen = GetDC(nullptr);
+    const iv::UniqueMemoryDc dc(CreateCompatibleDC(screen));
+    const iv::UniqueBitmap bitmap(CreateCompatibleBitmap(screen, client.right, client.bottom));
+    ReleaseDC(nullptr, screen);
+    const HGDIOBJ previous = SelectObject(dc.Get(), bitmap.Get());
+    SendMessageW(notice, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc.Get()), 0);
+    const auto light = [&](LONG x, LONG y) {
+        const COLORREF color = GetPixel(dc.Get(), x, y);
+        const auto linear = [](BYTE value) { return std::pow(value / 255.0, 2.2); };
+        return 0.2126 * linear(GetRValue(color)) + 0.7152 * linear(GetGValue(color)) + 0.0722 * linear(GetBValue(color)) + 0.05;
+    };
+    const double background = light(0, 0);
+    const auto thickness = [&](LONG x, LONG y, LONG dx, LONG dy) {
+        int count = 0;
+        for (; x >= 0 && y >= 0 && x < client.right && y < client.bottom; x += dx, y += dy) {
+            const double value = light(x, y);
+            if (std::max(value, background) / std::min(value, background) >= 3) ++count;
+            else if (count > 0) break;
+        }
+        return count;
+    };
+    const LONG x = (area.left + area.right) / 2, y = (area.top + area.bottom) / 2;
+    const int result = std::min({thickness(area.left - 1, y, -1, 0), thickness(area.right, y, 1, 0), thickness(x, area.top - 1, 0, -1), thickness(x, area.bottom, 0, 1)});
+    SelectObject(dc.Get(), previous);
+    return result;
+}
+
+} // namespace
+
+TEST(FocusedNoticeButtonHasThickFrame)
+{
+    const Nas nas(1);
+    nas.state->folderError = iv::LoadError::Authentication;
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(1));
+    for (const bool centered : {true, false}) { // 暗い背景の中央と、明るい帯
+        if (!centered) app.window.ShowList();
+        CHECK(app.Until([&] { return NoticeButton(app.window, IDC_SIGN_IN) && app.window.Settled() && app.window.Notices().Centered() == centered; }));
+        std::vector<HWND> buttons{NoticeButton(app.window, IDC_SIGN_IN)};
+        if (centered) buttons.insert(buttons.begin(), NoticeButton(app.window, IDC_RELOAD)); // 一覧では、サインインだけが出る
+        const int thick = iv::ScaleForDpi(3, GetDpiForWindow(app.window.Handle()));
+        const int reads = nas.state->folderReads;
+        for (const HWND button : buttons) CHECK_EQ(FocusRing(app.window, button), 0);
+        for (const HWND button : buttons) {
+            app.Key(VK_TAB);
+            CHECK(app.Until([&] { return GetFocus() == button; }));
+            CHECK(FocusRing(app.window, button) >= thick);
+        }
+        app.Key(VK_ESCAPE);
+        CHECK(app.Until([&] { return !app.window.Notices().HasFocus(); }));
+        for (const HWND button : buttons) CHECK_EQ(FocusRing(app.window, button), 0);
+        CHECK_EQ(nas.state->folderReads.load(), reads); // 選ぶだけでは、実行しない
+    }
+}
 TEST(ReturnedDriveIsReadAgain)
 {
     const Album album(1);
