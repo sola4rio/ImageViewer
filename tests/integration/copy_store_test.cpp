@@ -455,7 +455,9 @@ TEST(ShrinkingStoresSmallerCopy)
 TEST(FastSourceIsCopiedCompletely)
 {
     const TempFolder temp;
-    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    CopyStore::Options options = OptionsFor(temp.Path());
+    options.roomTimeout = 60s; // ディスクの速さによらず、空くまで待つことを確かめる
+    CopyStore store(options, kIgnore);
     constexpr int kPages = 240, kThreads = 4;
     std::vector<PageInfo> pages;
     for (int i = 0; i < kPages; ++i) pages.push_back(Page(i, 1 << 20));

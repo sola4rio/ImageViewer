@@ -25,6 +25,7 @@ public:
         bool shrink = false; // フルHDに縮小する
         uint64_t lowSpace = 5ull << 30, enoughSpace = 6ull << 30;
         std::chrono::milliseconds retryInterval = std::chrono::seconds(60);  // 複製をやめた後、確かめ直すまで
+        std::chrono::milliseconds roomTimeout{500}; // 書き込みを待つ分がいっぱいのとき、空くのを待つ時間
         std::chrono::milliseconds cleanupDelay = std::chrono::seconds(30);   // 起動してから、最初のクリーンアップまで
         std::chrono::milliseconds cleanupInterval = std::chrono::hours(24);
         // テストで差し替えられるようにする。空き容量を調べられなければ空
