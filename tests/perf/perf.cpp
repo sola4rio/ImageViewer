@@ -305,10 +305,15 @@ void Startup(const std::wstring& exe, const std::vector<std::wstring>& folders =
     Session session(options);
     MainWindow& window = session.Window();
     Expect("folders are restored", session.Until([&] {
-        return window.Folders().Count() == folders.size() && window.FindThumbnail(0) && window.Settled() && (!copies || window.Copies()->Idle());
+        if (window.Folders().Count() != folders.size() || !window.Settled() || (copies && !window.Copies()->Idle())) return false;
+        const ListPosition visible = window.Tiles().Visible(); // 並べ替えていると、選択したフォルダーは先頭とは限らない
+        for (size_t i = visible.first; i < visible.first + visible.count; ++i)
+            if (!window.FindThumbnail(i)) return false;
+        return visible.count > 0;
     }));
     if (copies) printf("     %zu copies on record\n", window.Copies()->Count());
     if (records) Expect("10,000 records are read", window.Records().Count() == 10000);
+    if (records) Expect("the last selected folder is shown", window.CurrentSettings().order == FolderOrder::Newest && window.Folders().At(window.Tiles().Selected()).manual == 0);
     Judge("private bytes after startup without preloading", PrivateMb() - static_cast<double>(window.Preload().UsedBytes()) / (1 << 20), 50, "MB");
 }
 
