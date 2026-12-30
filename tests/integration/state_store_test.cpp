@@ -15,6 +15,7 @@ namespace {
 
 const SavedState kState{{{"C:\\a", "1.jpg"}, {"C:\\日本語", ""}}, 1};
 const auto kIgnore = [] {};
+constexpr auto kRetry = 60s, kExit = 10s; // 書き終えてから閉じる。CI のディスクは、アプリの上限(800ms)より遅くなることがある
 
 std::string ReadText(const std::filesystem::path& path)
 {
@@ -43,7 +44,7 @@ TEST(StateIsSavedAndRestored)
     const auto folder = temp.Path() / L"new" / L"ImageViewer"; // なければ作る
     CHECK(Load(folder) == SavedState{});
     {
-        StateStore store(folder.wstring(), kIgnore);
+        StateStore store(folder.wstring(), kIgnore, kRetry, kExit);
         store.Save({});
         store.Save(kState); // 終了時に、最後の内容を書き終える
     }
@@ -67,7 +68,7 @@ TEST(InterruptedSaveKeepsPreviousState)
     WriteText(temp.Path() / L"folders.txt", FormatState(kState));
     WriteText(temp.Path() / L"folders.txt.tmp", "ImageViewer-st");
     CHECK(Load(temp.Path()) == kState);
-    { StateStore(temp.Path().wstring(), kIgnore).Save({{{"C:\\b", ""}}, 0}); }
+    { StateStore(temp.Path().wstring(), kIgnore, kRetry, kExit).Save({{{"C:\\b", ""}}, 0}); }
     CHECK_EQ(Load(temp.Path()).folders.size(), 1u);
 }
 
@@ -78,7 +79,7 @@ TEST(NewerFileIsNotOverwritten)
     text.replace(text.find(" 1\n"), 3, " 9\n");
     WriteText(temp.Path() / L"folders.txt", text);
     CHECK(Load(temp.Path()) == SavedState{});
-    { StateStore(temp.Path().wstring(), kIgnore).Save(kState); }
+    { StateStore(temp.Path().wstring(), kIgnore, kRetry, kExit).Save(kState); }
     CHECK_EQ(ReadText(temp.Path() / L"folders.txt"), text);
 }
 
@@ -109,7 +110,7 @@ TEST(UnreadableFileIsNotOverwritten)
     {
         const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
         CHECK(Load(temp.Path()) == SavedState{});
-        StateStore(temp.Path().wstring(), kIgnore).Save({});
+        StateStore(temp.Path().wstring(), kIgnore, kRetry, kExit).Save({});
     }
     CHECK(Load(temp.Path()) == kState);
 }
@@ -137,7 +138,7 @@ TEST(SettingsAreSavedSeparately)
 {
     const TempFolder temp;
     const Settings settings{1024, false, "D:\\複製", 10, 30, true, {"C:\\前"}};
-    { StateStore(temp.Path().wstring(), kIgnore).SaveSettings(settings); }
+    { StateStore(temp.Path().wstring(), kIgnore, kRetry, kExit).SaveSettings(settings); }
     CHECK(!std::filesystem::exists(temp.Path() / L"folders.txt"));
     WriteText(temp.Path() / L"folders.txt", "broken"); // 片方が壊れていても、もう片方は使う
     {
@@ -190,7 +191,7 @@ std::vector<FolderRecord> LoadRecords(const std::filesystem::path& folder)
 TEST(RecordsAreSavedSeparately)
 {
     const TempFolder temp;
-    { StateStore(temp.Path().wstring(), kIgnore).SaveRecords(kRecords); }
+    { StateStore(temp.Path().wstring(), kIgnore, kRetry, kExit).SaveRecords(kRecords); }
     CHECK(!std::filesystem::exists(temp.Path() / L"folders.txt"));
     WriteText(temp.Path() / L"folders.txt", "broken");
     CHECK(LoadRecords(temp.Path()) == kRecords);

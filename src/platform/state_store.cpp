@@ -24,7 +24,7 @@ struct StateStore::Shared {
 
     std::wstring folder;
     std::function<void()> loadedCallback;
-    std::chrono::milliseconds retryInterval{};
+    std::chrono::milliseconds retryInterval{}, exitTimeout{};
 
     std::mutex mutex;
     std::condition_variable wake, finished;
@@ -112,7 +112,7 @@ struct StateStore::Shared {
     }
 };
 
-StateStore::StateStore(std::wstring folder, std::function<void()> loaded, std::chrono::milliseconds retryInterval)
+StateStore::StateStore(std::wstring folder, std::function<void()> loaded, std::chrono::milliseconds retryInterval, std::chrono::milliseconds exitTimeout)
     : shared_(std::make_shared<Shared>())
 {
     shared_->state.path = JoinPath(folder, L"folders.txt");
@@ -124,6 +124,7 @@ StateStore::StateStore(std::wstring folder, std::function<void()> loaded, std::c
     shared_->folder = std::move(folder);
     shared_->loadedCallback = std::move(loaded);
     shared_->retryInterval = retryInterval;
+    shared_->exitTimeout = exitTimeout;
     std::thread([shared = shared_] {
         try {
             shared->Run();
@@ -141,7 +142,7 @@ StateStore::~StateStore()
     std::unique_lock lock(shared_->mutex);
     shared_->closing = true;
     shared_->wake.notify_all();
-    shared_->finished.wait_for(lock, std::chrono::milliseconds(800), [this] { return shared_->done; });
+    shared_->finished.wait_for(lock, shared_->exitTimeout, [this] { return shared_->done; });
 }
 
 std::optional<SavedState> StateStore::TakeLoaded()

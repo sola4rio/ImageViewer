@@ -16,8 +16,9 @@ namespace iv {
 class StateStore {
 public:
     // folder がなければ、保存するときに作る。すべてを読み終えたら、ワーカースレッドから loaded を呼ぶ。
-    StateStore(std::wstring folder, std::function<void()> loaded, std::chrono::milliseconds retryInterval = std::chrono::seconds(60));
-    // 保存を待っている内容を書き終える。最大 800ms で終わる。
+    StateStore(std::wstring folder, std::function<void()> loaded, std::chrono::milliseconds retryInterval = std::chrono::seconds(60),
+               std::chrono::milliseconds exitTimeout = std::chrono::milliseconds(800));
+    // 保存を待っている内容を書き終える。最大 exitTimeout で終わる。
     ~StateStore();
     StateStore(const StateStore&) = delete;
     StateStore& operator=(const StateStore&) = delete;
