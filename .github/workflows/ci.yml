@@ -1,0 +1,36 @@
+# PR と main への push で、ビルドとテストを行う。手元の `cmake --workflow --preset <名前>` と同じ内容。
+# UI テスト、性能計測、負荷試験は手元で行う(CLAUDE.md)。
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じ PR に続けて push したら、古いほうを止める
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.preset }}
+    runs-on: windows-2025-vs2026 # CMakePresets.json の Visual Studio 2026 と合わせる
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [debug, release, asan]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
