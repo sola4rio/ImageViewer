@@ -57,6 +57,8 @@ public:
     std::optional<size_t> SelectAt(POINT at);
     // キーボードで開くメニューの、画面上の位置。操作の中心のタイルが見えるようにする
     POINT MenuPosition();
+    // indices だけを選び、focus を操作の中心にする
+    void Select(const std::vector<size_t>& indices, size_t focus);
     // 選んでいるタイルを、左右か上下へ1つ分動かす。離れているものは1か所に集める
     void MoveSelected(WPARAM arrowKey);
     ListPosition Visible() const;
@@ -85,7 +87,6 @@ private:
     void SetSpacing(int iconHeight);
     void FillCells();
     void Select(size_t index) { Select(std::vector{index}, index); }
-    void Select(const std::vector<size_t>& indices, size_t focus);
     void SelectEverything();
     std::vector<uint64_t> Ids() const;
     // 先頭のタイルのマスの左上
@@ -105,6 +106,7 @@ private:
     size_t count_ = 0;
     ListPosition reported_;
     bool reportPending_ = false;
+    bool selecting_ = false; // Select の途中
     std::vector<uint64_t> ids_; // 今リストに出しているもの。メモリが足りずに控えられなければ空
     std::vector<size_t> dragging_; // 並べ替えているタイル。昇順
     std::optional<size_t> insertion_;
