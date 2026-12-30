@@ -18,6 +18,7 @@
 #include <functional>
 #include <iterator>
 #include <new>
+#include <numeric>
 #include <thread>
 
 // 確保の失敗を再現する。0 になった確保を1回だけ失敗させる。負なら何もしない。
@@ -2324,6 +2325,31 @@ TEST(GroupsAreReordered)
     Choose(tiles, {0, 2, 7});
     alt(VK_LEFT); // 離れていたら、1か所に集まる
     CHECK(Names(app.window) == L"6 1 8 2 4 3 5 7 " && tiles.SelectedAll() == Indices({0, 1, 2}));
+}
+
+// 多くを選んだままの並べ替えで、UI スレッドを長く占有しない。リストは、選ぶたびに1件の中身を尋ねてくる
+TEST(MovingManyTilesDoesNotDescribeEachTile)
+{
+    Local app;
+    int described = 0;
+    size_t landed = 0;
+    iv::FolderTiles tiles(app.window.Handle(), {
+        [&described](size_t index) { ++described; iv::FolderTiles::Tile tile; tile.name = std::to_wstring(index); return tile; },
+        [](size_t) {}, [](const std::vector<size_t>&) {}, [](size_t) {},
+        [&landed](const std::vector<size_t>&, size_t before) -> std::optional<size_t> { return landed = before; },
+        [] {}, [](size_t) { return std::wstring(); }, [] { return true; }, [](size_t index) { return static_cast<uint64_t>(index); },
+    });
+    SetWindowPos(tiles.Handle(), nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+    tiles.Reset(400, 0);
+    std::vector<int> chosen(200);
+    std::iota(chosen.begin(), chosen.end(), 100);
+    Choose(tiles, chosen);
+    described = 0;
+    tiles.MoveSelected(VK_LEFT);
+    CHECK_EQ(landed, 99u);
+    const std::vector<size_t> selected = tiles.SelectedAll();
+    CHECK(selected.size() == 200 && selected.front() == 99 && selected.back() == 298);
+    CHECK(described < 50); // 見えている分だけ
 }
 
 TEST(SelectionSurvivesBackgroundChanges)

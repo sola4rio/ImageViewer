@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -664,7 +665,9 @@ void Folders(const std::vector<std::wstring>& folders)
         }
         UnhookWinEvent(hook);
         for (int i = 0; i < 30; ++i) { // 半分のフォルダーを選んで、まとめて動かす
-            for (size_t f = 0; f < folders.size() / 2; ++f) ListView_SetItemState(tiles.List(), static_cast<int>(f + i % 2), LVIS_SELECTED, LVIS_SELECTED);
+            std::vector<size_t> half(folders.size() / 2);
+            std::iota(half.begin(), half.end(), static_cast<size_t>(i % 2));
+            tiles.Select(half, half.front());
             inList(group, [&] { window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, WPARAM(i % 2 ? VK_LEFT : VK_RIGHT), 1 << 29}); });
         }
         PostMessageW(tiles.List(), WM_KEYDOWN, VK_HOME, 1);
@@ -767,6 +770,8 @@ void Sort(const std::vector<std::wstring>& folders)
         filled.reset();
         const auto begin = Clock::now();
         action();
+        drawn.reset(); // その場で処理する操作では、終わった後の描画を数える
+        filled.reset();
         wait("list pictures", [&] { return filled.has_value(); });
         first.push_back(Ms(*drawn - begin));
         pictures.push_back(Ms(*filled - begin));
@@ -794,8 +799,9 @@ void Sort(const std::vector<std::wstring>& folders)
     // 評価は、選んだすべてのフォルダーに付ける。絞り込みでは、半分のフォルダーを隠して戻す。
     std::vector<double> rate, filter, filterPictures;
     const auto select = [&](size_t step) {
-        ListView_SetItemState(tiles.List(), -1, 0, LVIS_SELECTED);
-        for (size_t i = 0; i < folders.size(); i += step) ListView_SetItemState(tiles.List(), static_cast<int>(i), LVIS_SELECTED, LVIS_SELECTED);
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < folders.size(); i += step) indices.push_back(i);
+        tiles.Select(indices, 0);
     };
     select(1);
     for (int i = 0; i < 30; ++i) {
