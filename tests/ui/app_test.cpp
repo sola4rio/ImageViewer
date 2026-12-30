@@ -1,4 +1,5 @@
 #include "app_driver.h"
+#include "core/utf8.h"
 #include "sample_image.h"
 #include "temp_folder.h"
 #include "test.h"
@@ -16,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <new>
+#include <thread>
 
 // 確保の失敗を再現する。0 になった確保を1回だけ失敗させる。負なら何もしない。
 // 16 バイト以下は除く。Debug の標準ライブラリが、例外を出せない場所で使うため。
@@ -896,9 +898,8 @@ double Light(COLORREF color)
 }
 
 // 背景との明暗の比が3以上ある枠が、ボタンの四方を囲む太さ。一番細い辺の値を返す
-int FocusRing(iv::MainWindow& window, HWND button)
+int FocusRing(HWND notice, HWND button)
 {
-    const HWND notice = window.Notices().Handle();
     RECT client{}, area{};
     GetClientRect(notice, &client);
     GetWindowRect(button, &area);
@@ -925,6 +926,7 @@ int FocusRing(iv::MainWindow& window, HWND button)
     SelectObject(dc.Get(), previous);
     return result;
 }
+int FocusRing(iv::MainWindow& window, HWND button) { return FocusRing(window.Notices().Handle(), button); }
 
 } // namespace
 
@@ -1270,7 +1272,7 @@ TEST(StorageProblemsAreShownInStrip)
     options.copies.folder = (data.Path() / L"file" / L"copies").wstring(); // フォルダーを作れない
     Local app(options);
     app.window.OpenFolders(nas.Paths(1));
-    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(app.window) == L"複製先を使えません"; }));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(app.window) == L"複製先を使えません" && NoticeButton(app.window, IDC_SETTINGS); }));
 }
 
 TEST(ExitAsksWhenListCannotBeSaved)
@@ -1329,4 +1331,283 @@ TEST(ExitDialogLeavesWithoutSaving)
         automation.Press(dialog, L"保存せずに終了");
         return WaitForSingleObject(app.Process(), 1000) == WAIT_OBJECT_0;
     }));
+}
+
+namespace {
+
+HWND FindDialog(DWORD process)
+{
+    HWND dialog = nullptr;
+    while ((dialog = FindWindowExW(nullptr, dialog, L"#32770", nullptr)) != nullptr) {
+        DWORD id = 0;
+        GetWindowThreadProcessId(dialog, &id);
+        if (id == process && IsWindowVisible(dialog)) return dialog;
+    }
+    return nullptr;
+}
+
+std::wstring ItemText(HWND dialog, int id)
+{
+    wchar_t text[600]{};
+    SendMessageW(GetDlgItem(dialog, id), WM_GETTEXT, 600, reinterpret_cast<LPARAM>(text));
+    return text;
+}
+void SetItem(HWND dialog, int id, const std::wstring& text) { SendMessageW(GetDlgItem(dialog, id), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str())); }
+void Click(HWND dialog, int id) { SendMessageW(GetDlgItem(dialog, id), BM_CLICK, 0, 0); }
+bool Enabled(HWND dialog, int id) { return IsWindowEnabled(GetDlgItem(dialog, id)) != FALSE; }
+
+// 画面の中で選ばれている部品。別のアプリが前に出ると、選択が失われるので、画面を選び直して戻す
+HWND FocusOf(HWND dialog)
+{
+    GUITHREADINFO info{sizeof info};
+    GetGUIThreadInfo(GetWindowThreadProcessId(dialog, nullptr), &info);
+    if (!info.hwndFocus) SendMessageW(dialog, WM_ACTIVATE, WA_ACTIVE, 0);
+    return info.hwndFocus;
+}
+
+// 設定画面を開き、別のスレッドから操作する。開いている間、このスレッドは画面の処理を続ける
+void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use)
+{
+    std::thread user([&] {
+        HWND dialog = nullptr;
+        if (CHECK(WaitUntil([&] { return (dialog = FindDialog(GetCurrentProcessId())) != nullptr; }))) {
+            SendMessageW(dialog, WM_NULL, 0, 0);
+            use(dialog);
+            CHECK(WaitUntil([&] { return !IsWindow(dialog); }));
+        }
+        if (IsWindow(dialog)) PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    SendMessageW(window.Handle(), WM_COMMAND, IDC_SETTINGS, 0);
+    user.join();
+}
+
+std::string FileText(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+size_t CopiedImages(const std::filesystem::path& folder)
+{
+    size_t count = 0;
+    if (std::filesystem::exists(folder))
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(folder)) count += entry.path().extension() == L".img";
+    return count;
+}
+
+} // namespace
+
+TEST(SettingsAreAppliedWithoutRestart)
+{
+    const Nas nas(2);
+    const TempFolder data;
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    const std::filesystem::path before = options.copies.folder, after = data.Path() / L"選んだ場所";
+    {
+        Local app(options);
+        app.window.OpenFolders(nas.Paths(1));
+        CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Copies()->Idle() && app.window.Copies()->Count() == 3; }));
+        const uint64_t limit = app.window.MemoryLimit();
+        UseDialog(app.window, [&](HWND dialog) {
+            CHECK(ItemText(dialog, IDC_MEMORY) == std::to_wstring(limit >> 20) && ItemText(dialog, IDC_CAPACITY) == L"50" && ItemText(dialog, IDC_DAYS) == L"14");
+            CHECK(ItemText(dialog, IDC_FOLDER).empty() && IsDlgButtonChecked(dialog, IDC_COPY) && !IsDlgButtonChecked(dialog, IDC_SHRINK));
+            SetItem(dialog, IDC_MEMORY, L"600");
+            SetItem(dialog, IDC_FOLDER, after.wstring() + L"\\");
+            SetItem(dialog, IDC_DAYS, L"30");
+            Click(dialog, IDOK);
+        });
+        CHECK_EQ(app.window.MemoryLimit(), 600ull << 20);
+        CHECK(app.Shows("1.jpg"));
+        CHECK(app.Until([&] { return CopiedImages(before) == 0 && app.window.CurrentSettings().oldFolders.empty(); }));
+        app.window.OpenFolders({nas.Paths(2)[1]}); // 新しく読んだものは、新しい場所に複製する
+        CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Copies()->Count() == 4; }));
+        CHECK_EQ(CopiedImages(after), 4u);
+    }
+    nas.state->folderError = nas.state->pageError = iv::LoadError::Unreachable;
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.window.Folders().At(1).fromCopy; })); // 次の起動でも使う
+    CHECK_EQ(app.window.MemoryLimit(), 600ull << 20);
+    CHECK_EQ(app.window.CurrentSettings().copyDays, 30u);
+}
+
+TEST(SettingsOutsideRangeAreNotAccepted)
+{
+    const Album album(1);
+    const TempFolder data;
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    Local app(options);
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const iv::Settings before = app.window.CurrentSettings();
+    UseDialog(app.window, [&](HWND dialog) {
+        const auto rejected = [&](int id, const std::wstring& value, const std::wstring& reason) {
+            const std::wstring previous = ItemText(dialog, id);
+            SetItem(dialog, id, value);
+            Click(dialog, IDOK);
+            CHECK(WaitUntil([&] { return ItemText(dialog, IDC_MESSAGE).find(reason) != std::wstring::npos; }));
+            CHECK(IsWindow(dialog) && WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, id); })); // 直す場所を選ぶ
+            SetItem(dialog, id, previous);
+        };
+        rejected(IDC_MEMORY, L"511", L"メモリの上限は、512〜");
+        rejected(IDC_MEMORY, L"999999999", L"メモリの上限は、512〜");
+        rejected(IDC_CAPACITY, L"501", L"容量の上限は、1〜500 の数で");
+        rejected(IDC_CAPACITY, L"", L"容量の上限は、1〜500 の数で");
+        rejected(IDC_DAYS, L"0", L"保存期間は、1〜365 の数で");
+        rejected(IDC_FOLDER, L"copies", L"ドライブから始まる場所");
+        rejected(IDC_FOLDER, L"\\\\nas\\copies", L"ネットワーク上の場所");
+        rejected(IDC_FOLDER, album.Path(1), L"一覧にあるフォルダーと重なる");
+        rejected(IDC_FOLDER, album.Path(1) + L"\\copies", L"一覧にあるフォルダーと重なる");
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 先に設定画面を閉じてもらう
+        CHECK(IsWindow(app.window.Handle()));
+        SetItem(dialog, IDC_DAYS, L"20");
+        Click(dialog, IDCANCEL);
+    });
+    CHECK(app.window.CurrentSettings() == before && !std::filesystem::exists(data.Path() / L"settings.txt"));
+    CHECK(app.Shows("1.jpg"));
+}
+
+TEST(CopyingCanBeTurnedOff)
+{
+    const Nas nas(2);
+    const TempFolder data;
+    Local app(WithCopies(nas, data));
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Copies()->Idle() && app.window.Copies()->Count() == 3; }));
+    UseDialog(app.window, [&](HWND dialog) {
+        SetItem(dialog, IDC_CAPACITY, L"0"); // 変えられなくなった項目の間違いは、妨げない
+        Click(dialog, IDC_COPY);
+        for (const int id : {IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_SHRINK}) CHECK(!Enabled(dialog, id));
+        CHECK(Enabled(dialog, IDC_MEMORY) && Enabled(dialog, IDC_COPY) && Enabled(dialog, IDOK));
+        Click(dialog, IDOK);
+    });
+    CHECK(!app.window.CurrentSettings().copy && app.window.CurrentSettings().copyGb == 50);
+    CHECK(app.Until([&] { return app.window.Copies()->Idle(); }));
+    app.window.OpenFolders({nas.Paths(2)[1]});
+    CHECK(app.Until([&] { return app.window.State().Position().Count() == 4 && app.window.Settled() && app.window.Copies()->Idle(); }));
+    CHECK_EQ(app.window.Copies()->Count(), 3u); // 既にある分は残す
+}
+
+TEST(SettingsButtonFixesCopyFolder)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    data.Write(L"file", std::vector<uint8_t>(1));
+    options.copies.folder = (data.Path() / L"file" / L"copies").wstring(); // フォルダーを作れない
+    options.editSettings = [&](HWND, const iv::SettingsContext& context) {
+        iv::Settings settings = context.settings;
+        settings.copyFolder = iv::ToUtf8((data.Path() / L"ok").wstring());
+        return std::optional(settings);
+    };
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return NoticeButton(app.window, IDC_SETTINGS) != nullptr; }));
+    SendMessageW(NoticeButton(app.window, IDC_SETTINGS), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return !app.window.Notices().Visible() && app.window.Copies()->Idle(); }));
+    CHECK(app.window.Copies()->State() == iv::CopyStore::Status::Ok);
+    CHECK(app.window.View().Handle() == GetFocus() || GetFocus() == nullptr); // 消えたボタンに、フォーカスを残さない
+}
+
+TEST(UnsavedSettingsAreReported)
+{
+    const TempFolder data;
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    const auto next = std::make_shared<uint64_t>(700);
+    options.editSettings = [=](HWND, const iv::SettingsContext& context) {
+        iv::Settings settings = context.settings;
+        settings.memoryMb = *next;
+        return std::optional(settings);
+    };
+    const auto asked = std::make_shared<int>(0);
+    options.confirmExit = [=](HWND) { return ++*asked, false; };
+    Local app(options);
+    const auto file = data.Path() / L"settings.txt";
+    const auto edit = [&] { return SendMessageW(app.window.Handle(), WM_COMMAND, IDC_SETTINGS, 0), true; };
+    CHECK(app.Until([&] { return edit() && std::filesystem::exists(file); })); // 前の設定を読み終えるまでは、開かない
+    CHECK(app.Until([&] { return FileText(file).find("memory-mb\t700") != std::string::npos; }));
+    iv::UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    *next = 800;
+    edit();
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"設定を保存できません。自動で再試行します"; }));
+    CHECK_EQ(app.window.MemoryLimit(), 800ull << 20); // 保存できなくても、反映はする
+    SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    CHECK(*asked == 1 && IsWindow(app.window.Handle()));
+    lock = {};
+    SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    CHECK(*asked == 1 && FileText(file).find("memory-mb\t800") != std::string::npos);
+}
+
+TEST(SettingsWorkByKeyboardAndAutomation)
+{
+    const Album album(1);
+    const TempFolder data;
+    Local app([&] {
+        iv::MainWindow::Options options;
+        options.stateFolder = data.Path().wstring();
+        options.copies.folder = (data.Path() / L"copies").wstring();
+        return options;
+    }());
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const Automation automation;
+    CHECK(automation.Find(app.window.Handle(), L"設定") != nullptr);
+
+    int opened = 0;
+    std::thread user([&] {
+        HWND dialog = nullptr;
+        if (!CHECK(WaitUntil([&] { return (dialog = FindDialog(GetCurrentProcessId())) != nullptr; }))) return;
+        ++opened;
+        const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
+        // Tab で、画面の並びどおりに移る。選んでいる部品は、太い枠で囲む
+        for (const int id : {IDC_MEMORY, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_SHRINK, IDOK, IDCANCEL, IDC_MEMORY}) {
+            const HWND control = GetDlgItem(dialog, id);
+            if (!CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; }))) {
+                const HWND actual = FocusOf(dialog);
+                std::cerr << "  expected " << id << ", focus " << actual << " id " << GetDlgCtrlID(actual) << "\n";
+            }
+            PostMessageW(control, WM_KEYDOWN, VK_TAB, 1);
+        }
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_COPY); }));
+        SetItem(dialog, IDC_CAPACITY, L"70");
+        PostMessageW(GetDlgItem(dialog, IDC_COPY), WM_KEYDOWN, VK_RETURN, 1);
+        CHECK(WaitUntil([&] { return !IsWindow(dialog); }));
+        if (IsWindow(dialog)) PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    BYTE keys[256]{}, control[256]{};
+    GetKeyboardState(keys);
+    std::copy(std::begin(keys), std::end(keys), control);
+    control[VK_CONTROL] = 0x80;
+    SetKeyboardState(control);
+    const bool handled = app.window.PreTranslate({app.window.View().Handle(), WM_KEYDOWN, VK_OEM_COMMA, 1});
+    SetKeyboardState(keys);
+    user.join();
+    CHECK(handled && opened == 1);
+    CHECK_EQ(app.window.CurrentSettings().copyGb, 70u);
+}
+
+TEST(SecondLaunchBringsSettingsForward)
+{
+    const TempFolder data;
+    const App app(IV_APP_PATH, data);
+    HWND dialog = nullptr;
+    CHECK(WaitUntil([&] { // 前の設定を読み終えるまでは、開かない
+        PostMessageW(app.Main(), WM_COMMAND, IDC_SETTINGS, 0);
+        return WaitUntil([&] { return (dialog = FindDialog(app.ProcessId())) != nullptr; }, std::chrono::milliseconds(500));
+    }));
+    CHECK(GetLastActivePopup(app.Main()) == dialog && !IsWindowEnabled(app.Main()));
+    std::wstring command = L"\"" IV_APP_PATH L"\" --data-folder \"" + data.Path().wstring() + L"\"";
+    STARTUPINFOW startup{sizeof startup};
+    PROCESS_INFORMATION second{};
+    CHECK(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &second));
+    const iv::UniqueHandle process(second.hProcess), thread(second.hThread);
+    CHECK(WaitForSingleObject(process.Get(), 10000) == WAIT_OBJECT_0);
+    CHECK(IsWindowVisible(dialog) && FindDialog(app.ProcessId()) == dialog); // 設定画面は、そのまま使える
+    PostMessageW(app.Main(), WM_CLOSE, 0, 0); // 先に設定画面を閉じてもらう
+    PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    CHECK(WaitUntil([&] { return !IsWindow(dialog) && IsWindowEnabled(app.Main()); }));
+    CHECK(app.IsRunning());
+    CHECK_EQ(app.Close(), 0);
 }

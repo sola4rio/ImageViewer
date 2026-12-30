@@ -111,7 +111,7 @@ public:
                 MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
                 continue;
             }
-            if (window_.PreTranslate(message)) continue;
+            if (IgnoreUser(message) || window_.PreTranslate(message)) continue;
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -141,6 +141,17 @@ public:
     std::function<void(bool image, Clock::time_point now)> observer;
 
 private:
+    // 計測中にこの PC のキーボードが使われても、結果を変えない。計測の入力は PostMessageW で送るので、スキャンコードがない。
+    // Ctrl が押されていると、計測の ↓ が Ctrl+↓ として無視される。
+    static bool IgnoreUser(const MSG& message)
+    {
+        if (message.message < WM_KEYFIRST || message.message > WM_KEYLAST) return false;
+        if ((message.lParam & 0xFF0000) != 0) return true;
+        BYTE keys[256]{};
+        SetKeyboardState(keys); // このスレッドの状態だけが変わる
+        return false;
+    }
+
     void Sample()
     {
         const auto now = Clock::now();
@@ -427,6 +438,98 @@ void Cleanup(int count)
     Expect("nothing is left", !fs::exists(root) || fs::is_empty(root));
 }
 
+// 設定画面を開くまでと、OK を押してから操作できるようになるまで。
+void SettingsScreen(const std::wstring& exe)
+{
+    const test::TempFolder data;
+    STARTUPINFOW startup{sizeof startup};
+    PROCESS_INFORMATION info{};
+    std::wstring command = L"\"" + exe + L"\" --data-folder \"" + data.Path().wstring() + L"\"";
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &info)) throw std::runtime_error("CreateProcessW");
+    const UniqueHandle process(info.hProcess), thread(info.hThread);
+    const auto find = [&](const wchar_t* type) {
+        HWND window = nullptr;
+        while ((window = FindWindowExW(nullptr, window, type, nullptr)) != nullptr) {
+            DWORD id = 0;
+            GetWindowThreadProcessId(window, &id);
+            if (id == info.dwProcessId && IsWindowVisible(window)) break;
+        }
+        return window;
+    };
+    const auto wait = [](const auto& condition) {
+        const auto begin = Clock::now();
+        while (!condition()) {
+            if (Ms(Clock::now() - begin) > 5000) return false;
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        return true;
+    };
+    WaitForInputIdle(process.Get(), 10000);
+    HWND window = nullptr, dialog = nullptr;
+    bool ok = wait([&] { return (window = find(L"ImageViewerMain")) != nullptr; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // 起動の処理を含めない
+    std::vector<double> open, apply;
+    for (int i = 0; ok && i < 33; ++i) {
+        auto begin = Clock::now();
+        PostMessageW(window, WM_COMMAND, IDC_SETTINGS, 0);
+        ok = wait([&] { return (dialog = find(L"#32770")) != nullptr; }) && wait([&] { return !GetUpdateRect(dialog, nullptr, FALSE); });
+        SendMessageW(dialog, WM_NULL, 0, 0);
+        if (i >= 3) open.push_back(Ms(Clock::now() - begin));
+        SendMessageW(GetDlgItem(dialog, IDC_MEMORY), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(i % 2 ? L"600" : L"700"));
+        begin = Clock::now();
+        PostMessageW(dialog, WM_COMMAND, IDOK, 0);
+        ok = ok && wait([&] { return !IsWindow(dialog) && IsWindowEnabled(window); });
+        SendMessageW(window, WM_NULL, 0, 0);
+        if (i >= 3) apply.push_back(Ms(Clock::now() - begin));
+    }
+    Expect("settings screen opens and closes", ok);
+    if (ok) {
+        JudgeTimes("open settings", open, 100);
+        JudgeTimes("apply settings", apply, 100);
+    }
+    PostMessageW(window, WM_CLOSE, 0, 0);
+    if (WaitForSingleObject(process.Get(), 5000) != WAIT_OBJECT_0) {
+        TerminateProcess(process.Get(), 1); // 自分が起動したものだけを止める
+        Expect("application closes", false);
+    }
+}
+
+// 保存先を変えて、前の場所の複製を消す間の UI スレッドと、途中での終了。
+void MoveCopies(int count)
+{
+    const test::TempFolder data;
+    const fs::path before = data.Path() / L"copies";
+    MakeCopies(before, count / 500, 500, UnixTime());
+    MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = before.wstring();
+    options.copies.cleanupDelay = std::chrono::milliseconds(0);
+    options.editSettings = [&](HWND, const SettingsContext& context) {
+        Settings settings = context.settings;
+        settings.copyFolder = ToUtf8((data.Path() / L"new").wstring());
+        return std::optional(settings);
+    };
+    const auto folders = [&] { return std::distance(fs::directory_iterator(before), fs::directory_iterator()); };
+    for (const bool cancel : {true, false}) {
+        auto session = std::make_unique<Session>(options);
+        MainWindow& window = session->Window();
+        if (cancel) Expect("copies are found", session->Until([&] { return window.Copies()->Idle() && window.Copies()->Count() == static_cast<size_t>(count); }));
+        const auto begin = Clock::now(); // 2回目は、起動しただけで続きを消す
+        {
+            const StallWatch stall(window.Handle());
+            if (cancel) SendMessageW(window.Handle(), WM_COMMAND, IDC_SETTINGS, 0);
+            const bool reached = session->Until([&] { return cancel ? folders() < count / 500 - 5 : folders() == 0 && window.CurrentSettings().oldFolders.empty(); });
+            Judge("longest UI stall", stall.Longest(), 50, "ms");
+            Expect(cancel ? "clearing starts" : "clearing continues after restart and ends", reached);
+        }
+        printf("     %.1f s\n", Ms(Clock::now() - begin) / 1000);
+        const auto closing = Clock::now();
+        session.reset();
+        Judge(cancel ? "close during clearing" : "close", Ms(Clock::now() - closing), 1000, "ms");
+        if (cancel) Expect("clearing stops halfway", folders() > 0);
+    }
+}
+
 // 登録したフォルダーの間の移動と、一覧モード。
 void Folders(const std::vector<std::wstring>& folders)
 {
@@ -466,7 +569,19 @@ void Folders(const std::vector<std::wstring>& folders)
         session.Reset();
         begin = Clock::now();
         session.Key(key);
-        wait("moved", [&] { return window.State().Folder() != before && session.ImageShown(); });
+        if (!session.Until([&] { return window.State().Folder() != before && session.ImageShown(); }, std::chrono::seconds(20))) {
+            // 入力が届かなかったのか、描画されなかったのかを見分ける
+            const HWND focus = GetFocus();
+            wchar_t name[64] = L"none";
+            if (focus) GetClassNameW(focus, name, 64);
+            DWORD front = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &front);
+            printf("     key %llu, moved %d, painted %d, image %d, list %d, screen %d, at %zu, ctrl %d, alt %d, focus %ls, foreground %d\n", static_cast<unsigned long long>(key),
+                   window.State().Folder() != before, session.Painted().has_value(), session.ImageShown().has_value(), window.ListShown(),
+                   static_cast<int>(window.State().CurrentScreen()), window.Folders().Find(window.State().Folder()).value_or(SIZE_MAX), GetKeyState(VK_CONTROL) < 0,
+                   GetKeyState(VK_MENU) < 0, name, front == GetCurrentProcessId());
+            throw std::runtime_error("timed out: moved");
+        }
         return Ms(*session.ImageShown() - begin);
     };
     const size_t reach = std::min<size_t>(folders.size() - 1, 40);
@@ -1000,6 +1115,8 @@ int wmain(int argc, wchar_t** argv)
         if (command == L"startup") Startup(argv[2], argc >= 5 ? Subfolders(argv[3], static_cast<size_t>(_wtoi(argv[4]))) : std::vector<std::wstring>{}, argc == 6);
         else if (command == L"copies") Copies(argv[2]);
         else if (command == L"cleanup") Cleanup(_wtoi(argv[2]));
+        else if (command == L"settings") SettingsScreen(argv[2]);
+        else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));
         else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));

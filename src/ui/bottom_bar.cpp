@@ -18,7 +18,7 @@ constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定
 constexpr int kExitFullscreenIcon = 4;
 
 class SelectScope {
@@ -161,7 +161,7 @@ void BottomBar::Rebuild()
     };
     const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), reload = LoadText(IDS_RELOAD_ALL), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
                        zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
-                       full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
+                       settings = LoadText(IDS_SETTINGS), full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
     const TBBUTTON buttons[] = {
         button(0, IDC_OPEN, open),
@@ -177,6 +177,7 @@ void BottomBar::Rebuild()
         button(6, IDC_ZOOM_IN, zoomIn),
         space(gap, 0),
         button(fullscreen_ ? kExitFullscreenIcon : 3, IDC_FULLSCREEN, full),
+        button(9, IDC_SETTINGS, settings),
     };
     SendMessageW(toolbar_, TB_ADDBUTTONSW, std::size(buttons), reinterpret_cast<LPARAM>(buttons));
 

@@ -227,7 +227,9 @@ TEST(NoticeForStorageComesLast)
     s.storage = StorageState::LowSpace;
     CHECK(MakeNotice(s) == Notice{NoticeText::LowSpace});
     s.storage = StorageState::CopyUnavailable;
-    CHECK(MakeNotice(s) == Notice{NoticeText::CopyUnavailable});
+    Notice unavailable{NoticeText::CopyUnavailable};
+    unavailable.settings = true; // 保存先を変えられるようにする
+    CHECK(MakeNotice(s) == unavailable);
     s.storage = StorageState::SaveFailed;
     s.list = true;
     CHECK(MakeNotice(s) == Notice{NoticeText::SaveFailed}); // 一覧でも出す

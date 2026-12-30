@@ -1,0 +1,165 @@
+﻿date: 2026-12-31 00:29
+commit: 7cf8a49
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 15.8 GB, free 8.2 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 3040x1625
+--- folder with 500 images
+--- 500 images
+OK   opens
+     open to first image: 33 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 9.6 ms (target <= 50)
+     private 20.3 MB
+OK   close while opening: 35.8 ms (target <= 1000)
+0 item(s) missed
+--- folder with 10000 images
+--- 10000 images
+OK   opens
+     open to first image: 27 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 1.4 ms (target <= 50)
+     private 19.7 MB
+OK   close while opening: 32.8 ms (target <= 1000)
+0 item(s) missed
+--- folder with 100000 images
+--- 100000 images
+OK   opens
+     open to first image: 197 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 16.3 ms (target <= 50)
+     private 36.8 MB
+OK   close while opening: 35.1 ms (target <= 1000)
+0 item(s) missed
+--- cleanup of 50,000 copies
+OK   longest UI stall: 1.1 ms (target <= 50)
+OK   cleanup starts
+     50000 copies found, 1.3 s
+OK   close during cleanup: 44.2 ms (target <= 1000)
+OK   cleanup stops halfway
+OK   longest UI stall: 0.9 ms (target <= 50)
+OK   cleanup ends
+     44502 copies found, 9.6 s
+OK   close: 30.4 ms (target <= 1000)
+OK   nothing is left
+0 item(s) missed
+--- moving 50,000 copies
+OK   copies are found
+OK   longest UI stall: 4.9 ms (target <= 50)
+OK   clearing starts
+     1.7 s
+OK   close during clearing: 29.7 ms (target <= 1000)
+OK   clearing stops halfway
+OK   longest UI stall: 1.1 ms (target <= 50)
+OK   clearing continues after restart and ends
+     9.3 s
+OK   close: 31.5 ms (target <= 1000)
+0 item(s) missed
+--- 1000 folders
+     open 1000 folders: first image 19 ms, all listed 523 ms, preloaded 663 ms (13 MB)
+     move to the next folder: n=80 median 31.2 p95 31.6 max 31.7 ms
+OK   move to the next folder: 31.6 ms p95 (target <= 100)
+     open the list, first paint: n=30 median 28.5 p95 34.3 max 34.9 ms
+OK   open the list, first paint: 34.3 ms p95 (target <= 300)
+     open the list, all pictures: n=30 median 28.5 p95 34.3 max 34.9 ms
+OK   open the list, all pictures: 34.3 ms p95 (target <= 300)
+     select or scroll in the list: n=90 median 2.5 p95 7.7 max 9.3 ms
+OK   select or scroll in the list: 7.7 ms p95 (target <= 100)
+     reorder: n=30 median 4.4 p95 7.0 max 8.2 ms
+OK   reorder: 7.0 ms p95 (target <= 300)
+     open a folder from the list: n=30 median 10.9 p95 15.9 max 16.1 ms
+OK   open a folder from the list: 15.9 ms p95 (target <= 300)
+OK   longest UI stall: 29.3 ms (target <= 50)
+OK   peak memory without preloading: 25.2 MB (target <= 300)
+     round 20: other private 24.3 MB, gdi 54, user 47, handles 310
+     round 40: other private 24.3 MB, gdi 54, user 48, handles 310
+     round 60: other private 24.3 MB, gdi 52, user 48, handles 310
+     round 80: other private 24.3 MB, gdi 52, user 48, handles 310
+     round 100: other private 24.3 MB, gdi 52, user 48, handles 310
+OK   other private bytes growth over 70 rounds: -0.0 MB (target <= 5)
+OK   GDI growth: -2.0 objects (target <= 0)
+OVER USER growth: 1.0 objects (target <= 0)
+OK   handle growth: 0.0 handles (target <= 3)
+1 item(s) missed
+--- 1000 folders: reload, unresponsive location
+     reload 1000 folders: n=10 median 111 p95 112 max 112 ms
+OK   no folder failed
+OK   longest UI stall while reloading: 1.1 ms (target <= 50)
+     the location stops responding
+     unresponsive: move to the next folder: n=30 median 15.5 p95 22.2 max 42.0 ms
+OK   unresponsive: move to the next folder: 22.2 ms p95 (target <= 100)
+     unresponsive: flip, first paint: n=60 median 31.4 p95 85.5 max 87.7 ms
+OK   unresponsive: flip, first paint: 85.5 ms p95 (target <= 100)
+     unresponsive: open the list: n=30 median 4.7 p95 9.9 max 12.2 ms
+OK   unresponsive: open the list: 9.9 ms p95 (target <= 300)
+     unresponsive: select in the list: n=30 median 0.8 p95 1.2 max 2.9 ms
+OK   unresponsive: select in the list: 1.2 ms p95 (target <= 100)
+     unresponsive: cancel reloading: n=30 median 11.6 p95 18.4 max 26.0 ms
+OK   unresponsive: cancel reloading: 18.4 ms p95 (target <= 1000)
+OK   unresponsive: longest UI stall: 35.2 ms (target <= 50)
+OK   peak memory without preloading: 33.1 MB (target <= 300)
+     unresponsive: cancel loading a page: n=30 median 3.7 p95 4.1 max 6.2 ms
+OK   unresponsive: cancel loading a page: 4.1 ms p95 (target <= 1000)
+OK   unresponsive: close: 812.3 ms (target <= 1000)
+0 item(s) missed
+--- process limited to 300 MB
+     process limit 300 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 2.4 ms (target <= 50)
+     preload limit went down to 153 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 450 MB
+     process limit 450 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 2.1 ms (target <= 50)
+     preload limit went down to 273 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 600 MB
+     process limit 600 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 2.5 ms (target <= 50)
+     preload limit went down to 273 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- huge images
+--- huge images (12000x9000)
+OK   JPEG is shown
+     JPEG: 41 ms
+OK   PNG is shown
+     PNG: 76 ms
+OK   longest UI stall: 4.0 ms (target <= 50)
+0 item(s) missed
+steps with missed items: 1

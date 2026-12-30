@@ -13,80 +13,108 @@
 namespace iv {
 
 struct StateStore::Shared {
-    std::wstring folder, file;
+    struct File {
+        std::wstring path, damaged; // damaged は、壊れていたときに残す名前
+        std::optional<std::string> pending;
+        bool writable = true; // 読めなかったファイルや、新しい版のファイルは上書きしない
+        bool failing = false;
+
+        bool Waiting() const { return pending && writable; }
+    };
+
+    std::wstring folder;
     std::function<void()> loadedCallback;
     std::chrono::milliseconds retryInterval{};
 
     std::mutex mutex;
     std::condition_variable wake, finished;
-    std::optional<SavedState> loaded;
-    std::optional<std::string> pending;
-    bool writable = true; // 読めなかったファイルや、新しい版のファイルは上書きしない
-    bool closing = false, failing = false, done = false, writing = false;
+    File state, settings;
+    std::optional<SavedState> loadedState;
+    std::optional<Settings> loadedSettings;
+    bool closing = false, done = false, writing = false;
     uint64_t flushes = 0, attempts = 0; // Flush の回数と、書き込みを試した回数
 
-    SavedState Load()
+    // 読めなければ、初期値のまま使う
+    template <class Parse>
+    static auto Load(File& file, Parse parse)
     {
+        decltype(parse(std::string_view())) parsed;
         std::string text;
-        switch (ReadTextFile(file, text)) {
-        case ReadStatus::Missing: return {};
-        case ReadStatus::Failed: writable = false; return {};
-        case ReadStatus::Ok: break;
-        }
-        ParsedState parsed = ParseState(text);
-        if (parsed.status == StateStatus::Newer) writable = false;
-        if (parsed.status == StateStatus::Damaged &&
-            !MoveFileExW(file.c_str(), JoinPath(folder, L"folders.damaged.txt").c_str(), MOVEFILE_REPLACE_EXISTING))
-            writable = (LogFailure("MoveFileExW", GetLastError()), false);
-        return std::move(parsed.state);
+        const ReadStatus read = ReadTextFile(file.path, text);
+        if (read == ReadStatus::Failed) file.writable = false;
+        if (read != ReadStatus::Ok) return parsed;
+        parsed = parse(text);
+        if (parsed.status == StateStatus::Newer) file.writable = false;
+        if (parsed.status == StateStatus::Damaged && !MoveFileExW(file.path.c_str(), file.damaged.c_str(), MOVEFILE_REPLACE_EXISTING))
+            file.writable = (LogFailure("MoveFileExW", GetLastError()), false);
+        return parsed;
     }
 
-    bool Write(std::string_view text) const
+    bool Write(const std::wstring& path, std::string_view text) const
     {
         if (const int code = SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);
             code != ERROR_SUCCESS && code != ERROR_ALREADY_EXISTS && code != ERROR_FILE_EXISTS) {
             LogFailure("SHCreateDirectoryExW", static_cast<DWORD>(code));
             return false;
         }
-        return ReplaceTextFile(file, text) == ERROR_SUCCESS;
+        return ReplaceTextFile(path, text) == ERROR_SUCCESS;
     }
 
     void Run()
     {
-        SavedState state = Load();
+        Settings savedSettings = Load(settings, ParseSettings).settings;
+        SavedState savedState = Load(state, ParseState).state;
         std::unique_lock lock(mutex);
-        loaded = std::move(state);
+        loadedSettings = std::move(savedSettings);
+        loadedState = std::move(savedState);
         lock.unlock();
         loadedCallback();
         lock.lock();
         while (true) {
-            if (!pending || !writable) {
+            if (!Waiting()) {
                 if (closing) return;
                 wake.wait(lock);
                 continue;
             }
-            const std::string text = std::move(*pending);
-            pending.reset();
             writing = true;
-            lock.unlock();
-            const bool ok = Write(text);
-            lock.lock();
+            bool ok = true;
+            for (File* file : {&settings, &state}) {
+                if (!file->Waiting()) continue;
+                const std::string text = std::move(*file->pending);
+                file->pending.reset();
+                lock.unlock();
+                const bool written = Write(file->path, text);
+                lock.lock();
+                file->failing = !written;
+                if (!written && !file->pending) file->pending = text;
+                ok &= written;
+            }
             writing = false;
-            failing = !ok;
             ++attempts;
             finished.notify_all();
             if (ok) continue;
-            if (!pending) pending = text;
             if (closing) return;
             wake.wait_for(lock, retryInterval, [this, seen = flushes] { return closing || flushes != seen; });
         }
+    }
+
+    // mutex を持って呼ぶ
+    bool Waiting() const { return settings.Waiting() || state.Waiting(); }
+    void Save(File& file, std::string text)
+    {
+        const std::scoped_lock lock(mutex);
+        file.pending = std::move(text);
+        wake.notify_all();
     }
 };
 
 StateStore::StateStore(std::wstring folder, std::function<void()> loaded, std::chrono::milliseconds retryInterval)
     : shared_(std::make_shared<Shared>())
 {
-    shared_->file = JoinPath(folder, L"folders.txt");
+    shared_->state.path = JoinPath(folder, L"folders.txt");
+    shared_->state.damaged = JoinPath(folder, L"folders.damaged.txt");
+    shared_->settings.path = JoinPath(folder, L"settings.txt");
+    shared_->settings.damaged = JoinPath(folder, L"settings.damaged.txt");
     shared_->folder = std::move(folder);
     shared_->loadedCallback = std::move(loaded);
     shared_->retryInterval = retryInterval;
@@ -113,35 +141,43 @@ StateStore::~StateStore()
 std::optional<SavedState> StateStore::TakeLoaded()
 {
     const std::scoped_lock lock(shared_->mutex);
-    return std::exchange(shared_->loaded, std::nullopt);
+    return std::exchange(shared_->loadedState, std::nullopt);
 }
 
-void StateStore::Save(const SavedState& state)
+std::optional<Settings> StateStore::TakeSettings()
 {
-    std::string text = FormatState(state);
     const std::scoped_lock lock(shared_->mutex);
-    shared_->pending = std::move(text);
-    shared_->wake.notify_all();
+    return std::exchange(shared_->loadedSettings, std::nullopt);
 }
 
-bool StateStore::Failing() const
+void StateStore::Save(const SavedState& state) { shared_->Save(shared_->state, FormatState(state)); }
+
+void StateStore::SaveSettings(const Settings& settings) { shared_->Save(shared_->settings, FormatSettings(settings)); }
+
+bool StateStore::StateFailing() const
 {
     const std::scoped_lock lock(shared_->mutex);
-    return shared_->failing;
+    return shared_->state.failing;
+}
+
+bool StateStore::SettingsFailing() const
+{
+    const std::scoped_lock lock(shared_->mutex);
+    return shared_->settings.failing;
 }
 
 bool StateStore::Flush(std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(shared_->mutex);
     Shared& s = *shared_;
-    if (!s.pending && !s.writing) return !s.failing;
-    const uint64_t target = s.attempts + (s.writing && s.pending ? 2 : 1);
+    const auto ok = [&s] { return !s.Waiting() && !s.writing && !s.state.failing && !s.settings.failing; };
+    if (!s.Waiting() && !s.writing) return ok();
+    const uint64_t target = s.attempts + (s.writing && s.Waiting() ? 2 : 1);
     ++s.flushes;
     s.wake.notify_all();
-    s.finished.wait_for(lock, timeout, [&] { return s.attempts >= target || (!s.pending && !s.writing); });
-    return !s.pending && !s.writing && !s.failing;
+    s.finished.wait_for(lock, timeout, [&] { return s.attempts >= target || (!s.Waiting() && !s.writing); });
+    return ok();
 }
-
 std::wstring DefaultStateFolder()
 {
     PWSTR path = nullptr;

@@ -37,7 +37,7 @@ bool ActivateExisting(HANDLE instance)
     while ((window = FindWindowExW(nullptr, window, L"ImageViewerMain", nullptr)) != nullptr) {
         if (GetPropW(window, kInstanceProperty) != instance) continue;
         if (IsIconic(window)) ShowWindowAsync(window, SW_RESTORE);
-        SetForegroundWindow(window);
+        SetForegroundWindow(GetLastActivePopup(window)); // 設定画面などを出していれば、そちらを前に出す
         return true;
     }
     return false;

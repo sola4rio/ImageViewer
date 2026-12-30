@@ -15,13 +15,12 @@ constexpr int kHeight = 40;
 constexpr int kButtonHeight = 28;
 constexpr int kButtonPadding = 14;
 constexpr int kGap = 8;
-constexpr int kFrameGap = 2; // 選んでいるボタンと枠の間。枠と合わせて、ボタンの周りの余白(6 以上)に収める
 
 struct Button {
     int command;
     UINT text;
 };
-constexpr Button kButtons[] = {{IDC_RELOAD, IDS_RELOAD}, {IDC_SIGN_IN, IDS_SIGN_IN}, {IDC_CANCEL_LOADING, IDS_CANCEL_LOADING}};
+constexpr Button kButtons[] = {{IDC_RELOAD, IDS_RELOAD}, {IDC_SIGN_IN, IDS_SIGN_IN}, {IDC_CANCEL_LOADING, IDS_CANCEL_LOADING}, {IDC_SETTINGS, IDS_SETTINGS}};
 
 } // namespace
 
@@ -135,13 +134,7 @@ void NoticeBar::DrawFocusFrame(HDC dc) const
 {
     const HWND focus = GetFocus();
     if (std::ranges::find(buttons_, focus) == buttons_.end() || (GetWindowLongW(focus, GWL_STYLE) & WS_VISIBLE) == 0) return;
-    RECT frame{};
-    GetWindowRect(focus, &frame);
-    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&frame), 2);
-    const UINT dpi = GetDpiForWindow(hwnd_);
-    const int width = ScaleForDpi(kFocusFrameWidth, dpi), margin = ScaleForDpi(kFrameGap, dpi) + width;
-    InflateRect(&frame, margin, margin);
-    DrawFrame(dc, frame, width, HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : content_.centered ? kFocusOnDark : kFocusOnLight);
+    iv::DrawFocusFrame(dc, hwnd_, focus, content_.centered ? kFocusOnDark : kFocusOnLight);
 }
 
 std::optional<LRESULT> NoticeBar::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)

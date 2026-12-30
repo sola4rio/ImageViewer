@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <exception>
+#include <initializer_list>
 #include <optional>
 #include <string>
 
@@ -15,6 +16,18 @@ inline std::wstring LoadText(UINT id)
     const wchar_t* text = nullptr;
     const int length = LoadStringW(GetModuleHandleW(nullptr), id, reinterpret_cast<wchar_t*>(&text), 0);
     return length > 0 ? std::wstring(text, static_cast<size_t>(length)) : std::wstring();
+}
+
+// {0} などを、値に置き換える。
+inline std::wstring FormatText(UINT id, std::initializer_list<std::wstring> values)
+{
+    std::wstring text = LoadText(id);
+    int number = 0;
+    for (const std::wstring& value : values) {
+        const std::wstring mark = L"{" + std::to_wstring(number++) + L"}";
+        if (const size_t at = text.find(mark); at != std::wstring::npos) text.replace(at, mark.size(), value);
+    }
+    return text;
 }
 
 // ウィンドウの状態を GWLP_USERDATA に持つ共通部分。

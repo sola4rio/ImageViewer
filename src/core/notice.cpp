@@ -32,6 +32,7 @@ Notice MakeNotice(const NoticeState& state)
             notice.text = NoticeText::SaveFailed;
         } else if (state.storage == StorageState::CopyUnavailable) {
             notice.text = NoticeText::CopyUnavailable;
+            notice.settings = true;
         } else if (state.storage == StorageState::LowSpace) {
             notice.text = NoticeText::LowSpace;
         }

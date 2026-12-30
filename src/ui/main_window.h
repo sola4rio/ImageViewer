@@ -4,6 +4,7 @@
 #include "core/library.h"
 #include "core/memory_budget.h"
 #include "core/notice.h"
+#include "core/settings.h"
 #include "core/reload_queue.h"
 #include "core/viewer_state.h"
 #include "platform/copy_store.h"
@@ -16,6 +17,7 @@
 #include "ui/folder_tiles.h"
 #include "ui/image_view.h"
 #include "ui/notice_bar.h"
+#include "ui/settings_dialog.h"
 #include "ui/window.h"
 
 #include <deque>
@@ -40,6 +42,7 @@ public:
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
         CopyStore::Options copies; // folder が空なら複製しない
         std::function<bool(HWND)> confirmExit; // 保存できないまま終了するか。空なら確認画面を出す
+        std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings = EditSettings;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -57,10 +60,12 @@ public:
     // 一覧モードでは選択中の、それ以外では表示中のフォルダーを再読み込みする。
     void Reload();
     void ReloadAll();
+    void OpenSettings();
 
     NoticeBar& Notices() { return *notice_; }
     ImageView& View() { return *view_; }
     FolderTiles& Tiles() { return *tiles_; }
+    const Settings& CurrentSettings() const { return settings_; }
     const Library& Folders() const { return library_; }
     bool ListShown() const { return listMode_; }
     ImageView::ImagePtr FindThumbnail(size_t index) const { return thumbnails_->Find(library_.At(index).id); }
@@ -99,6 +104,8 @@ private:
     void ShowCopy(size_t index);
     void RememberListing(const LoadedFolder& folder);
     bool ConfirmExit();
+    std::wstring CopyFolder() const;
+    void UseSettings();
     void OnThumbnails();
     void OnDpiChanged(const RECT& suggested);
     void ChooseFolder();
@@ -177,6 +184,10 @@ private:
     std::unique_ptr<Preloader> preloader_;
     std::unique_ptr<ThumbnailCache> thumbnails_;
     std::unique_ptr<CopyStore> copies_; // 複製しないときは null
+    Settings settings_;
+    uint64_t defaultMemory_ = 0;
+    std::wstring defaultCopyFolder_; // 複製しないときは空
+    std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
     std::function<bool(HWND)> confirmExit_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
@@ -203,6 +214,7 @@ private:
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
     bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
     bool exiting_ = false; // 終了の確認画面を出している
+    bool editing_ = false; // 設定画面を出している
     bool retryTimer_ = false;
     int pageFailures_ = 0; // 表示中のページを、自動で読み直した回数
     bool replanTimer_ = false;

@@ -14,6 +14,7 @@ add_library(iv_core STATIC
     core/preload_plan.cpp core/preload_plan.h
     core/reload_queue.cpp core/reload_queue.h
     core/saved_state.cpp core/saved_state.h
+    core/settings.cpp core/settings.h
     core/text_lines.h
     core/tile_layout.cpp core/tile_layout.h
     core/utf8.cpp core/utf8.h
@@ -22,6 +23,7 @@ add_library(iv_core STATIC
 target_include_directories(iv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(iv_platform STATIC
+    platform/copy_folder.cpp platform/copy_folder.h
     platform/copy_store.cpp platform/copy_store.h
     platform/folder_reader.cpp platform/folder_reader.h
     platform/group_runner.cpp platform/group_runner.h
@@ -43,11 +45,13 @@ target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC
     ui/bottom_bar.cpp ui/bottom_bar.h
+    ui/folder_picker.cpp ui/folder_picker.h
     ui/folder_tiles.cpp ui/folder_tiles.h
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
     ui/notice_bar.cpp ui/notice_bar.h
     ui/resource.h
+    ui/settings_dialog.cpp ui/settings_dialog.h
     ui/theme.h
     ui/window.h)
 target_link_libraries(iv_ui PUBLIC iv_platform comctl32 d2d1 d3d11 dwrite dxgi gdi32 shell32 user32)

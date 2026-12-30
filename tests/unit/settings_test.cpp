@@ -1,0 +1,49 @@
+#include "core/settings.h"
+#include "test.h"
+
+using namespace iv;
+
+namespace {
+constexpr uint64_t kGb = 1ull << 30;
+}
+
+TEST(SettingsAreRestored)
+{
+    CHECK(ParseSettings(FormatSettings({})).settings == Settings{} && ParseSettings(FormatSettings({})).status == StateStatus::Ok);
+    const Settings changed{2048, false, "D:\\複製\t1\\n", 500, 1, true, {"C:\\前", "E:\\"}};
+    const ParsedSettings parsed = ParseSettings(FormatSettings(changed));
+    CHECK(parsed.status == StateStatus::Ok && parsed.settings == changed);
+}
+
+TEST(DamagedSettingsAreDetected)
+{
+    const std::string text = FormatSettings({2048, false, "D:\\a", 100, 30, true, {"C:\\b"}});
+    for (size_t length = 0; length < text.size(); ++length) CHECK(ParseSettings(text.substr(0, length)).status == StateStatus::Damaged);
+    CHECK(ParseSettings(text + "x").status == StateStatus::Damaged);
+    CHECK(ParseSettings("ImageViewer-settings 1\ncopy-gb\t-1\nend\n").status == StateStatus::Damaged);
+    CHECK(ParseSettings("ImageViewer-settings 1\ncopy-folder\ta\\\nend\n").status == StateStatus::Damaged);
+    CHECK(ParseSettings("ImageViewer-settings 2\n?").status == StateStatus::Newer);
+}
+
+TEST(SettingsFromOtherVersionsAreAccepted)
+{
+    // 項目が増える前と、増えた後のもの。範囲の外の値は収める
+    const ParsedSettings parsed = ParseSettings("ImageViewer-settings 1\ncopy-gb\t9999\ncopy-days\t0\nfuture\tx\nend\n");
+    CHECK(parsed.status == StateStatus::Ok && parsed.settings.copyGb == 500 && parsed.settings.copyDays == 1);
+    CHECK(parsed.settings.copy && !parsed.settings.shrink && parsed.settings.memoryMb == 0);
+}
+
+TEST(AmountsOutsideRangeAreRejected)
+{
+    CHECK(MemoryMbRange(16 * kGb).min == 512 && MemoryMbRange(16 * kGb).max == 8192);
+    CHECK_EQ(MemoryMbRange(kGb / 2).max, 512u);
+    CHECK(ParseAmount("1", kCopyGbRange) == 1u && ParseAmount(" 500 ", kCopyGbRange) == 500u);
+    for (const char* text : {"0", "501", "", " ", "-1", "+1", "1.5", "1 0", "１", "99999999999999999999999"}) CHECK(!ParseAmount(text, kCopyGbRange));
+}
+
+TEST(OverlappingFoldersAreDetected)
+{
+    CHECK(FoldersOverlap("c:\\a", "c:\\a") && FoldersOverlap("c:\\a", "c:\\a\\b") && FoldersOverlap("c:\\a\\b", "c:\\a") && FoldersOverlap("c:", "c:\\a"));
+    CHECK(FoldersOverlap("c:\\", "c:\\a"));
+    CHECK(!FoldersOverlap("c:\\a", "c:\\ab") && !FoldersOverlap("c:\\a", "d:\\a") && !FoldersOverlap("", "c:\\a"));
+}

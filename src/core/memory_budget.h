@@ -18,6 +18,12 @@ public:
         : base_(limit), limit_(limit), restoreDelay_(restoreDelay) {}
 
     uint64_t Limit() const { return limit_; }
+    // 設定で上限を変えた。下げていた分は、いったん戻す
+    void SetLimit(uint64_t limit)
+    {
+        base_ = limit_ = limit;
+        enoughSince_.reset();
+    }
     // 空きメモリを定期的に伝える。上限が変わったら true
     bool Update(uint64_t available, uint64_t installed, TimePoint now);
     // 確保に失敗した。これ以上下げられなければ false
