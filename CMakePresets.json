@@ -22,7 +22,7 @@
       "name": "base", "hidden": true,
       "output": { "outputOnFailure": true },
       "filter": { "exclude": { "label": "^ui$" } },
-      "execution": { "noTestsAction": "error", "timeout": 120 }
+      "execution": { "noTestsAction": "error", "timeout": 120, "jobs": 8 }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug", "configuration": "Debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release", "configuration": "Release" },

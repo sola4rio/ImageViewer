@@ -22,3 +22,7 @@ iv_add_tests(unit
     SOURCES unit/main.cpp unit/utf8_test.cpp unit/page_list_test.cpp unit/navigator_test.cpp
             unit/layout_test.cpp unit/auto_hide_test.cpp unit/viewer_state_test.cpp
     LIBRARIES iv_core)
+
+iv_add_tests(integration
+    SOURCES integration/main.cpp integration/folder_test.cpp integration/decoder_test.cpp integration/loader_test.cpp
+    LIBRARIES iv_platform advapi32)
