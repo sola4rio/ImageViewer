@@ -1,0 +1,172 @@
+﻿date: 2026-12-30 21:08
+commit: bdb1fe8
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 13.3 GB, free 5.7 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 1920x1080
+--- startup
+     startup: n=30 median 90.1 p95 95.6 max 100.2 ms
+OK   startup: 95.6 ms p95 (target <= 1000)
+OK   private bytes after startup: 9.3 MB (target <= 50)
+0 item(s) missed
+--- startup with 30 folders
+     30 folders registered
+     startup: n=30 median 110.8 p95 114.7 max 115.2 ms
+OK   startup: 114.7 ms p95 (target <= 1000)
+OK   private bytes after startup: 12.2 MB (target <= 50)
+0 item(s) missed
+--- 30 folders: move, list, reorder
+     open 30 folders: first image 24 ms, all listed 29 ms, preloaded 769 ms (1980 MB)
+     move to the next folder: n=58 median 31.2 p95 31.6 max 31.7 ms
+OK   move to the next folder: 31.6 ms p95 (target <= 100)
+     open the list, first paint: n=30 median 27.1 p95 34.0 max 36.1 ms
+OK   open the list, first paint: 34.0 ms p95 (target <= 300)
+     open the list, all pictures: n=30 median 27.4 p95 34.0 max 36.1 ms
+OK   open the list, all pictures: 34.0 ms p95 (target <= 300)
+     select or scroll in the list: n=90 median 2.0 p95 12.6 max 15.0 ms
+OK   select or scroll in the list: 12.6 ms p95 (target <= 100)
+     reorder: n=30 median 5.3 p95 10.2 max 10.5 ms
+OK   reorder: 10.2 ms p95 (target <= 300)
+     open a folder from the list: n=30 median 14.4 p95 18.1 max 22.8 ms
+OK   open a folder from the list: 18.1 ms p95 (target <= 300)
+OK   longest UI stall: 30.0 ms (target <= 50)
+OK   peak memory without preloading: 56.1 MB (target <= 300)
+     round 20: other private 43.7 MB, gdi 52, user 45, handles 313
+     round 40: other private 43.9 MB, gdi 52, user 45, handles 314
+     round 60: other private 44.7 MB, gdi 52, user 45, handles 314
+     round 80: other private 43.9 MB, gdi 52, user 45, handles 314
+     round 100: other private 43.7 MB, gdi 52, user 45, handles 314
+OK   other private bytes growth over 70 rounds: 0.2 MB (target <= 5)
+OK   GDI growth: 0.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 1.0 handles (target <= 3)
+0 item(s) missed
+--- 30 folders: reload, unresponsive location
+     reload 30 folders: n=100 median 6 p95 7 max 7 ms
+OK   no folder failed
+OK   longest UI stall while reloading: 0.5 ms (target <= 50)
+OK   other private bytes growth over 70 reloads: 0.5 MB (target <= 5)
+OK   GDI growth: 0.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 0.0 handles (target <= 3)
+     the location stops responding
+     unresponsive: move to the next folder: n=30 median 16.3 p95 17.2 max 17.2 ms
+OK   unresponsive: move to the next folder: 17.2 ms p95 (target <= 100)
+     unresponsive: flip, first paint: n=60 median 31.4 p95 88.7 max 90.1 ms
+OK   unresponsive: flip, first paint: 88.7 ms p95 (target <= 100)
+     unresponsive: open the list: n=30 median 12.7 p95 14.3 max 14.4 ms
+OK   unresponsive: open the list: 14.3 ms p95 (target <= 300)
+     unresponsive: select in the list: n=30 median 0.4 p95 2.3 max 3.1 ms
+OK   unresponsive: select in the list: 2.3 ms p95 (target <= 100)
+     unresponsive: cancel reloading: n=30 median 21.3 p95 23.5 max 23.6 ms
+OK   unresponsive: cancel reloading: 23.5 ms p95 (target <= 1000)
+OK   unresponsive: longest UI stall: 23.8 ms (target <= 50)
+OK   peak memory without preloading: 43.0 MB (target <= 300)
+     unresponsive: cancel loading a page: n=30 median 9.4 p95 10.0 max 10.1 ms
+OK   unresponsive: cancel loading a page: 10.0 ms p95 (target <= 1000)
+OK   unresponsive: close: 831.9 ms (target <= 1000)
+0 item(s) missed
+--- flip
+OK   folder opens
+     preloaded: 1401 MB of 3561 MB limit
+     key to first paint: n=200 median 31.2 p95 31.7 max 31.8 ms
+OK   key to first paint: 31.7 ms p95 (target <= 100)
+     key to image: n=200 median 31.2 p95 31.7 max 31.8 ms
+OK   key to image: 31.7 ms p95 (target <= 100)
+     fullscreen toggle: n=30 median 31.2 p95 31.5 max 31.6 ms
+OK   fullscreen toggle: 31.5 ms p95 (target <= 100)
+     open 500-image folder to first image: n=30 median 31.2 p95 31.6 max 31.7 ms
+OK   open 500-image folder to first image: 31.6 ms p95 (target <= 300)
+OK   longest UI stall: 30.3 ms (target <= 50)
+OK   peak memory without preloading: 74.2 MB (target <= 300)
+OK   peak preload over limit: -2256880987.0 bytes (target <= 0)
+0 item(s) missed
+--- hold 1920x1080, default limit
+     view 1920x1080, limit 0 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 0.9 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 1.7 p95 4.7 ms
+OK   quality is restored
+OK   peak preload: 2286.4 MB (target <= 3573)
+OK   peak memory without preloading: 64.5 MB (target <= 300)
+0 item(s) missed
+--- hold 3840x2160, default limit
+     view 3840x2160, limit 0 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 1.1 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 3.3 p95 5.4 ms
+OK   quality is restored
+OK   peak preload: 2370.8 MB (target <= 3625)
+OK   peak memory without preloading: 70.5 MB (target <= 300)
+0 item(s) missed
+--- hold 1920x1080, 256 MB
+     view 1920x1080, limit 256 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 0.7 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 1.9 p95 3.0 ms
+OK   quality is restored
+OK   peak preload: 245.0 MB (target <= 268)
+OK   peak memory without preloading: 59.3 MB (target <= 300)
+0 item(s) missed
+--- hold 3840x2160, 512 MB
+     view 3840x2160, limit 512 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 1.5 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 3.5 p95 5.3 ms
+OK   quality is restored
+OK   peak preload: 460.6 MB (target <= 548)
+OK   peak memory without preloading: 52.1 MB (target <= 300)
+0 item(s) missed
+--- hold 3840x2160, 256 MB
+     view 3840x2160, limit 256 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 0.7 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 150, last input to paint median 2.0 p95 2.5 ms
+OK   quality is restored
+OK   peak preload: 198.2 MB (target <= 292)
+OK   peak memory without preloading: 62.1 MB (target <= 300)
+0 item(s) missed
+--- jump, zoom, pan
+     jump to an unread page, first paint: n=30 median 31.3 p95 31.7 max 31.8 ms
+OK   jump to an unread page, first paint: 31.7 ms p95 (target <= 100)
+     zoom: n=30 median 31.0 p95 31.5 max 31.5 ms
+OK   zoom: 31.5 ms p95 (target <= 100)
+     zoomed image becomes sharp: n=30 median 31.0 p95 31.5 max 31.5 ms
+OK   zoomed image becomes sharp: 31.5 ms p95 (target <= 300)
+     pan: n=30 median 31.3 p95 31.6 max 31.6 ms
+OK   pan: 31.6 ms p95 (target <= 100)
+OK   peak memory without preloading: 70.7 MB (target <= 300)
+0 item(s) missed
+--- open, flip, close x100
+     cycle 10: private 25.8 MB, gdi 33, user 10, handles 237
+     cycle 20: private 26.2 MB, gdi 33, user 10, handles 237
+     cycle 30: private 26.0 MB, gdi 33, user 10, handles 237
+     cycle 40: private 26.7 MB, gdi 33, user 10, handles 238
+     cycle 50: private 27.4 MB, gdi 33, user 10, handles 238
+     cycle 60: private 30.5 MB, gdi 33, user 10, handles 238
+     cycle 70: private 27.7 MB, gdi 33, user 10, handles 238
+     cycle 80: private 27.9 MB, gdi 33, user 10, handles 238
+     cycle 90: private 30.8 MB, gdi 33, user 10, handles 238
+     cycle 100: private 31.0 MB, gdi 33, user 10, handles 238
+OK   private bytes growth over 70 cycles: 4.1 MB (target <= 5)
+OK   GDI growth: 0.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 1.0 handles (target <= 3)
+0 item(s) missed
+steps with missed items: 0
