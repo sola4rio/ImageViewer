@@ -35,6 +35,8 @@ public:
     ImageView& View() { return *view_; }
     const ViewerState& State() const { return state_; }
     const Preloader& Preload() const { return *preloader_; }
+    // 表示中のフォルダーの、展開済みの画像。なければ null
+    ImageView::ImagePtr FindImage(size_t page) const;
     uint64_t MemoryLimit() const { return budget_.Limit(); }
 
 private:

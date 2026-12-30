@@ -290,7 +290,7 @@ void Hold(const fs::path& folder, Size area, uint64_t limitMb, int threads)
         last = page;
         ++shown;
         latency.push_back(Ms(now - keys->LastSent()));
-        const auto picture = session.Window().Preload().Find(page);
+        const auto picture = session.Window().FindImage(page);
         reduced += picture && picture->size != Fit(picture->sourceSize, area);
     };
     {
@@ -305,7 +305,7 @@ void Hold(const fs::path& folder, Size area, uint64_t limitMb, int threads)
            Percentile(latency, 50), Percentile(latency, 95));
     session.observer = nullptr;
     Expect("quality is restored", session.Until([&] {
-        const auto picture = session.Window().Preload().Find(kPages);
+        const auto picture = session.Window().FindImage(kPages);
         return picture && picture->size == Fit(picture->sourceSize, area);
     }, std::chrono::seconds(5)));
     // 表示中の1枚と、その元ファイルは上限の例外
@@ -507,7 +507,7 @@ void LowMemory(const fs::path& folder, size_t limitMb)
     Expect("limit is removed", limit(0));
     Expect("preload limit is restored", session.Until([&] { return session.Window().MemoryLimit() == normal; }, std::chrono::seconds(20)));
     Expect("full quality is shown again", session.Until([&] {
-        const auto picture = session.Window().Preload().Find(state.Position().Index());
+        const auto picture = session.Window().FindImage(state.Position().Index());
         return picture && picture->size == Fit(picture->sourceSize, kArea) && session.Window().Preload().Idle();
     }, std::chrono::seconds(20)));
 }

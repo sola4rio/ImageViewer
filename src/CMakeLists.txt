@@ -24,8 +24,9 @@ add_library(iv_platform STATIC
     platform/natural_order.cpp platform/natural_order.h
     platform/page_loader.cpp platform/page_loader.h
     platform/preloader.cpp platform/preloader.h
+    platform/state_store.cpp platform/state_store.h
     platform/win_error.cpp platform/win_error.h)
-target_link_libraries(iv_platform PUBLIC iv_core windowscodecs ole32 shlwapi)
+target_link_libraries(iv_platform PUBLIC iv_core windowscodecs ole32 shell32 shlwapi)
 
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC

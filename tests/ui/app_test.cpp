@@ -263,7 +263,7 @@ TEST(ResizeRedecodesForNewSize)
     Local app;
     app.window.OpenFolder(folder.Path().wstring());
     const auto sharp = [&] {
-        const auto image = app.window.Preload().Find(0);
+        const auto image = app.window.FindImage(0);
         return image && image->size == iv::Fit({3000, 2000}, app.window.View().Area());
     };
     CHECK(app.Until(sharp));
@@ -284,7 +284,7 @@ TEST(SmallLimitRestoresQualityWhenSettled)
     for (int i = 0; i < 10; ++i) app.Key(VK_RIGHT);
     CHECK(app.Until([&] { return app.window.State().Position().Index() == 10; }));
     CHECK(app.Until([&] {
-        const auto image = app.window.Preload().Find(10);
+        const auto image = app.window.FindImage(10);
         return image && image->size == iv::Fit({3000, 2000}, app.window.View().Area()) && app.window.Preload().Idle();
     }));
 }

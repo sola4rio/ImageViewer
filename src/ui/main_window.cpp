@@ -29,6 +29,7 @@ constexpr UINT_PTR kMemoryTimer = 5; // PC の空きメモリを確かめる
 constexpr UINT kMemoryIntervalMs = 1000;
 constexpr UINT_PTR kRecoverTimer = 6; // メモリの確保に失敗して途中で止まった処理を、やり直す
 constexpr UINT kRecoverDelayMs = 100;
+constexpr uint64_t kOnlyFolder = 1; // 一覧ができるまで、フォルダーは1つだけ
 constexpr size_t kNearDistance = 2; // GPU へ転送しておく前後の枚数
 constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr SIZE kInitialSize{1024, 768}; // 96 DPI 基準
@@ -306,7 +307,7 @@ void MainWindow::OnLoaded()
             plan.pages.reserve(folder.pages->size());
             for (const PageInfo& page : *folder.pages) plan.pages.push_back({page.bytes, 0, page.notDownloaded});
             sources_.assign(folder.pages->size(), Size{});
-            preloader_->SetFolder(ToWide(state_.Folder()), folder.pages, folder.readConcurrency);
+            preloader_->SetFolder(kOnlyFolder, ToWide(state_.Folder()), folder.pages, folder.readConcurrency);
             folders_.assign(1, std::move(plan));
         } catch (const std::exception& e) { // メモリかスレッドが足りない。開き直せるように、理由を示す
             LogFailure(e.what(), 0);
@@ -333,10 +334,12 @@ void MainWindow::OnPreloaded()
     bool nearby = false, show = false, failed = false;
     const size_t current = state_.Position().Index();
     for (const Preloader::Event& event : preloader_->TakeEvents()) {
-        const size_t distance = event.page > current ? event.page - current : current - event.page;
+        const size_t page = event.key.page;
+        if (page >= sources_.size()) continue;
+        const size_t distance = page > current ? page - current : current - page;
         switch (event.kind) {
         case Preloader::Event::Kind::Measured:
-            sources_[event.page] = event.size;
+            sources_[page] = event.size;
             SetTimer(hwnd_, kMeasuredTimer, kMeasuredDelayMs, nullptr);
             break;
         case Preloader::Event::Kind::Decoded: nearby |= distance <= kNearDistance; [[fallthrough]];
@@ -353,6 +356,8 @@ void MainWindow::OnPreloaded()
         PrepareNearPages();
     }
 }
+
+ImageView::ImagePtr MainWindow::FindImage(size_t page) const { return preloader_->Find({kOnlyFolder, page}); }
 
 void MainWindow::WatchMemory()
 {
@@ -406,7 +411,7 @@ void MainWindow::StartPage()
 {
     detailRequest_ = 0;
     pageRequest_ = state_.BeginPage();
-    preloader_->Retry(state_.Position().Index()); // 前に失敗したページも、開くたびに読み直す
+    preloader_->Retry({kOnlyFolder, state_.Position().Index()}); // 前に失敗したページも、開くたびに読み直す
     ShowPage();
     // 描画は、溜まった入力を処理した後の WM_PAINT で行う。画面の更新を待つ前に、次の先読みを始める。
     Replan();
@@ -416,13 +421,13 @@ void MainWindow::StartPage()
 void MainWindow::ShowPage()
 {
     const size_t page = state_.Position().Index();
-    if (ImageView::ImagePtr image = preloader_->Find(page)) {
+    if (ImageView::ImagePtr image = preloader_->Find({kOnlyFolder, page})) {
         const bool newPage = state_.FinishPage(pageRequest_, LoadError::None);
         if (newPage) view_->ResetZoom();
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
         view_->ShowImage(std::move(image), ToWide(state_.PageName()));
-    } else if (const LoadError error = preloader_->Error(page); error != LoadError::None) {
+    } else if (const LoadError error = preloader_->Error({kOnlyFolder, page}); error != LoadError::None) {
         if (state_.FinishPage(pageRequest_, error)) ShowState();
     } else {
         ShowPageSoon();
@@ -451,7 +456,7 @@ void MainWindow::Replan()
     const PlanPosition position{0, state_.Position().Index(), state_.Direction(), settled_};
     const Plan plan = BuildPlan(folders_, position, worst, SplitBudget(limit - shortage), planReduced_ && !settled_);
     planReduced_ = plan.reduced;
-    preloader_->SetPlan(plan.items, area, limit);
+    preloader_->SetPlan(plan, {kOnlyFolder}, area, limit);
     PrepareNearPages();
 }
 
@@ -462,7 +467,7 @@ void MainWindow::PrepareNearPages()
     uint64_t bytes = 0;
     std::vector<ImageView::ImagePtr> images;
     const auto add = [&](size_t page) {
-        ImageView::ImagePtr image = preloader_->Find(page);
+        ImageView::ImagePtr image = preloader_->Find({kOnlyFolder, page});
         if (!image || bytes + image->ByteCount() > room) return;
         bytes += image->ByteCount();
         images.push_back(std::move(image));
@@ -503,7 +508,7 @@ void MainWindow::RequestDetail()
         const uint64_t request = ++lastDetailRequest_;
         const size_t page = state_.Position().Index();
         loader_->RequestPages({{request, JoinPath(ToWide(state_.Folder()), ToWide(state_.PageName())), *wanted,
-                                preloader_->FindFile(page)}});
+                                preloader_->FindFile({kOnlyFolder, page})}});
         detailSize_ = *wanted; // 要求が失敗したら、次の機会にやり直す
         detailRequest_ = request;
     }

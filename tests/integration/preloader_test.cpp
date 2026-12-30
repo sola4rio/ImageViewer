@@ -3,6 +3,7 @@
 #include "sample_image.h"
 #include "temp_folder.h"
 #include "test.h"
+#include "wait_until.h"
 
 #include <algorithm>
 #include <atomic>
@@ -19,17 +20,6 @@ namespace {
 constexpr uint64_t kPlenty = 1ull << 30;
 constexpr Size kArea{100, 100};           // 展開後は 40,000 バイト
 constexpr uint64_t kDecoded = 40000, kFile = 1000;
-
-template <class Condition>
-bool WaitUntil(Condition condition, std::chrono::milliseconds timeout = 10s)
-{
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!condition()) {
-        if (std::chrono::steady_clock::now() > deadline) return false;
-        std::this_thread::sleep_for(1ms); // 条件を確かめる間隔
-    }
-    return true;
-}
 
 struct Event {
     HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -82,12 +72,26 @@ std::vector<PlanItem> Items(std::initializer_list<size_t> pages, bool keepFile =
 
 const auto kIgnore = [] {};
 
+// フォルダーが1つの場合の書き方。
+class Single : public Preloader {
+public:
+    using Preloader::Preloader;
+    void SetFolder(std::wstring path, PageList pages, int readThreads) { Preloader::SetFolder(1, std::move(path), std::move(pages), readThreads); }
+    void SetPlan(std::vector<PlanItem> items, Size area, uint64_t limit) { Preloader::SetPlan({std::move(items), true}, {1}, area, limit); }
+    void Retry(size_t page) { Preloader::Retry({1, page}); }
+    auto Find(size_t page) const { return Preloader::Find({1, page}); }
+    auto FindFile(size_t page) const { return Preloader::FindFile({1, page}); }
+    LoadError Error(size_t page) const { return Preloader::Error({1, page}); }
+};
+
+PlanItem Item(size_t folder, size_t page, bool keepFile = false) { return {folder, page, true, keepFile, false}; }
+
 } // namespace
 
 TEST(PreloadsInPlanOrder)
 {
     const auto log = std::make_shared<Log>();
-    Preloader p(kIgnore, Fake(log), 1);
+    Single p(kIgnore, Fake(log), 1);
     p.SetFolder(L"C:\\x", Pages(10), 1);
     p.SetPlan(Items({5, 6, 4, 7, 3}), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -109,7 +113,7 @@ TEST(CurrentPageComesBeforeEverything)
         }
         return read(path, stop);
     };
-    Preloader p(kIgnore, f, 4);
+    Single p(kIgnore, f, 4);
     p.SetFolder(L"C:\\x", Pages(10), 4);
     p.SetPlan(Items({3, 4, 2, 5}), kArea, kPlenty);
     CHECK(started->Wait());
@@ -152,7 +156,7 @@ TEST(ThreadStackIsCommittedUpFront)
 
 TEST(NewPlanReleasesOldPages)
 {
-    Preloader p(kIgnore, Fake(), 4);
+    Single p(kIgnore, Fake(), 4);
     p.SetFolder(L"C:\\x", Pages(10), 4);
     p.SetPlan(Items({0, 1, 2, 3}, true), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -167,7 +171,7 @@ TEST(NewPlanReleasesOldPages)
 TEST(UsageNeverExceedsLimit)
 {
     constexpr uint64_t kLimit = 5 * kDecoded;
-    Preloader p(kIgnore, Fake(), 8);
+    Single p(kIgnore, Fake(), 8);
     p.SetFolder(L"C:\\x", Pages(40), 8);
     for (size_t first = 0; first + 4 <= 40; ++first) {
         p.SetPlan(Items({first, first + 1, first + 2, first + 3}), kArea, kLimit);
@@ -193,7 +197,7 @@ TEST(ReadAheadLeavesRoomForDecoding)
     std::vector<PageInfo> pages;
     for (int i = 0; i < 4; ++i) pages.push_back({std::to_string(i) + ".jpg", kBigFile});
     constexpr uint64_t kLimit = 4 * kDecoded + kBigFile + 10000;
-    Preloader p(kIgnore, f, 1);
+    Single p(kIgnore, f, 1);
     p.SetFolder(L"C:\\x", std::make_shared<const std::vector<PageInfo>>(std::move(pages)), 4);
     p.SetPlan(Items({0, 1, 2, 3}), kArea, kLimit);
     CHECK(WaitUntil([&] { return p.Idle(); }, 3s));
@@ -203,7 +207,7 @@ TEST(ReadAheadLeavesRoomForDecoding)
 TEST(ReplacedImageIsReleased)
 {
     // 試作の不具合: 差し替えた古い画像が、次の操作まで残った
-    Preloader p(kIgnore, Fake(), 2);
+    Single p(kIgnore, Fake(), 2);
     p.SetFolder(L"C:\\x", Pages(3), 2);
     p.SetPlan(Items({0, 1, 2}, true, true), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -221,7 +225,7 @@ TEST(OldSizeIsShownUntilReplaced)
         if (target == Size{200, 200}) release->Wait();
         return decode(file, target);
     };
-    Preloader p(kIgnore, f, 2);
+    Single p(kIgnore, f, 2);
     p.SetFolder(L"C:\\x", Pages(3), 2);
     p.SetPlan(Items({0, 1}, true), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -234,7 +238,7 @@ TEST(OldSizeIsShownUntilReplaced)
 
 TEST(CurrentPageKeepsFullQuality)
 {
-    Preloader p(kIgnore, Fake(), 2);
+    Single p(kIgnore, Fake(), 2);
     p.SetFolder(L"C:\\x", Pages(3), 2);
     p.SetPlan(Items({0, 1}, true), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -256,7 +260,7 @@ TEST(AllocationFailureWaitsForNewPlan)
         }
         return decode(file, target);
     };
-    Preloader p(kIgnore, f, 4);
+    Single p(kIgnore, f, 4);
     p.SetFolder(L"C:\\x", Pages(5), 4);
     p.SetPlan(Items({0, 1, 2}), kArea, kPlenty);
     CHECK(WaitUntil([&] { return *attempts > 0; }));
@@ -267,7 +271,11 @@ TEST(AllocationFailureWaitsForNewPlan)
 
     for (int i = 0; i < 10; ++i) { // 続けて失敗したら、理由を示してあきらめる
         p.SetPlan(Items({0}), kArea, kPlenty / 2);
-        WaitUntil([&] { return p.Error(0) != LoadError::None || *attempts > i + 1; });
+        // 失敗の処理が済んでから、次の計画を渡す
+        CHECK(WaitUntil([&] {
+            return p.Error(0) != LoadError::None ||
+                   std::ranges::any_of(p.TakeEvents(), [](const auto& e) { return e.kind == Preloader::Event::Kind::OutOfMemory; });
+        }));
     }
     CHECK(WaitUntil([&] { return p.Error(0) == LoadError::OutOfMemory; }));
     *fail = false;
@@ -284,7 +292,7 @@ TEST(BrokenPageDoesNotStopPreloading)
         if (file[0] == 1 && *broken) throw 1;
         return measure(file);
     };
-    Preloader p(kIgnore, f, 2);
+    Single p(kIgnore, f, 2);
     p.SetFolder(L"C:\\x", Pages(4), 2);
     p.SetPlan(Items({0, 1, 2, 3}), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -305,7 +313,7 @@ TEST(StuckReadDoesNotBlockNextFolder)
         }
         return read(path, stop);
     };
-    auto p = std::make_unique<Preloader>(kIgnore, f, 2);
+    auto p = std::make_unique<Single>(kIgnore, f, 2);
     p->SetFolder(L"C:\\stuck", Pages(3), 2);
     p->SetPlan(Items({0, 1}), kArea, kPlenty);
     CHECK(started->Wait());
@@ -327,7 +335,7 @@ TEST(PreloadsRealFiles)
     folder.Write(L"0.jpg", MakeJpeg(640, 320, 6));
     folder.Write(L"1.jpg", std::vector<uint8_t>(10));
     const auto notified = std::make_shared<std::atomic<int>>(0);
-    Preloader p([notified] { ++*notified; });
+    Single p([notified] { ++*notified; });
     p.SetFolder(folder.Path().wstring(), Pages(3), 4);
     p.SetPlan(Items({0, 1, 2}, true), kArea, kPlenty);
     CHECK(WaitUntil([&] { return p.Idle(); }));
@@ -341,7 +349,7 @@ TEST(PreloadsRealFiles)
 
 TEST(RapidPlanChangesAreSafe)
 {
-    Preloader p(kIgnore, Fake(), 8);
+    Single p(kIgnore, Fake(), 8);
     for (int folder = 0; folder < 20; ++folder) {
         p.SetFolder(L"C:\\x", Pages(60), 8);
         for (size_t i = 0; i < 50; ++i) {
@@ -353,4 +361,143 @@ TEST(RapidPlanChangesAreSafe)
     CHECK(WaitUntil([&] { return p.Idle(); }));
     p.Clear();
     CHECK(WaitUntil([&] { return p.UsedBytes() == 0; }));
+}
+
+TEST(MovingBetweenFoldersKeepsImages)
+{
+    const auto log = std::make_shared<Log>();
+    Preloader p(kIgnore, Fake(log), 1);
+    p.SetFolder(10, L"C:\\a", Pages(4), 1);
+    p.SetFolder(20, L"C:\\b", Pages(4), 1);
+    p.SetPlan({{Item(0, 0), Item(0, 1), Item(1, 3)}, true}, {10, 20}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Idle(); }));
+    // 並べ替えた後の計画。番号が同じなら、同じフォルダーとして扱う
+    p.SetPlan({{Item(0, 3), Item(0, 2), Item(1, 0)}, true}, {20, 10}, kArea, kPlenty);
+    CHECK(p.Find({20, 3}) && p.Find({10, 0}));
+    CHECK(WaitUntil([&] { return p.Idle() && p.UsedBytes() == 3 * kDecoded; }));
+    CHECK(log->Decoded() == (std::vector<int>{0, 1, 3, 2}));
+    const auto events = p.TakeEvents();
+    CHECK(std::ranges::any_of(events, [](const auto& e) { return e.kind == Preloader::Event::Kind::Decoded && e.key == PageKey{20, 3}; }));
+}
+
+TEST(UnresponsiveLocationDoesNotBlockOthers)
+{
+    const auto started = std::make_shared<Event>(), release = std::make_shared<Event>();
+    auto f = Fake();
+    f.read = [=, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        if (path.starts_with(L"\\\\nas")) {
+            started->Set();
+            release->Wait();
+        }
+        return read(path, stop);
+    };
+    Preloader p(kIgnore, f, 2);
+    p.SetFolder(1, L"\\\\nas\\share\\a", Pages(9), 4);
+    p.SetFolder(2, L"C:\\x", Pages(9), 2);
+    // 一覧モード: 応答しない場所が先に並んでいても、ほかは表示できる
+    p.SetPlan({{Item(0, 0), Item(0, 1), Item(0, 2), Item(0, 3), Item(0, 4), Item(1, 0), Item(1, 1)}}, {1, 2}, kArea, kPlenty);
+    CHECK(started->Wait());
+    CHECK(WaitUntil([&] { return p.Find({2, 0}) && p.Find({2, 1}); }));
+    // 応答しないページを表示中でも、ほかの場所のファイルは読んでおく
+    p.SetPlan({{Item(0, 0), Item(1, 2, true)}, true}, {1, 2}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.FindFile({2, 2}) != nullptr; }));
+    release->Set();
+}
+
+TEST(RemovedFolderGivesUpItsReaders)
+{
+    // 応答しないフォルダーを外したら、同じ接続先のほかのフォルダーを読めるようにする
+    const auto stuck = std::make_shared<std::atomic<int>>(0);
+    const auto release = std::make_shared<Event>();
+    auto f = Fake();
+    f.read = [=, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        if (path.starts_with(L"\\\\nas\\share\\stuck")) {
+            ++*stuck;
+            release->Wait();
+        }
+        return read(path, stop);
+    };
+    Preloader p(kIgnore, f, 2);
+    p.SetFolder(1, L"\\\\nas\\share\\stuck", Pages(4), 2);
+    p.SetFolder(2, L"\\\\NAS\\other", Pages(4), 2);
+    p.SetPlan({{Item(0, 0), Item(0, 1), Item(1, 0)}}, {1, 2}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return *stuck == 2; }));
+    p.RemoveFolder(1);
+    p.SetPlan({{Item(0, 0)}, true}, {2}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Find({2, 0}) != nullptr; }));
+    CHECK(WaitUntil([&] { return p.Idle(); }));
+    CHECK(!p.Find({1, 0}) && p.Error({1, 0}) == LoadError::None);
+    release->Set();
+    CHECK(WaitUntil([&] { return p.UsedBytes() == kDecoded; })); // 遅れて届いた分は捨てる
+}
+
+TEST(ReadSlotsArePerLocation)
+{
+    struct Counter {
+        std::atomic<int> now = 0, peak = 0;
+    };
+    const auto nas = std::make_shared<Counter>(), local = std::make_shared<Counter>();
+    auto f = Fake();
+    f.read = [=, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        Counter& counter = path.starts_with(L"C:") ? *local : *nas;
+        const int now = ++counter.now;
+        for (int peak = counter.peak; now > peak && !counter.peak.compare_exchange_weak(peak, now);) {}
+        std::this_thread::sleep_for(2ms); // 同時に読む状態を作る
+        --counter.now;
+        return read(path, stop);
+    };
+    Preloader p(kIgnore, f, 2);
+    p.SetFolder(1, L"\\\\nas\\a", Pages(20), 2);
+    p.SetFolder(2, L"\\\\nas\\b", Pages(20), 2);
+    p.SetFolder(3, L"C:\\c", Pages(20), 3);
+    std::vector<PlanItem> items;
+    for (size_t page = 0; page < 20; ++page)
+        for (size_t folder = 0; folder < 3; ++folder) items.push_back(Item(folder, page));
+    p.SetPlan({items}, {1, 2, 3}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Idle(); }));
+    CHECK_EQ(nas->peak.load(), 2);
+    CHECK(local->peak >= 2 && local->peak <= 3);
+}
+
+TEST(LimitIsSharedByFolders)
+{
+    constexpr uint64_t kLimit = 6 * kDecoded;
+    Preloader p(kIgnore, Fake(), 8);
+    std::vector<uint64_t> ids;
+    for (uint64_t id = 1; id <= 30; ++id) {
+        p.SetFolder(id, id % 2 ? L"C:\\x" : L"\\\\nas\\x", Pages(10), 4);
+        ids.push_back(id);
+    }
+    for (size_t here = 0; here + 2 < 30; ++here) {
+        p.SetPlan({{Item(here, 0), Item(here, 1), Item(here + 1, 0), Item(here + 2, 0)}, true}, ids, kArea, kLimit);
+        CHECK(WaitUntil([&] { return p.Find({ids[here], 0}) != nullptr; }));
+    }
+    CHECK(WaitUntil([&] { return p.Idle(); }));
+    CHECK(p.PeakBytes() <= kLimit + kDecoded + kFile);
+    p.Clear();
+    CHECK(WaitUntil([&] { return p.UsedBytes() == 0 && p.Idle(); }));
+}
+
+TEST(RapidFolderChangesAreSafe)
+{
+    Preloader p(kIgnore, Fake(), 8);
+    for (uint64_t i = 0; i < 300; ++i) {
+        const uint64_t id = i % 5 + 1;
+        p.SetFolder(id, i % 2 ? L"C:\\x" : L"D:\\x", Pages(20), 4);
+        p.SetPlan({{Item(0, i % 20), Item(1, 3), Item(2, 4), Item(9, 1), Item(1, 99)}, i % 3 == 0}, {id, id % 5 + 1, 77}, kArea, 6 * kDecoded);
+        if (i % 4 == 0) p.RemoveFolder(id % 5 + 1);
+        p.TakeEvents();
+        p.Find({id, i % 20});
+    }
+    CHECK(WaitUntil([&] { return p.Idle(); }));
+    p.Clear();
+    CHECK(WaitUntil([&] { return p.UsedBytes() == 0; }));
+}
+
+TEST(ConnectionNames)
+{
+    CHECK_EQ(ConnectionName(L"\\\\NAS\\a\\b"), std::wstring(L"\\\\nas"));
+    CHECK_EQ(ConnectionName(L"\\\\?\\UNC\\Nas\\a"), std::wstring(L"\\\\nas"));
+    CHECK_EQ(ConnectionName(L"c:\\a"), std::wstring(L"c:"));
+    CHECK_EQ(ConnectionName(L"\\\\?\\C:\\a"), std::wstring(L"c:"));
 }
