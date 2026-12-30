@@ -1,0 +1,50 @@
+#pragma once
+
+#include "core/load_error.h"
+#include "core/navigator.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace iv {
+
+enum class Screen { Welcome, Loading, Page, Error };
+
+// 何を表示するかの判断。読み込みの要求には番号を付け、古い番号の結果は受け付けない。
+class ViewerState {
+public:
+    // 別のフォルダーを開き始める。戻り値は要求の番号
+    uint64_t BeginOpen(std::string folder);
+    // 受け付けたら true。古い要求の結果なら false
+    bool FinishOpen(uint64_t request, LoadError error, std::vector<std::string> pages);
+
+    bool MoveBy(int64_t delta);
+    bool MoveToFirst();
+    bool MoveToLast();
+
+    // 表示中のページの読み込みを始める。表示済みの画像は、差し替えるまで残す。戻り値は要求の番号
+    uint64_t BeginPage();
+    bool FinishPage(uint64_t request, LoadError error);
+
+    Screen CurrentScreen() const { return screen_; }
+    LoadError Error() const { return error_; }
+    const Navigator& Position() const { return navigator_; }
+    const std::string& Folder() const { return folder_; }
+    // ページがないときは空
+    std::string PageName() const;
+
+private:
+    bool AfterMove(bool moved);
+
+    std::string folder_;
+    std::vector<std::string> pages_;
+    Navigator navigator_;
+    Screen screen_ = Screen::Welcome;
+    LoadError error_ = LoadError::None;
+    uint64_t lastRequest_ = 0;
+    uint64_t openRequest_ = 0; // 0 なら待っていない
+    uint64_t pageRequest_ = 0;
+};
+
+} // namespace iv

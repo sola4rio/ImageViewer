@@ -1,13 +1,5 @@
 # 試作用。製品のコードには流用しない(docs/prototype-plan.md)
 
-function(iv_asan_runtime target)
-    if(IV_ASAN)
-        get_filename_component(_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${_bin}/clang_rt.asan_dynamic-x86_64.dll" "$<TARGET_FILE_DIR:${target}>")
-    endif()
-endfunction()
 
 add_library(proto_core STATIC core/plan.cpp core/plan.h core/stats.h)
 target_include_directories(proto_core PUBLIC core)

@@ -24,5 +24,15 @@ if(IV_ASAN)
     add_link_options(/INCREMENTAL:NO)
 endif()
 
+function(iv_asan_runtime target)
+    if(IV_ASAN)
+        get_filename_component(_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${_bin}/clang_rt.asan_dynamic-x86_64.dll" "$<TARGET_FILE_DIR:${target}>")
+    endif()
+endfunction()
 enable_testing()
+add_subdirectory(src)
+add_subdirectory(tests)
 add_subdirectory(prototype)
