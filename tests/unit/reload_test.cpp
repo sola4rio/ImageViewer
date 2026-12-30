@@ -218,6 +218,14 @@ TEST(NoticeForFilter)
     CHECK(MakeNotice(s) == expected(NoticeText::FilterLocked));
     s.noMatch = true; // 並べ替えられない理由より、何も見えない理由を優先する
     CHECK(MakeNotice(s) == expected(NoticeText::NoMatch));
+    s.exported = ExportState::Done;
+    CHECK(MakeNotice(s) == expected(NoticeText::Exported));
+    s.exported = ExportState::Failed;
+    CHECK(MakeNotice(s) == expected(NoticeText::ExportFailed));
+    s.exported = ExportState::Running;
+    Notice running = expected(NoticeText::Exporting);
+    running.cancel = true;
+    CHECK(MakeNotice(s) == running);
     s = {};
     s.filtered = true;
     s.registered = true;

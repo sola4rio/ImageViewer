@@ -159,6 +159,13 @@ BEGIN
     IDS_RATING_CHOICE "{0}(&{1}) {2}件"
     IDS_ADD_RATED_ADD "追加"
     IDS_RATED_TITLE "{0} {1}"
+    IDS_MENU_EXPORT "評価をCSVに出力(&E)..."
+    IDS_EXPORT_TYPE "CSV ファイル"
+    IDS_EXPORT_NAME "フォルダーの評価.csv"
+    IDS_EXPORTING "評価を書き出し中"
+    IDS_EXPORTED "{0}件の評価を書き出しました"
+    IDS_EXPORT_FAILED "評価を書き出せません。ファイルをほかのアプリで開いていないか、保存先に書き込めるかを確認してください"
+    IDS_SAVE_DIALOG_FAILED "保存先の選択画面を開けませんでした"
 END
 
 // 文字は、上の STRINGTABLE から実行時に入れる。FONT の 128 は SHIFTJIS_CHARSET

@@ -1,5 +1,6 @@
 #include "ui/main_window.h"
 
+#include "core/rating_csv.h"
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/handles.h"
@@ -27,6 +28,7 @@ constexpr UINT kStateMessage = WM_APP + 3;     // 同じく StateStore が持つ
 constexpr UINT kThumbnailMessage = WM_APP + 4; // 同じく ThumbnailCache が持つ
 constexpr UINT kSignedInMessage = WM_APP + 5;  // 同じく SignInBox が持つ
 constexpr UINT kCopiesMessage = WM_APP + 6;    // 同じく CopyStore が持つ
+constexpr UINT kExportedMessage = WM_APP + 8;  // 同じく ExportBox が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
@@ -53,6 +55,8 @@ constexpr UINT_PTR kPageRetryTimer = 11; // 表示中のページの自動再試
 constexpr UINT_PTR kViewTimer = 13; // 開いたフォルダーを「見た」と数えるまで
 constexpr UINT_PTR kOrderLockedTimer = 14; // 並べ替えられない理由を消すまで
 constexpr UINT kOrderLockedMs = 5000;
+constexpr UINT_PTR kExportTimer = 16; // 「書き出し中」を出すまでと、終わった知らせを消すまで
+constexpr UINT kExportedMs = 5000;
 constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
 constexpr std::chrono::minutes kLongestExpiryDelay{1}; // 先読みが落ち着かなくても、起動からこの時間で消す
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
@@ -141,10 +145,15 @@ struct MainWindow::SignInBox {
     std::optional<SignInResult> result;
 };
 
+struct MainWindow::ExportBox {
+    std::mutex mutex;
+    std::optional<std::pair<uint64_t, DWORD>> result; // 番号と、エラーコード
+};
+
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), chooseRatings_(options.chooseRatings), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -293,6 +302,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kStateMessage: OnStateLoaded(); return 0;
     case kThumbnailMessage: OnThumbnails(); return 0;
     case kSignedInMessage: OnSignedIn(); return 0;
+    case kExportedMessage: OnExported(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
     case WM_CLOSE:
         if (editing_ || !ConfirmExit()) return 0; // 開いている画面を、先に閉じてもらう
@@ -451,6 +461,7 @@ void MainWindow::OnCommand(int command)
     case IDC_FILTER: ChooseFilter(); break;
     case IDC_CLEAR_FILTER: SetFilter({}); SetFocus(Content()); break;
     case IDC_ADD_RATED: AddRated(); break;
+    case IDC_EXPORT_RATINGS: ExportRatings(); break;
     case IDC_REMOVE_TILES:
         if (listMode_) RemoveSelected(tiles_->SelectedAll());
         break;
@@ -470,7 +481,11 @@ void MainWindow::OnCommand(int command)
     // 帯のボタンは押すと消えることがあるので、操作の対象に戻す
     case IDC_RELOAD: Reload(); SetFocus(Content()); break;
     case IDC_SIGN_IN: StartSignIn(); SetFocus(Content()); break;
-    case IDC_CANCEL_LOADING: CancelLoading(); SetFocus(Content()); break;
+    case IDC_CANCEL_LOADING:
+        if (listMode_ && exportShown_ && !reloadShown_) EndExport(ExportState::None);
+        else CancelLoading();
+        SetFocus(Content());
+        break;
     default: break;
     }
 }
@@ -1103,6 +1118,7 @@ void MainWindow::UpdateNotice()
     state.reloading = reloadShown_;
     state.checking = checkingShown_;
     state.orderLocked = orderLocked_;
+    if (export_ != ExportState::Running || exportShown_) state.exported = export_;
     state.filtered = !filter_.Empty() && library_.Count() > 0;
     state.noMatch = state.filtered && library_.Shown() == 0;
     if (index) {
@@ -1147,6 +1163,9 @@ void MainWindow::UpdateNotice()
     if (notice.text == NoticeText::OrderLocked) content.text = LoadText(IDS_ORDER_LOCKED);
     if (notice.text == NoticeText::FilterLocked) content.text = LoadText(IDS_FILTER_LOCKED);
     if (notice.text == NoticeText::NoMatch) content.text = LoadText(IDS_NO_MATCH);
+    if (notice.text == NoticeText::Exporting) content.text = LoadText(IDS_EXPORTING);
+    if (notice.text == NoticeText::Exported) content.text = FormatText(IDS_EXPORTED, {std::to_wstring(exportCount_)});
+    if (notice.text == NoticeText::ExportFailed) content.text = LoadText(IDS_EXPORT_FAILED);
     if (notice.text == NoticeText::Filtered) {
         std::wstring ratings;
         for (int rating = kMaxRating; rating >= 0; --rating)
@@ -1165,6 +1184,7 @@ void MainWindow::ShowFolder(size_t index, bool retry)
     RememberPosition();
     EndView();
     showing_ = 0;
+    if (export_ == ExportState::Failed) export_ = ExportState::None; // 失敗の知らせは、ここまで残す
     if (index >= library_.Shown()) { // 絞り込みで隠れているものを開いた
         const uint64_t id = library_.At(index).id;
         ClearFilter();
@@ -1645,6 +1665,65 @@ void MainWindow::Rate(int rating)
     }
 }
 
+// 評価を付けたすべてのフォルダーを、CSV に書き出す(docs/behavior.md 5.6)。保存先は応答しないことがあるので、裏で書く。
+void MainWindow::ExportRatings()
+{
+    if (editing_ || !listMode_ || export_ == ExportState::Running || (store_ && !stateLoaded_)) return;
+    std::optional<std::wstring> path;
+    {
+        const FlagScope showing(editing_);
+        path = pickCsvFile_(hwnd_);
+    }
+    if (!path || !hwnd_) return; // 後者は、画面を出している間に終了した
+    std::vector<FolderRecord> rated = records_.Rated();
+    std::ranges::sort(rated, [](const FolderRecord& a, const FolderRecord& b) { return CompareNatural(a.path, b.path) < 0; });
+    const uint64_t id = ++exportId_;
+    EndExport(ExportState::Running);
+    exportCount_ = rated.size();
+    try {
+        background_.Submit({2, L"export", false, [box = exportBox_, write = exportFile_, owner = hwnd_, id, path = std::move(*path), text = FormatRatingCsv(rated)](const std::stop_token& stop) {
+            DWORD code = ERROR_NOT_ENOUGH_MEMORY;
+            try {
+                code = write(path, text, stop);
+            } catch (const std::exception& e) {
+                LogFailure(e.what(), 0);
+            }
+            {
+                const std::scoped_lock lock(box->mutex);
+                if (!box->result || box->result->first < id) box->result = {id, code};
+            }
+            if (!PostMessageW(owner, kExportedMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 終了した
+        }});
+    } catch (const std::exception& e) { // メモリかスレッドが足りない
+        LogFailure(e.what(), 0);
+        EndExport(ExportState::Failed);
+    }
+}
+
+void MainWindow::OnExported()
+{
+    std::optional<std::pair<uint64_t, DWORD>> result;
+    {
+        const std::scoped_lock lock(exportBox_->mutex);
+        result.swap(exportBox_->result);
+    }
+    if (result && result->first == exportId_ && export_ == ExportState::Running) EndExport(result->second == ERROR_SUCCESS ? ExportState::Done : ExportState::Failed);
+}
+
+// 書き出しの状態を変えて、知らせる。None なら中止する
+void MainWindow::EndExport(ExportState state)
+{
+    if (state == ExportState::None) {
+        background_.Cancel(2);
+        ++exportId_; // 後から届く結果は使わない
+    }
+    export_ = state;
+    exportShown_ = false;
+    KillTimer(hwnd_, kExportTimer);
+    if (state == ExportState::Running || state == ExportState::Done) SetTimer(hwnd_, kExportTimer, state == ExportState::Done ? kExportedMs : kNoticeDelayMs, nullptr);
+    UpdateNotice();
+}
+
 // 閲覧中のフォルダーの名前と評価
 void MainWindow::UpdateTitle()
 {
@@ -1740,7 +1819,8 @@ void MainWindow::OnContextMenu(HWND from, LPARAM position)
         InsertSubmenu(menu, 1, MakeRateMenu(tiles_->SelectedAll()), IDS_MENU_RATE, !store_ || stateLoaded_);
     } else {
         const bool loaded = !store_ || stateLoaded_;
-        menu = MakeMenu({{IDC_OPEN, IDS_MENU_OPEN}, {IDC_ADD_RATED, IDS_MENU_ADD_RATED, loaded}, {0}, {IDC_FILTER, IDS_MENU_FILTER, loaded && library_.Count() > 0}, {IDC_RELOAD_ALL, IDS_MENU_RELOAD_ALL, library_.Count() > 0}, {0}, fullscreen, settings});
+        menu = MakeMenu({{IDC_OPEN, IDS_MENU_OPEN}, {IDC_ADD_RATED, IDS_MENU_ADD_RATED, loaded}, {0}, {IDC_FILTER, IDS_MENU_FILTER, loaded && library_.Count() > 0}, {IDC_RELOAD_ALL, IDS_MENU_RELOAD_ALL, library_.Count() > 0},
+                         {IDC_EXPORT_RATINGS, IDS_MENU_EXPORT, loaded && export_ != ExportState::Running && !records_.Rated().empty()}, {0}, fullscreen, settings});
         InsertSubmenu(menu, 3, MakeOrderMenu(), IDS_MENU_ORDER);
     }
     // 選ぶと、WM_COMMAND が届く
@@ -1922,6 +2002,11 @@ void MainWindow::OnTimer(UINT_PTR timer)
     } else if (timer == kOrderLockedTimer) {
         KillTimer(hwnd_, kOrderLockedTimer);
         orderLocked_ = false;
+        UpdateNotice();
+    } else if (timer == kExportTimer) {
+        KillTimer(hwnd_, kExportTimer);
+        if (export_ == ExportState::Done) export_ = ExportState::None;
+        exportShown_ = export_ == ExportState::Running;
         UpdateNotice();
     } else if (timer == kRecoverTimer) {
         KillTimer(hwnd_, kRecoverTimer);

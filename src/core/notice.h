@@ -20,6 +20,9 @@ enum class NoticeText {
     FilterLocked,     // 絞り込んでいるので、並べ替えられない
     Filtered,         // 評価で絞り込んでいる
     NoMatch,          // 絞り込みに当てはまるフォルダーがない
+    Exporting,        // 評価を書き出している
+    Exported,
+    ExportFailed,
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -37,6 +40,8 @@ struct Notice {
 
 // 複製と保存の状態
 enum class StorageState { Ok, LowSpace, CopyUnavailable, SaveFailed };
+
+enum class ExportState { None, Running, Done, Failed };
 
 struct NoticeState {
     bool list = false; // 一覧モード
@@ -57,6 +62,7 @@ struct NoticeState {
     bool orderLocked = false;  // 並べ替えられないときに、並べ替えようとした
     bool filtered = false;     // 評価で絞り込んでいる
     bool noMatch = false;      // その結果、1件も見えていない
+    ExportState exported = ExportState::None; // 評価の書き出し
 };
 
 Notice MakeNotice(const NoticeState& state);

@@ -15,6 +15,7 @@ add_library(iv_core STATIC
     core/page_list.cpp core/page_list.h
     core/preload_plan.cpp core/preload_plan.h
     core/rating.h
+    core/rating_csv.cpp core/rating_csv.h
     core/reload_queue.cpp core/reload_queue.h
     core/saved_state.cpp core/saved_state.h
     core/settings.cpp core/settings.h
