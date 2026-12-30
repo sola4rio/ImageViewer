@@ -21,10 +21,11 @@ endfunction()
 iv_add_tests(unit
     SOURCES unit/main.cpp unit/utf8_test.cpp unit/page_list_test.cpp unit/navigator_test.cpp
             unit/layout_test.cpp unit/auto_hide_test.cpp unit/viewer_state_test.cpp
+            unit/preload_plan_test.cpp unit/memory_budget_test.cpp unit/zoom_test.cpp
     LIBRARIES iv_core)
 
 iv_add_tests(integration
-    SOURCES integration/main.cpp integration/folder_test.cpp integration/decoder_test.cpp integration/loader_test.cpp
+    SOURCES integration/main.cpp integration/folder_test.cpp integration/decoder_test.cpp integration/loader_test.cpp integration/preloader_test.cpp
             integration/version_test.cpp
     LIBRARIES iv_platform advapi32 version)
 target_compile_definitions(integration PRIVATE IV_APP_PATH=L"$<TARGET_FILE:ImageViewer>" IV_PROJECT_VERSION="${PROJECT_VERSION}")

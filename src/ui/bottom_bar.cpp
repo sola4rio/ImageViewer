@@ -16,8 +16,8 @@ constexpr int kIconSize = 20;
 constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
 
-constexpr int kLabelCommand = 1; // ページ番号を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F}; // 開く、前へ、次へ、全画面、全画面の解除
+constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大
 constexpr int kExitFullscreenIcon = 4;
 
 class SelectScope {
@@ -102,7 +102,7 @@ void BottomBar::Rebuild()
     const UINT dpi = GetDpiForWindow(hwnd_);
     const bool focused = HasFocus();
     if (toolbar_) DestroyWindow(toolbar_);
-    toolbar_ = label_ = nullptr;
+    toolbar_ = pageLabel_ = zoomLabel_ = nullptr;
 
     NONCLIENTMETRICSW metrics{sizeof metrics};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0, dpi);
@@ -132,14 +132,14 @@ void BottomBar::Rebuild()
     const int buttonSize = ScaleForDpi(kButtonSize, dpi);
     SendMessageW(toolbar_, TB_SETBUTTONSIZE, 0, MAKELPARAM(buttonSize, buttonSize));
 
-    // ページ番号の幅は、多い枚数でも変わらないように決める。
-    SIZE widest{};
-    {
+    // 文字の幅は、枚数や倍率が変わっても動かないように決める。
+    const auto widthOf = [this](std::wstring_view text) {
         const UniqueMemoryDc dc(CreateCompatibleDC(nullptr));
         const SelectScope select(dc.Get(), font_.Get());
-        constexpr wchar_t kWidest[] = L"000000/000000";
-        GetTextExtentPoint32W(dc.Get(), kWidest, static_cast<int>(std::size(kWidest)) - 1, &widest);
-    }
+        SIZE size{};
+        GetTextExtentPoint32W(dc.Get(), text.data(), static_cast<int>(text.size()), &size);
+        return static_cast<int>(size.cx);
+    };
 
     // 文字は、アイコンがあるときは表示せず、ツールチップと読み上げに使う。
     const auto button = [hasIcons](int icon, int command, const std::wstring& text) {
@@ -159,24 +159,36 @@ void BottomBar::Rebuild()
         return b;
     };
     const std::wstring open = LoadText(IDS_OPEN), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
+                       zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
                        full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
     const TBBUTTON buttons[] = {
         button(0, IDC_OPEN, open),
         space(gap, 0),
         button(1, IDC_PREVIOUS, previous),
-        space(widest.cx + 2 * gap, kLabelCommand),
+        space(widthOf(L"000000/000000") + 2 * gap, kPageCommand),
         button(2, IDC_NEXT, next),
+        space(gap, 0),
+        button(5, IDC_ZOOM_OUT, zoomOut),
+        space(widthOf(L"000%") + 2 * gap, kZoomCommand),
+        button(6, IDC_ZOOM_IN, zoomIn),
         space(gap, 0),
         button(fullscreen_ ? kExitFullscreenIcon : 3, IDC_FULLSCREEN, full),
     };
     SendMessageW(toolbar_, TB_ADDBUTTONSW, std::size(buttons), reinterpret_cast<LPARAM>(buttons));
 
-    label_ = CreateWindowExW(0, WC_STATICW, page_.c_str(), WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0, 0,
-                             0, toolbar_, nullptr, instance, nullptr);
-    if (label_) SendMessageW(label_, WM_SETFONT, reinterpret_cast<WPARAM>(font_.Get()), FALSE);
-    SendMessageW(toolbar_, TB_ENABLEBUTTON, IDC_PREVIOUS, canMoveBack_);
-    SendMessageW(toolbar_, TB_ENABLEBUTTON, IDC_NEXT, canMoveForward_);
+    const auto label = [&](const std::wstring& text) {
+        const HWND window = CreateWindowExW(0, WC_STATICW, text.c_str(), WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX,
+                                            0, 0, 0, 0, toolbar_, nullptr, instance, nullptr);
+        if (window) SendMessageW(window, WM_SETFONT, reinterpret_cast<WPARAM>(font_.Get()), FALSE);
+        return window;
+    };
+    pageLabel_ = label(page_); // 読み上げの順になるよう、画面の並びどおりに作る
+    zoomLabel_ = label(zoom_);
+    Enable(IDC_PREVIOUS, canMoveBack_);
+    Enable(IDC_NEXT, canMoveForward_);
+    Enable(IDC_ZOOM_IN, canZoomIn_);
+    Enable(IDC_ZOOM_OUT, canZoomOut_);
     Center();
     if (focused) TakeFocus();
     InvalidateRect(hwnd_, nullptr, TRUE);
@@ -191,10 +203,29 @@ void BottomBar::Center()
     SendMessageW(toolbar_, TB_GETMAXSIZE, 0, reinterpret_cast<LPARAM>(&ideal));
     SetWindowPos(toolbar_, nullptr, std::max(0L, (client.right - ideal.cx) / 2), std::max(0L, (client.bottom - ideal.cy) / 2),
                  ideal.cx, ideal.cy, SWP_NOZORDER | SWP_NOACTIVATE);
-    RECT place{};
-    if (label_ && SendMessageW(toolbar_, TB_GETRECT, kLabelCommand, reinterpret_cast<LPARAM>(&place)))
-        SetWindowPos(label_, nullptr, place.left, place.top, place.right - place.left, place.bottom - place.top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+    const auto put = [this](HWND label, int command) {
+        RECT place{};
+        if (label && SendMessageW(toolbar_, TB_GETRECT, command, reinterpret_cast<LPARAM>(&place)))
+            SetWindowPos(label, nullptr, place.left, place.top, place.right - place.left, place.bottom - place.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    put(pageLabel_, kPageCommand);
+    put(zoomLabel_, kZoomCommand);
+}
+
+void BottomBar::Enable(int command, bool enabled) { SendMessageW(toolbar_, TB_ENABLEBUTTON, command, enabled); }
+
+void BottomBar::SetZoom(int percent, bool canZoomIn, bool canZoomOut)
+{
+    const std::wstring zoom = std::to_wstring(percent) + L"%";
+    if (zoom != zoom_) {
+        zoom_ = zoom;
+        SetWindowTextW(zoomLabel_, zoom_.c_str());
+    }
+    if (canZoomIn != canZoomIn_) Enable(IDC_ZOOM_IN, canZoomIn);
+    if (canZoomOut != canZoomOut_) Enable(IDC_ZOOM_OUT, canZoomOut);
+    canZoomIn_ = canZoomIn;
+    canZoomOut_ = canZoomOut;
 }
 
 void BottomBar::SetPage(size_t index, size_t count)
@@ -202,11 +233,11 @@ void BottomBar::SetPage(size_t index, size_t count)
     const std::wstring page = count == 0 ? std::wstring() : std::to_wstring(index + 1) + L"/" + std::to_wstring(count);
     if (page != page_) {
         page_ = page;
-        SetWindowTextW(label_, page_.c_str());
+        SetWindowTextW(pageLabel_, page_.c_str());
     }
     const bool back = index > 0, forward = index + 1 < count;
-    if (back != canMoveBack_) SendMessageW(toolbar_, TB_ENABLEBUTTON, IDC_PREVIOUS, back);
-    if (forward != canMoveForward_) SendMessageW(toolbar_, TB_ENABLEBUTTON, IDC_NEXT, forward);
+    if (back != canMoveBack_) Enable(IDC_PREVIOUS, back);
+    if (forward != canMoveForward_) Enable(IDC_NEXT, forward);
     canMoveBack_ = back;
     canMoveForward_ = forward;
 }

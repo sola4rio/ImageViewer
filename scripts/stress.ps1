@@ -6,5 +6,7 @@ $perf = Find-Binary 'tests\Release\perf.exe'
 $work = Join-Path $Root 'testdata\stress'
 Start-Report 'stress'
 foreach ($count in $Counts) { Invoke-Step "folder with $count images" $perf @('large', $work, "$count") }
-Invoke-Step 'huge images, low memory' $perf @('huge', $work)
+$images = Join-Path $Root 'testdata\jpg\folder1'
+foreach ($mb in 300, 450, 600) { Invoke-Step "process limited to $mb MB" $perf @('memory', $images, "$mb") }
+Invoke-Step 'huge images' $perf @('huge', $work)
 Complete-Report

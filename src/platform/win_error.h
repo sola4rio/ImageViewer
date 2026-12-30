@@ -1,18 +1,13 @@
 #pragma once
 
 #include "core/load_error.h"
+#include "platform/location.h"
 
 #include <windows.h>
 
 #include <stdexcept>
-#include <string>
 
 namespace iv {
-
-enum class LocationKind { Fixed, Removable, Network };
-
-// 応答を待つことがあるので、UI スレッドから呼ばない。
-LocationKind GetLocationKind(const std::wstring& path);
 
 LoadError ClassifyError(DWORD code, LocationKind location);
 

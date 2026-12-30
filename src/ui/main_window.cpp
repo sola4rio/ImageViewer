@@ -6,17 +6,30 @@
 
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <windowsx.h>
 #include <wrl/client.h>
+
+#include <algorithm>
 
 namespace iv {
 
 namespace {
 
 constexpr UINT kLoadedMessage = WM_APP + 1; // 結果は PageLoader が持つので、引数は使わない
-constexpr UINT_PTR kLoadingTimer = 1;       // フォルダーを開いて 100ms 経ったら「読み込み中」を出す
-constexpr UINT kLoadingDelayMs = 100;
+constexpr UINT kPreloadedMessage = WM_APP + 2; // 同じく Preloader が持つ
+constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
+constexpr UINT kLoadingDelayMs = 80;
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
 constexpr UINT kFullscreenIntervalMs = 100;
+constexpr UINT_PTR kSettleTimer = 3; // めくりが止まったことを知る
+constexpr UINT kSettleDelayMs = 200;
+constexpr UINT_PTR kMeasuredTimer = 4; // 画像の大きさの反映を、100ms 分まとめる
+constexpr UINT kMeasuredDelayMs = 100;
+constexpr UINT_PTR kMemoryTimer = 5; // PC の空きメモリを確かめる
+constexpr UINT kMemoryIntervalMs = 1000;
+constexpr UINT_PTR kRecoverTimer = 6; // メモリの確保に失敗して途中で止まった処理を、やり直す
+constexpr UINT kRecoverDelayMs = 100;
+constexpr size_t kNearDistance = 2; // GPU へ転送しておく前後の枚数
 constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 constexpr SIZE kInitialSize{1024, 768}; // 96 DPI 基準
 constexpr SIZE kMinimumSize{480, 320};
@@ -42,7 +55,8 @@ UINT ErrorText(LoadError error, bool page)
 
 } // namespace
 
-MainWindow::MainWindow()
+MainWindow::MainWindow(const Options& options)
+    : budget_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed), options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
     Create(L"ImageViewerMain", LoadText(IDS_APP_NAME).c_str(), kStyle, WS_EX_CONTROLPARENT, nullptr,
@@ -52,6 +66,16 @@ MainWindow::MainWindow()
     loader_ = std::make_unique<PageLoader>([hwnd = hwnd_] {
         if (!PostMessageW(hwnd, kLoadedMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 結果は PageLoader に残る
     });
+    preloader_ = std::make_unique<Preloader>([hwnd = hwnd_] {
+        if (!PostMessageW(hwnd, kPreloadedMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 結果は Preloader に残る
+    }, Preloader::Functions{}, options.decodeThreads);
+    view_->SetZoomObserver([this] {
+        const Zoom& zoom = view_->ZoomState();
+        const bool image = state_.CurrentScreen() == Screen::Page;
+        bar_->SetZoom(zoom.Percent(), image && zoom.CanZoomIn(), image && zoom.CanZoomOut());
+        RequestDetail();
+    });
+    SetTimer(hwnd_, kMemoryTimer, kMemoryIntervalMs, nullptr);
     DragAcceptFiles(hwnd_, TRUE);
     Layout();
     ShowState();
@@ -63,21 +87,81 @@ MainWindow::~MainWindow() = default;
 
 std::optional<LRESULT> MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
+    try {
+        return HandleMessage(message, wParam, lParam);
+    } catch (const std::bad_alloc&) {
+        OnOutOfMemory();
+        return 0;
+    }
+}
+
+// メッセージループから直接呼ばれるので、例外を外へ出すとアプリが終了する。
+bool MainWindow::PreTranslate(const MSG& message)
+{
+    try {
+        return HandleKey(message);
+    } catch (const std::bad_alloc&) {
+        OnOutOfMemory();
+    } catch (const std::exception& e) {
+        LogFailure(e.what(), 0);
+    }
+    return true;
+}
+
+void MainWindow::OnOutOfMemory() noexcept
+{
+    LogFailure("MainWindow: out of memory", ERROR_NOT_ENOUGH_MEMORY);
+    budget_.ReduceAfterFailure();
+    SetTimer(hwnd_, kRecoverTimer, kRecoverDelayMs, nullptr);
+}
+
+// どこで止まったかによらず、今の状態に画面と計画を合わせ直す。再び失敗したら、OnOutOfMemory が次の機会を作る。
+void MainWindow::Recover()
+{
+    UpdateBar();
+    if (folders_.empty()) {
+        if (state_.CurrentScreen() == Screen::Error) ShowState();
+        return;
+    }
+    OnPreloaded();
+    if (state_.CurrentScreen() == Screen::Loading) {
+        StartPage();
+    } else {
+        if (state_.CurrentScreen() == Screen::Page) ShowPage();
+        else ShowState();
+        Replan();
+    }
+    RequestDetail();
+}
+
+std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
+{
     switch (message) {
     case kLoadedMessage: OnLoaded(); return 0;
+    case kPreloadedMessage: OnPreloaded(); return 0;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
     case WM_TIMER: OnTimer(wParam); return 0;
     case WM_DROPFILES: OnDrop(wParam); return 0;
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED || !bar_) return 0;
         Layout();
-        if (!sizing_) RequestPageIfAreaChanged();
+        if (!sizing_) OnAreaChanged();
         return 0;
     case WM_ENTERSIZEMOVE: sizing_ = true; return 0;
     case WM_EXITSIZEMOVE:
         sizing_ = false;
-        RequestPageIfAreaChanged();
+        OnAreaChanged();
         return 0;
+    case WM_MOUSEWHEEL: { // 子ウィンドウが処理しなかったものが届く
+        if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 || !view_) return std::nullopt;
+        wheel_ += GET_WHEEL_DELTA_WPARAM(wParam);
+        const int steps = wheel_ / WHEEL_DELTA;
+        wheel_ %= WHEEL_DELTA;
+        POINT at{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ScreenToClient(view_->Handle(), &at);
+        if (steps != 0) view_->ZoomBy(steps, Point{double(at.x), double(at.y)});
+        return 0;
+    }
     case WM_SETFOCUS:
         if (view_) SetFocus(view_->Handle());
         return 0;
@@ -94,14 +178,16 @@ std::optional<LRESULT> MainWindow::OnMessage(UINT message, WPARAM wParam, LPARAM
         return 0;
     case WM_ERASEBKGND: return 1; // 子ウィンドウが全体を覆う
     case WM_DESTROY:
-        loader_.reset(); // 応答しない保存場所があっても、1秒以内に終わる
+        // 応答しない保存場所があっても、それぞれ1秒以内に終わる。
+        if (preloader_) preloader_->Clear();
+        loader_.reset();
         PostQuitMessage(0);
         return 0;
     default: return std::nullopt;
     }
 }
 
-bool MainWindow::PreTranslate(const MSG& message)
+bool MainWindow::HandleKey(const MSG& message)
 {
     if (message.message != WM_KEYDOWN || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
@@ -144,6 +230,8 @@ void MainWindow::OnCommand(int command)
     case IDC_PREVIOUS: AfterMove(state_.MoveBy(-1)); break;
     case IDC_NEXT: AfterMove(state_.MoveBy(1)); break;
     case IDC_FULLSCREEN: SetFullscreen(!beforeFullscreen_); break;
+    case IDC_ZOOM_IN: view_->ZoomBy(1); break;
+    case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
     default: break;
     }
 }
@@ -185,8 +273,20 @@ void MainWindow::OnDrop(WPARAM wParam)
 
 void MainWindow::OpenFolder(const std::wstring& path)
 {
-    loader_->OpenFolder(state_.BeginOpen(ToUtf8(path)), path);
-    SetTimer(hwnd_, kLoadingTimer, kLoadingDelayMs, nullptr);
+    pageRequest_ = detailRequest_ = 0;
+    preloader_->Clear();
+    folders_.clear();
+    sources_.clear();
+    planReduced_ = false;
+    const uint64_t request = state_.BeginOpen(ToUtf8(path));
+    try {
+        loader_->OpenFolder(request, path);
+        ShowPageSoon();
+    } catch (const std::exception& e) { // メモリかスレッドが足りない
+        LogFailure(e.what(), 0);
+        state_.FinishOpen(request, LoadError::OutOfMemory, nullptr);
+        ShowState();
+    }
     const std::wstring trimmed = path.ends_with(L'\\') ? path.substr(0, path.size() - 1) : path;
     SetWindowTextW(hwnd_, (trimmed.substr(trimmed.rfind(L'\\') + 1) + L" - " + LoadText(IDS_APP_NAME)).c_str());
     UpdateBar();
@@ -195,27 +295,88 @@ void MainWindow::OpenFolder(const std::wstring& path)
 void MainWindow::OnLoaded()
 {
     for (LoadedFolder& folder : loader_->TakeFolders()) {
-        if (!state_.FinishOpen(folder.id, folder.error, std::move(folder.pages))) continue;
+        if (!state_.FinishOpen(folder.id, folder.error, folder.pages)) continue;
         UpdateBar();
-        if (state_.CurrentScreen() == Screen::Error) ShowState();
-        else RequestPage(); // 「読み込み中」は kLoadingTimer が出す
+        if (state_.CurrentScreen() == Screen::Error) {
+            ShowState();
+            continue;
+        }
+        try {
+            PlanFolder plan;
+            plan.pages.reserve(folder.pages->size());
+            for (const PageInfo& page : *folder.pages) plan.pages.push_back({page.bytes, 0, page.notDownloaded});
+            sources_.assign(folder.pages->size(), Size{});
+            preloader_->SetFolder(ToWide(state_.Folder()), folder.pages, folder.readConcurrency);
+            folders_.assign(1, std::move(plan));
+        } catch (const std::exception& e) { // メモリかスレッドが足りない。開き直せるように、理由を示す
+            LogFailure(e.what(), 0);
+            preloader_->Clear();
+            folders_.clear();
+            state_.FinishPage(state_.BeginPage(), LoadError::OutOfMemory);
+            ShowState();
+            continue;
+        }
+        settled_ = true;
+        StartPage();
     }
     for (LoadedPage& page : loader_->TakePages()) {
-        if (!state_.FinishPage(page.id, page.error)) continue;
-        if (page.error == LoadError::None) {
-            KillTimer(hwnd_, kLoadingTimer);
-            view_->ShowImage(std::move(page.image), ToWide(state_.PageName()));
-        } else {
-            ShowState();
-        }
-        RequestPageIfAreaChanged(); // 読んでいる間に大きさが変わった場合
+        if (page.id != detailRequest_) continue;
+        detailRequest_ = 0;
+        // 失敗しても、今の画像を引き伸ばしたまま見られる。
+        if (page.error == LoadError::None) view_->ShowDetail(std::make_shared<const Image>(std::move(page.image)));
+        UpdateDetailCost();
     }
+}
+
+void MainWindow::OnPreloaded()
+{
+    bool nearby = false, show = false, failed = false;
+    const size_t current = state_.Position().Index();
+    for (const Preloader::Event& event : preloader_->TakeEvents()) {
+        const size_t distance = event.page > current ? event.page - current : current - event.page;
+        switch (event.kind) {
+        case Preloader::Event::Kind::Measured:
+            sources_[event.page] = event.size;
+            SetTimer(hwnd_, kMeasuredTimer, kMeasuredDelayMs, nullptr);
+            break;
+        case Preloader::Event::Kind::Decoded: nearby |= distance <= kNearDistance; [[fallthrough]];
+        case Preloader::Event::Kind::Failed: show |= distance == 0; break;
+        case Preloader::Event::Kind::OutOfMemory: failed = true; break;
+        }
+    }
+    if (show) ShowPage();
+    if (failed) {
+        // これ以上下げられなくても計画を渡し直す。続けて失敗したページは Preloader があきらめる。
+        budget_.ReduceAfterFailure();
+        Replan();
+    } else if (nearby) {
+        PrepareNearPages();
+    }
+}
+
+void MainWindow::WatchMemory()
+{
+    const MemoryStatus memory = GetMemoryStatus();
+    if (memory.installed && budget_.Update(memory.available, memory.installed, std::chrono::steady_clock::now())) Replan();
 }
 
 void MainWindow::OnTimer(UINT_PTR timer)
 {
     if (timer == kLoadingTimer) {
         ShowState();
+    } else if (timer == kSettleTimer) {
+        KillTimer(hwnd_, kSettleTimer);
+        settled_ = true;
+        if (planReduced_) Replan(); // 表示中のページを、本来の画質に戻す
+    } else if (timer == kMeasuredTimer) {
+        KillTimer(hwnd_, kMeasuredTimer);
+        UpdateCosts();
+        Replan();
+    } else if (timer == kMemoryTimer) {
+        WatchMemory();
+    } else if (timer == kRecoverTimer) {
+        KillTimer(hwnd_, kRecoverTimer);
+        Recover();
     } else if (timer == kFullscreenTimer && beforeFullscreen_) {
         POINT cursor{};
         RECT window{};
@@ -235,28 +396,134 @@ void MainWindow::OnTimer(UINT_PTR timer)
 void MainWindow::AfterMove(bool moved)
 {
     if (!moved) return;
-    ShowState();
+    settled_ = false;
+    SetTimer(hwnd_, kSettleTimer, kSettleDelayMs, nullptr);
     UpdateBar();
-    RequestPage();
+    StartPage();
 }
 
-void MainWindow::RequestPage()
+void MainWindow::StartPage()
 {
-    const std::string name = state_.PageName();
-    if (name.empty()) return;
-    requestedArea_ = view_->Area();
-    loader_->RequestPages({{state_.BeginPage(), JoinPath(ToWide(state_.Folder()), ToWide(name)), requestedArea_}});
+    detailRequest_ = 0;
+    pageRequest_ = state_.BeginPage();
+    preloader_->Retry(state_.Position().Index()); // 前に失敗したページも、開くたびに読み直す
+    ShowPage();
+    // 描画は、溜まった入力を処理した後の WM_PAINT で行う。画面の更新を待つ前に、次の先読みを始める。
+    Replan();
 }
 
-void MainWindow::RequestPageIfAreaChanged()
+// 用意できていれば表示する。できていなければ、前の画像を少しの間だけ残す。
+void MainWindow::ShowPage()
 {
-    if (IsIconic(hwnd_) || view_->Area() == requestedArea_) return;
-    if (state_.CurrentScreen() == Screen::Loading || (state_.CurrentScreen() == Screen::Page && view_->NeedsNewSize())) RequestPage();
+    const size_t page = state_.Position().Index();
+    if (ImageView::ImagePtr image = preloader_->Find(page)) {
+        const bool newPage = state_.FinishPage(pageRequest_, LoadError::None);
+        if (newPage) view_->ResetZoom();
+        KillTimer(hwnd_, kLoadingTimer);
+        loadingTimer_ = false;
+        view_->ShowImage(std::move(image), ToWide(state_.PageName()));
+    } else if (const LoadError error = preloader_->Error(page); error != LoadError::None) {
+        if (state_.FinishPage(pageRequest_, error)) ShowState();
+    } else {
+        ShowPageSoon();
+    }
+}
+
+void MainWindow::ShowPageSoon()
+{
+    if (loadingTimer_) return; // めくり続けても、最初に待ち始めた時刻から数える
+    loadingTimer_ = true;
+    SetTimer(hwnd_, kLoadingTimer, kLoadingDelayMs, nullptr);
+}
+
+void MainWindow::Replan()
+{
+    if (folders_.empty() || !preloader_) return;
+    const Size area = view_->Area();
+    if (area.width == 0 || area.height == 0) return;
+    plannedArea_ = area;
+    const uint64_t limit = budget_.Limit(), worst = DecodedBytes(area);
+    // GPU へ転送する分は「その他」の枠を使う。足りない分は、先読みの枠から引いておく。
+    const uint64_t uploads = std::min(limit / 2, worst * (1 + 2 * kNearDistance));
+    plannedDetail_ = DetailCost();
+    const uint64_t others = uploads + plannedDetail_;
+    const uint64_t shortage = others > limit / 8 ? std::min(others - limit / 8, limit / 4 * 3) : 0;
+    const PlanPosition position{0, state_.Position().Index(), state_.Direction(), settled_};
+    const Plan plan = BuildPlan(folders_, position, worst, SplitBudget(limit - shortage), planReduced_ && !settled_);
+    planReduced_ = plan.reduced;
+    preloader_->SetPlan(plan.items, area, limit);
+    PrepareNearPages();
+}
+
+void MainWindow::PrepareNearPages()
+{
+    const size_t current = state_.Position().Index(), count = state_.Position().Count();
+    const uint64_t room = budget_.Limit() / 4; // 上限が小さいときは、表示中の分だけにする
+    uint64_t bytes = 0;
+    std::vector<ImageView::ImagePtr> images;
+    const auto add = [&](size_t page) {
+        ImageView::ImagePtr image = preloader_->Find(page);
+        if (!image || bytes + image->ByteCount() > room) return;
+        bytes += image->ByteCount();
+        images.push_back(std::move(image));
+    };
+    add(current);
+    for (size_t distance = 1; distance <= kNearDistance; ++distance)
+        for (const bool forward : {state_.Direction() > 0, state_.Direction() < 0}) {
+            if (forward && distance < count - current) add(current + distance);
+            if (!forward && distance <= current) add(current - distance);
+        }
+    view_->Prepare(std::move(images));
+    preloader_->SetExternalBytes(bytes + plannedDetail_);
+}
+
+void MainWindow::UpdateCosts()
+{
+    if (folders_.empty()) return;
+    const Size area = view_->Area();
+    std::vector<PlanPage>& pages = folders_.front().pages;
+    for (size_t i = 0; i < pages.size(); ++i)
+        if (sources_[i].width) pages[i].decodedBytes = DecodedBytes(Fit(sources_[i], area));
+}
+
+void MainWindow::OnAreaChanged()
+{
+    if (IsIconic(hwnd_) || view_->Area() == plannedArea_) return;
+    UpdateCosts();
+    Replan();
+    RequestDetail();
+}
+
+void MainWindow::RequestDetail()
+{
+    const std::optional<Size> wanted = view_->WantedDetail();
+    if (!wanted) {
+        detailRequest_ = 0;
+    } else if (!detailRequest_ || detailSize_ != *wanted) {
+        const uint64_t request = ++lastDetailRequest_;
+        const size_t page = state_.Position().Index();
+        loader_->RequestPages({{request, JoinPath(ToWide(state_.Folder()), ToWide(state_.PageName())), *wanted,
+                                preloader_->FindFile(page)}});
+        detailSize_ = *wanted; // 要求が失敗したら、次の機会にやり直す
+        detailRequest_ = request;
+    }
+    UpdateDetailCost();
+}
+
+// 表示中と要求中の、拡大用の画像の分。手元と GPU の両方に置くので2倍になる。
+uint64_t MainWindow::DetailCost() const { return 2 * (view_->DetailBytes() + (detailRequest_ ? DecodedBytes(detailSize_) : 0)); }
+
+// 拡大用の画像が増減したら、その分だけ先読みを減らすか、元に戻す。
+void MainWindow::UpdateDetailCost()
+{
+    if (DetailCost() != plannedDetail_) Replan();
 }
 
 void MainWindow::ShowState()
 {
     KillTimer(hwnd_, kLoadingTimer);
+    loadingTimer_ = false;
+    view_->ResetZoom();
     switch (state_.CurrentScreen()) {
     case Screen::Welcome: view_->ShowText(LoadText(IDS_WELCOME)); break;
     case Screen::Loading: view_->ShowText(LoadText(IDS_LOADING)); break;
@@ -267,7 +534,7 @@ void MainWindow::ShowState()
         view_->ShowText(text);
         break;
     }
-    case Screen::Page: break; // 画像は OnLoaded で渡す
+    case Screen::Page: break; // 画像は ShowPage で渡す
     }
 }
 
@@ -299,7 +566,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
     }
     bar_->SetFullscreen(fullscreen);
     Layout();
-    RequestPageIfAreaChanged();
+    OnAreaChanged();
 }
 
 void MainWindow::CoverMonitor()

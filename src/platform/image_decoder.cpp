@@ -115,7 +115,9 @@ ComPtr<IWICBitmapSource> ToDisplayFormat(IWICImagingFactory* factory, IWICBitmap
     return converter;
 }
 
-std::vector<uint8_t> ReadWholeFile(const std::wstring& path, const std::stop_token& stop)
+} // namespace
+
+FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop)
 {
     const auto fail = [&path](const char* api, DWORD code) {
         LogFailure(api, code);
@@ -123,7 +125,7 @@ std::vector<uint8_t> ReadWholeFile(const std::wstring& path, const std::stop_tok
     };
     const IoCancelScope cancel(stop);
     const auto checkStop = [&stop] {
-        if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadWholeFile: stopped");
+        if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadImageFile: stopped");
     };
 
     checkStop();
@@ -133,9 +135,9 @@ std::vector<uint8_t> ReadWholeFile(const std::wstring& path, const std::stop_tok
     if (!file) fail("CreateFileW", GetLastError());
     LARGE_INTEGER length{};
     if (!GetFileSizeEx(file.Get(), &length)) fail("GetFileSizeEx", GetLastError());
-    if (length.QuadPart > kMaxFileBytes) throw LoadFailure(LoadError::TooLarge, "ReadWholeFile: size");
+    if (length.QuadPart > kMaxFileBytes) throw LoadFailure(LoadError::TooLarge, "ReadImageFile: size");
 
-    std::vector<uint8_t> data(static_cast<size_t>(length.QuadPart));
+    FileBytes data(static_cast<size_t>(length.QuadPart));
     for (size_t done = 0; done < data.size();) {
         checkStop();
         DWORD read = 0;
@@ -147,12 +149,19 @@ std::vector<uint8_t> ReadWholeFile(const std::wstring& path, const std::stop_tok
     return data;
 }
 
-} // namespace
+namespace {
 
-Image DecodeImage(std::span<const uint8_t> file, Size area)
+struct Frame {
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapFrameDecode> decoder;
+    Size stored;
+    int orientation = 1;
+};
+
+Frame OpenFrame(std::span<const uint8_t> file)
 {
-    if (file.empty()) throw LoadFailure(LoadError::BadImage, "DecodeImage: empty file");
-    if (file.size() > MAXDWORD) throw LoadFailure(LoadError::TooLarge, "DecodeImage: file size");
+    if (file.empty()) throw LoadFailure(LoadError::BadImage, "OpenFrame: empty file");
+    if (file.size() > MAXDWORD) throw LoadFailure(LoadError::TooLarge, "OpenFrame: file size");
 
     ComPtr<IWICImagingFactory> factory;
     Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
@@ -169,11 +178,27 @@ Image DecodeImage(std::span<const uint8_t> file, Size area)
 
     const Size stored = GetSize(frame.Get());
     const int orientation = ReadOrientation(frame.Get());
+    return {std::move(factory), std::move(frame), stored, orientation};
+}
+
+} // namespace
+
+Size MeasureImage(std::span<const uint8_t> file)
+{
+    const Frame frame = OpenFrame(file);
+    return OrientedSize(frame.stored, frame.orientation);
+}
+
+Image DecodeImage(std::span<const uint8_t> file, Size area) { return DecodeImageTo(file, Fit(MeasureImage(file), area)); }
+
+Image DecodeImageTo(std::span<const uint8_t> file, Size size)
+{
+    const auto [factory, frame, stored, orientation] = OpenFrame(file);
     Image image;
     image.sourceSize = OrientedSize(stored, orientation);
-    image.size = Fit(image.sourceSize, area);
+    image.size = size;
     const Size target = OrientedSize(image.size, orientation); // 回転する前の大きさ
-    if (image.ByteCount() > UINT32_MAX) throw LoadFailure(LoadError::TooLarge, "DecodeImage: output size");
+    if (image.ByteCount() > UINT32_MAX) throw LoadFailure(LoadError::TooLarge, "DecodeImageTo: output size");
 
     ComPtr<IWICBitmapSource> source = DecodeReduced(factory.Get(), frame.Get(), stored, target);
     if (!source) {
@@ -210,7 +235,7 @@ Image DecodeImage(std::span<const uint8_t> file, Size area)
 
 Image LoadImageFile(const std::wstring& path, Size area, const std::stop_token& stop)
 {
-    const std::vector<uint8_t> file = ReadWholeFile(path, stop);
+    const FileBytes file = ReadImageFile(path, stop);
     if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "LoadImageFile: stopped");
     return DecodeImage(file, area);
 }

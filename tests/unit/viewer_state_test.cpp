@@ -4,10 +4,17 @@
 using namespace iv;
 
 namespace {
-ViewerState Opened(std::vector<std::string> pages)
+PageList Pages(const std::vector<std::string>& names)
+{
+    std::vector<PageInfo> pages;
+    for (const std::string& name : names) pages.push_back({name});
+    return std::make_shared<const std::vector<PageInfo>>(std::move(pages));
+}
+
+ViewerState Opened(const std::vector<std::string>& pages)
 {
     ViewerState s;
-    CHECK(s.FinishOpen(s.BeginOpen("C:\\photos"), LoadError::None, std::move(pages)));
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\photos"), LoadError::None, Pages(pages)));
     return s;
 }
 } // namespace
@@ -19,7 +26,7 @@ TEST(OpenThenShowFirstPage)
     CHECK_EQ(s.PageName(), "");
     const uint64_t open = s.BeginOpen("C:\\photos");
     CHECK(s.CurrentScreen() == Screen::Loading);
-    CHECK(s.FinishOpen(open, LoadError::None, {"1.jpg", "2.jpg"}));
+    CHECK(s.FinishOpen(open, LoadError::None, Pages({"1.jpg", "2.jpg"})));
     CHECK(s.CurrentScreen() == Screen::Loading);
     CHECK_EQ(s.PageName(), "1.jpg");
     CHECK(s.FinishPage(s.BeginPage(), LoadError::None));
@@ -33,10 +40,10 @@ TEST(OpenFailures)
     CHECK(s.CurrentScreen() == Screen::Error && s.Error() == LoadError::NotFound);
     CHECK(!s.MoveBy(1));
 
-    CHECK(s.FinishOpen(s.BeginOpen("C:\\empty"), LoadError::None, {}));
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\empty"), LoadError::None, Pages({})));
     CHECK(s.CurrentScreen() == Screen::Error && s.Error() == LoadError::NoImages);
 
-    CHECK(s.FinishOpen(s.BeginOpen("C:\\photos"), LoadError::None, {"1.jpg"})); // 失敗の後も開ける
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\photos"), LoadError::None, Pages({"1.jpg"}))); // 失敗の後も開ける
     CHECK(s.CurrentScreen() == Screen::Loading && s.Error() == LoadError::None);
 }
 
@@ -55,10 +62,10 @@ TEST(StaleResultsAreIgnored)
     const uint64_t oldFolder = s.BeginOpen("C:\\a");
     CHECK(!s.FinishPage(third, LoadError::None));
     const uint64_t newFolder = s.BeginOpen("C:\\b");
-    CHECK(!s.FinishOpen(oldFolder, LoadError::None, {"old.jpg"}));
-    CHECK(s.FinishOpen(newFolder, LoadError::None, {"new.jpg"}));
+    CHECK(!s.FinishOpen(oldFolder, LoadError::None, Pages({"old.jpg"})));
+    CHECK(s.FinishOpen(newFolder, LoadError::None, Pages({"new.jpg"})));
     CHECK_EQ(s.PageName(), "new.jpg");
-    CHECK(!s.FinishOpen(newFolder, LoadError::None, {"twice.jpg"}));
+    CHECK(!s.FinishOpen(newFolder, LoadError::None, Pages({"twice.jpg"})));
 }
 
 TEST(BrokenPageDoesNotBlockOthers)
@@ -88,4 +95,18 @@ TEST(MovingAtEndKeepsRequest)
     const uint64_t request = s.BeginPage();
     CHECK(!s.MoveBy(1) && !s.MoveBy(-1) && !s.MoveToFirst() && !s.MoveToLast());
     CHECK(s.FinishPage(request, LoadError::None));
+}
+
+TEST(DirectionFollowsLastMove)
+{
+    ViewerState s = Opened({"1.jpg", "2.jpg", "3.jpg"});
+    CHECK_EQ(s.Direction(), 1);
+    CHECK(s.MoveToLast());
+    CHECK_EQ(s.Direction(), 1);
+    CHECK(s.MoveBy(-1));
+    CHECK_EQ(s.Direction(), -1);
+    CHECK(s.MoveBy(1) && !s.MoveBy(1));
+    CHECK_EQ(s.Direction(), 1);
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\b"), LoadError::None, Pages({"1.jpg"})));
+    CHECK_EQ(s.Direction(), 1);
 }

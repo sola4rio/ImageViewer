@@ -24,6 +24,7 @@ public:
     explicit BottomBar(HWND parent);
 
     void SetPage(size_t index, size_t count);
+    void SetZoom(int percent, bool canZoomIn, bool canZoomOut);
     void SetFullscreen(bool fullscreen);
     // DPI、配色、フォントが変わったときに作り直す。
     void Rebuild();
@@ -37,14 +38,15 @@ private:
 
     std::optional<LRESULT> OnMessage(UINT message, WPARAM wParam, LPARAM lParam);
     void Center();
+    void Enable(int command, bool enabled);
     UniqueImageList MakeIcons(int size, COLORREF color) const;
 
     HWND toolbar_ = nullptr; // このウィンドウの子なので、一緒に破棄される
-    HWND label_ = nullptr;   // toolbar_ の子
+    HWND pageLabel_ = nullptr, zoomLabel_ = nullptr; // toolbar_ の子
     UniqueFont font_;
     UniqueImageList icons_, disabledIcons_;
-    std::wstring page_;
-    bool canMoveBack_ = false, canMoveForward_ = false;
+    std::wstring page_, zoom_ = L"100%";
+    bool canMoveBack_ = false, canMoveForward_ = false, canZoomIn_ = false, canZoomOut_ = false;
     bool fullscreen_ = false;
 };
 

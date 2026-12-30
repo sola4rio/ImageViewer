@@ -19,6 +19,9 @@ add_compile_options($<$<CONFIG:Release>:/Zi>)
 add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF>
     $<$<CONFIG:Release>:/OPT:ICF>)
 
+# 各スレッドのスタックを 256KB まで先に確保する。後から広げると、メモリの枯渇時に例外を処理できず異常終了する
+add_link_options(/STACK:1048576,262144)
+
 if(IV_ASAN)
     add_compile_options(/fsanitize=address)
     add_link_options(/INCREMENTAL:NO)

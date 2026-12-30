@@ -68,13 +68,23 @@ double PrivateMb(HANDLE process = GetCurrentProcess()) { return static_cast<doub
 // 画面を動かしながら、描画の時刻を記録する。
 class Session {
 public:
-    Session()
+    explicit Session(const MainWindow::Options& options = {}, Size area = {}) : window_(options)
     {
         window_.View().SetPaintObserver([this](bool image) {
             const auto now = Clock::now();
             if (!painted_) painted_ = now;
             if (image && !image_) image_ = now;
+            if (observer) observer(image, now);
         });
+        if (area.width) {
+            // SWP_NOSENDCHANGING を付け、モニターより大きくする(1920x1080 の画面で 4K の量を測るため)。
+            const Size view = window_.View().Area();
+            RECT frame{};
+            GetWindowRect(window_.Handle(), &frame);
+            SetWindowPos(window_.Handle(), nullptr, 0, 0, frame.right - frame.left + static_cast<int>(area.width - view.width),
+                         frame.bottom - frame.top + static_cast<int>(area.height - view.height), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            if (window_.View().Area() != area) throw std::runtime_error("cannot set the view size");
+        }
         ShowWindow(window_.Handle(), SW_SHOWNOACTIVATE);
         Until([this] { return painted_.has_value(); });
     }
@@ -90,6 +100,7 @@ public:
         const auto deadline = Clock::now() + timeout;
         while (!condition()) {
             if (Clock::now() > deadline) return false;
+            Sample();
             MSG message;
             if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
                 MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
@@ -114,7 +125,22 @@ public:
         return Until([this] { return window_.State().CurrentScreen() != Screen::Loading; });
     }
 
+    // 先読みを除くメモリのピーク
+    double OtherPeakMb() const { return otherPeak_; }
+    std::function<void(bool image, Clock::time_point now)> observer;
+
 private:
+    void Sample()
+    {
+        const auto now = Clock::now();
+        if (now - sampled_ < std::chrono::milliseconds(5)) return;
+        sampled_ = now;
+        const uint64_t preload = window_.Preload().UsedBytes(), all = Memory().PrivateUsage;
+        otherPeak_ = std::max(otherPeak_, static_cast<double>(all > preload ? all - preload : 0) / (1 << 20));
+    }
+
+    Clock::time_point sampled_{};
+    double otherPeak_ = 0;
     MainWindow window_;
     std::optional<Clock::time_point> painted_, image_;
 };
@@ -184,6 +210,9 @@ void Flip(const fs::path& folder)
 {
     Session session;
     Expect("folder opens", session.Open(folder));
+    session.Until([&] { return session.Window().Preload().Idle(); });
+    printf("     preloaded: %.0f MB of %.0f MB limit\n", static_cast<double>(session.Window().Preload().UsedBytes()) / (1 << 20),
+           static_cast<double>(session.Window().MemoryLimit()) / (1 << 20));
     std::vector<double> first, image;
     const StallWatch stall(session.Window().Handle());
     for (int i = 0; i < 210; ++i) {
@@ -199,8 +228,7 @@ void Flip(const fs::path& folder)
         image.push_back(Ms(*session.ImageShown() - begin));
     }
     JudgeTimes("key to first paint", first, 100);
-    printf("     key to image: median %.1f p95 %.1f max %.1f ms (no target until preloading)\n", Percentile(image, 50),
-           Percentile(image, 95), Percentile(image, 100));
+    JudgeTimes("key to image", image, 100);
 
     std::vector<double> full;
     for (int i = 0; i < 30; ++i) {
@@ -221,7 +249,114 @@ void Flip(const fs::path& folder)
     }
     JudgeTimes("open 500-image folder to first image", open, 300);
     Judge("longest UI stall", stall.Longest(), 50, "ms");
-    Judge("peak private bytes", static_cast<double>(Memory().PeakPagefileUsage) / (1 << 20), 300, "MB");
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
+    Judge("peak preload over limit", static_cast<double>(session.Window().Preload().PeakBytes()) - static_cast<double>(session.Window().MemoryLimit()), 0, "bytes");
+}
+
+// キーを押し続けたときと同じ間隔で入力を送る。
+class KeyRepeat {
+public:
+    KeyRepeat(HWND window, WPARAM key, int count)
+        : thread_([=, this](const std::stop_token& stop) {
+              auto next = Clock::now();
+              for (int i = 0; i < count && !stop.stop_requested(); ++i) {
+                  std::this_thread::sleep_until(next += std::chrono::microseconds(33333));
+                  sent_.store(Clock::now().time_since_epoch().count());
+                  PostMessageW(window, WM_KEYDOWN, key, 1);
+              }
+          }) {}
+    Clock::time_point LastSent() const { return Clock::time_point(Clock::duration(sent_.load())); }
+
+private:
+    std::atomic<Clock::rep> sent_ = 0;
+    std::jthread thread_;
+};
+
+void Hold(const fs::path& folder, Size area, uint64_t limitMb, int threads)
+{
+    printf("     view %ux%u, limit %llu MB, decode threads %d (0 = default)\n", area.width, area.height, limitMb, threads);
+    Session session({limitMb << 20, std::chrono::seconds(60), threads}, area);
+    const ViewerState& state = session.Window().State();
+    Expect("folder opens", session.Open(folder));
+    constexpr int kPages = 150;
+    int loading = 0;
+    size_t shown = 0, last = 0, reduced = 0;
+    std::vector<double> latency;
+    std::optional<KeyRepeat> keys;
+    session.observer = [&](bool image, Clock::time_point now) {
+        if (!image) ++loading;
+        const size_t page = state.Position().Index();
+        if (!image || page == last || state.CurrentScreen() != Screen::Page) return;
+        last = page;
+        ++shown;
+        latency.push_back(Ms(now - keys->LastSent()));
+        const auto picture = session.Window().Preload().Find(page);
+        reduced += picture && picture->size != Fit(picture->sourceSize, area);
+    };
+    {
+        const StallWatch stall(session.Window().Handle());
+        keys.emplace(session.Window().View().Handle(), VK_RIGHT, kPages); // 開いた直後から押し続ける
+        Expect("reaches the last page", session.Until([&] { return state.Position().Index() == kPages; }));
+        Expect("last page is shown", session.Until([&] { return last == kPages; }));
+        Judge("longest UI stall", stall.Longest(), 50, "ms");
+    }
+    Judge("loading screens", loading, 0, "times");
+    printf("     shown %zu of %d pages, reduced quality %zu, last input to paint median %.1f p95 %.1f ms\n", shown, kPages, reduced,
+           Percentile(latency, 50), Percentile(latency, 95));
+    session.observer = nullptr;
+    Expect("quality is restored", session.Until([&] {
+        const auto picture = session.Window().Preload().Find(kPages);
+        return picture && picture->size == Fit(picture->sourceSize, area);
+    }, std::chrono::seconds(5)));
+    // 表示中の1枚と、その元ファイルは上限の例外
+    const double allowed = static_cast<double>(session.Window().MemoryLimit() + DecodedBytes(area)) + (4 << 20);
+    Judge("peak preload", static_cast<double>(session.Window().Preload().PeakBytes()) / (1 << 20), allowed / (1 << 20), "MB");
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
+}
+
+void ZoomAndJump(const fs::path& folder, Size area)
+{
+    Session session({}, area);
+    ImageView& view = session.Window().View();
+    std::vector<double> jump, zoom, detail, pan;
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition, std::chrono::seconds(10))) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    for (int i = 0; i < 30; ++i) {
+        session.Open(folder); // 直後は、末尾がまだ読まれていない
+        session.Reset();
+        const auto begin = Clock::now();
+        session.Key(VK_END);
+        wait("first paint after jump", [&] { return session.Painted().has_value(); });
+        jump.push_back(Ms(*session.Painted() - begin));
+        session.Settle();
+    }
+    wait("preloading", [&] { return session.Window().Preload().Idle(); });
+    for (int i = 0; i < 30; ++i) {
+        session.Reset();
+        auto begin = Clock::now();
+        PostMessageW(view.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, 2 * WHEEL_DELTA), 0);
+        wait("paint after zoom", [&] { return session.Painted().has_value(); });
+        zoom.push_back(Ms(*session.Painted() - begin));
+        wait("sharp image", [&] { return !view.WantedDetail(); });
+        detail.push_back(Ms(Clock::now() - begin));
+        PostMessageW(view.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(500, 500));
+        wait("idle before pan", [&] { return !GetUpdateRect(view.Handle(), nullptr, FALSE); });
+        session.Reset();
+        begin = Clock::now();
+        PostMessageW(view.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(520, 510));
+        wait("paint after pan", [&] { return session.Painted().has_value(); });
+        pan.push_back(Ms(*session.Painted() - begin));
+        PostMessageW(view.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(520, 510));
+        view.ZoomBy(-10);
+        session.Reset();
+        wait("paint after reset", [&] { return session.Painted().has_value(); });
+    }
+    JudgeTimes("jump to an unread page, first paint", jump, 100);
+    JudgeTimes("zoom", zoom, 100);
+    JudgeTimes("zoomed image becomes sharp", detail, 300);
+    JudgeTimes("pan", pan, 100);
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
 void Cycles(const fs::path& folder)
@@ -332,10 +467,10 @@ void HugeImages(const fs::path& work)
     Judge("longest UI stall", stall.Longest(), 50, "ms");
 }
 
-// Job Object でメモリの上限を下げ、足りない間も動き続け、戻したら表示できることを確かめる。
-void LowMemory(const fs::path& work)
+// Job Object でメモリの上限を下げ、先読みの上限に届く前に確保が失敗するようにする。
+void LowMemory(const fs::path& folder, size_t limitMb)
 {
-    puts("--- low memory");
+    printf("     process limit %zu MB\n", limitMb);
     const UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
     if (!AssignProcessToJobObject(job.Get(), GetCurrentProcess())) {
         Expect("job object is available", false);
@@ -347,29 +482,35 @@ void LowMemory(const fs::path& work)
         info.ProcessMemoryLimit = bytes;
         return SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &info, sizeof info) != FALSE;
     };
-    Session session;
-    Expect("opens", session.Open(work / L"huge"));
-    session.Key(VK_RIGHT);
-    session.Settle();
-    int errors = 0;
+    constexpr Size kArea{1920, 1080};
+    Session session({2048ull << 20, std::chrono::seconds(2)}, kArea);
+    const uint64_t normal = session.Window().MemoryLimit();
+    uint64_t lowest = normal;
+    const ViewerState& state = session.Window().State();
+    Expect("limit is applied", limit(limitMb << 20));
     {
         const StallWatch stall(session.Window().Handle());
-        Expect("limit is applied", limit(Memory().PrivateUsage + (4 << 20)));
-        for (int i = 0; i < 20; ++i) {
-            session.Key(i % 2 ? VK_RIGHT : VK_LEFT);
-            session.Until([&] { return session.Window().State().CurrentScreen() == Screen::Loading; }, std::chrono::seconds(2));
-            Expect("still responds", session.Settle());
-            errors += session.Window().State().CurrentScreen() == Screen::Error;
+        Expect("opens", session.Open(folder));
+        for (const WPARAM key : {VK_RIGHT, VK_LEFT, VK_RIGHT}) {
+            const size_t end = key == VK_RIGHT ? 120 : 0;
+            const KeyRepeat keys(session.Window().View().Handle(), key, 120);
+            Expect("keeps moving", session.Until([&] {
+                lowest = std::min(lowest, session.Window().MemoryLimit());
+                return state.Position().Index() == end;
+            }, std::chrono::seconds(20)));
         }
-        printf("     errors shown while limited: %d of 20, longest UI stall %.0f ms\n", errors, stall.Longest());
-        Expect("the limit was reached", errors > 0);
+        Expect("current page is shown", session.Settle() && state.CurrentScreen() == Screen::Page);
+        Judge("longest UI stall", stall.Longest(), 50, "ms");
     }
+    printf("     preload limit went down to %llu of %llu MB\n", lowest >> 20, normal >> 20);
+    Expect("the limit was reached", lowest < normal);
     Expect("limit is removed", limit(0));
-    session.Reset();
-    session.Key(session.Window().State().Position().CanMoveBack() ? VK_LEFT : VK_RIGHT);
-    Expect("image is shown again", session.Until([&] { return session.ImageShown().has_value(); }));
+    Expect("preload limit is restored", session.Until([&] { return session.Window().MemoryLimit() == normal; }, std::chrono::seconds(20)));
+    Expect("full quality is shown again", session.Until([&] {
+        const auto picture = session.Window().Preload().Find(state.Position().Index());
+        return picture && picture->size == Fit(picture->sourceSize, kArea) && session.Window().Preload().Idle();
+    }, std::chrono::seconds(20)));
 }
-
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -384,11 +525,15 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"flip") Flip(argv[2]);
         else if (command == L"cycles") Cycles(argv[2]);
         else if (command == L"large" && argc == 4) Large(argv[2], _wtoi(argv[3]));
-        else if (command == L"huge") {
-            HugeImages(argv[2]);
-            LowMemory(argv[2]);
-        } else {
-            fputs("usage: perf startup <exe> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n", stderr);
+        else if (command == L"huge") HugeImages(argv[2]);
+        else if (command == L"memory" && argc == 4) LowMemory(argv[2], _wtoi(argv[3]));
+        else if (command == L"zoom") ZoomAndJump(argv[2], {1920, 1080});
+        else if (command == L"hold" && argc >= 6)
+            Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
+                 argc > 6 ? _wtoi(argv[6]) : 0);
+        else {
+            fputs("usage: perf startup <exe> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
+                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
             return 2;
         }
     } catch (const std::exception& e) {

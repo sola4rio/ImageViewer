@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/zoom.h"
 #include "platform/image_decoder.h"
 #include "ui/window.h"
 
@@ -7,22 +8,38 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace iv {
 
 // 画像か、1つの文を表示する領域
 class ImageView : public Window<ImageView> {
 public:
+    using ImagePtr = std::shared_ptr<const Image>;
+
     explicit ImageView(HWND parent);
     ~ImageView();
 
-    // name は読み上げソフトに伝える名前
-    void ShowImage(Image image, const std::wstring& name);
+    // name は読み上げソフトに伝える名前。同じページの差し替えでは、拡大の状態を保つ
+    void ShowImage(ImagePtr image, const std::wstring& name);
     void ShowText(const std::wstring& text);
+    // 次に表示しそうな画像を、GPU へ転送しておく。渡さなかったものは手放す。
+    void Prepare(std::vector<ImagePtr> images);
+    // GPU へ転送した量
+    uint64_t UploadedBytes() const;
+    uint64_t DetailBytes() const { return detail_ ? detail_->ByteCount() : 0; }
+
+    // 拡大。steps は段階の数。at がなければ中央を基準にする
+    void ZoomBy(int steps, std::optional<Point> at = {});
+    void ResetZoom();
+    const Zoom& ZoomState() const { return zoom_; }
+    // 今の倍率で鮮明に見せるために必要な大きさ。今ある画像で足りるか、画像がなければ空
+    std::optional<Size> WantedDetail() const;
+    void ShowDetail(ImagePtr detail);
+    void SetZoomObserver(std::function<void()> observer) { zoomObserver_ = std::move(observer); }
+
     // 表示領域の画素数
     Size Area() const;
-    // 今の表示領域に合わせて展開し直す必要があるか
-    bool NeedsNewSize() const;
 
     // 描画を命令した後に呼ぶ。引数は、画像を描いたら true
     void SetPaintObserver(std::function<void(bool image)> observer) { observer_ = std::move(observer); }
@@ -37,12 +54,18 @@ private:
     std::optional<LRESULT> OnMessage(UINT message, WPARAM wParam, LPARAM lParam);
     void Paint();
     void Draw();
+    void DropUnusedBitmaps();
     void DropGraphics();
 
-    std::optional<Image> image_;
+    ImagePtr image_;
+    ImagePtr detail_; // 拡大用に大きく展開した、同じページの画像
+    std::vector<ImagePtr> prepared_;
     std::wstring text_;
+    Zoom zoom_;
+    std::optional<POINT> drag_; // 動かしている間の、前回の位置
     std::unique_ptr<Graphics> graphics_;
     std::function<void(bool)> observer_;
+    std::function<void()> zoomObserver_;
 };
 
 } // namespace iv

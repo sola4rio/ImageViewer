@@ -118,7 +118,9 @@ TEST(LoaderReadsRealFolder)
     CHECK(signal.Wait());
     const auto folders = loader.TakeFolders();
     CHECK(folders.size() == 1 && folders[0].id == 7 && folders[0].error == LoadError::None);
-    CHECK(!folders.empty() && folders[0].pages == (std::vector<std::string>{"1.jpg", "2.jpg"}));
+    CHECK(!folders.empty() && folders[0].pages && folders[0].pages->size() == 2);
+    CHECK((*folders[0].pages)[0].name == "1.jpg" && (*folders[0].pages)[1].name == "2.jpg");
+    CHECK(folders[0].readConcurrency >= 2);
 
     loader.RequestPages({{8, folder.Path().wstring() + L"\\1.jpg", {100, 100}}, {9, folder.Path().wstring() + L"\\2.jpg", {100, 100}}});
     std::vector<LoadedPage> pages;

@@ -4,18 +4,6 @@
 
 namespace iv {
 
-LocationKind GetLocationKind(const std::wstring& path)
-{
-    if (path.starts_with(L"\\\\") && !path.starts_with(L"\\\\?\\")) return LocationKind::Network;
-    if (path.size() < 2 || path[1] != L':') return LocationKind::Network; // 判定できなければネットワークと同じに扱う
-    switch (GetDriveTypeW(std::wstring{path[0], L':', L'\\'}.c_str())) {
-    case DRIVE_REMOTE: return LocationKind::Network;
-    case DRIVE_FIXED:
-    case DRIVE_RAMDISK: return LocationKind::Fixed;
-    default: return LocationKind::Removable; // 取り外したドライブは DRIVE_NO_ROOT_DIR になる
-    }
-}
-
 LoadError ClassifyError(DWORD code, LocationKind location)
 {
     switch (code) {

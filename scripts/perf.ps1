@@ -15,5 +15,10 @@ Start-Report 'perf'
 # One at a time: running them together would distort the results.
 Invoke-Step 'startup' $perf @('startup', $app)
 Invoke-Step 'flip' $perf @('flip', $Images)
+foreach ($case in @(1920, 1080, 0), @(3840, 2160, 0), @(1920, 1080, 256), @(3840, 2160, 512), @(3840, 2160, 256)) {
+    $name = if ($case[2]) { "$($case[2]) MB" } else { 'default limit' }
+    Invoke-Step "hold $($case[0])x$($case[1]), $name" $perf @('hold', $Images, $case[0], $case[1], $case[2])
+}
+Invoke-Step 'jump, zoom, pan' $perf @('zoom', $Images)
 Invoke-Step 'open, flip, close x100' $perf @('cycles', $Images)
 Complete-Report
