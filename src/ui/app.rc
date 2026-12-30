@@ -83,6 +83,16 @@ BEGIN
     IDS_FOLDER_OVERLAP "一覧にあるフォルダーと重なる場所は、複製の保存先にできません"
     IDS_FOLDER_NOT_WRITABLE "この場所には書き込めません。別の保存先を選んでください"
     IDS_FOLDER_CHECK_FAILED "保存先を確認できませんでした。もう一度お試しください"
+    IDS_ORDER "並べ替え"
+    IDS_ORDER_MANUAL "手動(&M)"
+    IDS_ORDER_NEWEST "最終閲覧日の新しい順(&N)"
+    IDS_ORDER_OLDEST "最終閲覧日の古い順(&O)"
+    IDS_ORDER_LOCKED "並び順が「手動」のときに並べ替えられます"
+    IDS_LAST_VIEWED "最終閲覧: {0}"
+    IDS_NEVER_VIEWED "なし"
+    IDS_RECORDS_UNSAVED "最終閲覧日を保存できません。自動で再試行します"
+    IDS_EXIT_RECORDS_UNSAVED "最終閲覧日を保存できません"
+    IDS_EXIT_RECORDS_DETAIL "このまま終了すると、最近の最終閲覧日が失われます。元の画像には影響しません。"
 END
 
 // 文字は、上の STRINGTABLE から実行時に入れる。FONT の 128 は SHIFTJIS_CHARSET

@@ -119,6 +119,52 @@ TEST(LibraryTracksCosts)
     library.SetSource(1, 9, {1, 1}); // 範囲外は無視する
 }
 
+namespace {
+
+// 名前が示す日時に見たことにして、並べ直す
+void Arrange(Library& library, FolderOrder order, const std::string& viewed)
+{
+    library.Arrange(order, [&viewed](const FolderEntry& entry) {
+        const size_t at = viewed.find(entry.path);
+        return at == std::string::npos ? 0 : static_cast<uint64_t>(at / 2 + 1); // 2文字ずつが同じ日時
+    });
+}
+
+} // namespace
+
+TEST(LibraryArrangesByLastViewed)
+{
+    Library library = Make({"a", "b", "c", "d", "e"});
+    library.SetPages(1, Pages({"1", "2"}));
+    const uint64_t id = library.At(1).id;
+    Arrange(library, FolderOrder::Newest, "dcb "); // b が最も新しい。c と d は同じ日時なので手動の順
+    CHECK_EQ(Order(library), "bcdae");
+    CHECK(library.At(0).id == id && library.Plans()[0].pages.size() == 2); // 計画用の情報も一緒に動く
+    Arrange(library, FolderOrder::Oldest, "dcb ");
+    CHECK_EQ(Order(library), "cdbae"); // 見ていないものは、どちらの順でも末尾
+    Arrange(library, FolderOrder::Manual, "dcb ");
+    CHECK_EQ(Order(library), "abcde");
+}
+
+TEST(ManualOrderSurvivesChangesWhileArranged)
+{
+    Library library = Make({"a", "b", "c", "d"});
+    library.Move(3, 0); // dabc
+    Arrange(library, FolderOrder::Newest, "a b ");
+    CHECK_EQ(Order(library), "badc");
+    CHECK_EQ(library.Move(0, 4), 0u); // 手動でない間は動かさない
+    CHECK_EQ(Order(library), "badc");
+    library.Remove(1);
+    CHECK_EQ(library.Add("e"), 3u);
+    std::string manual;
+    for (const size_t index : library.ManualOrder()) manual += library.At(index).path;
+    CHECK_EQ(manual, "dbce");
+    Arrange(library, FolderOrder::Manual, "");
+    CHECK_EQ(Order(library), "dbce");
+    library.Move(0, 4);
+    CHECK_EQ(Order(library), "bced");
+}
+
 TEST(LibraryKeepsPagesWhenCheckFails)
 {
     Library library = Make({"a"});

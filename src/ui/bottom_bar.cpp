@@ -18,7 +18,7 @@ constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え
 constexpr int kExitFullscreenIcon = 4;
 
 class SelectScope {
@@ -159,7 +159,7 @@ void BottomBar::Rebuild()
         b.fsStyle = BTNS_SEP;
         return b;
     };
-    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), reload = LoadText(IDS_RELOAD_ALL), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
+    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), reload = LoadText(IDS_RELOAD_ALL), order = LoadText(IDS_ORDER), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
                        zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
                        settings = LoadText(IDS_SETTINGS), full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
@@ -167,6 +167,7 @@ void BottomBar::Rebuild()
         button(0, IDC_OPEN, open),
         button(7, IDC_LIST, list),
         button(8, IDC_RELOAD_ALL, reload),
+        button(10, IDC_ORDER, order),
         space(gap, 0),
         button(1, IDC_PREVIOUS, previous),
         space(widthOf(L"000000/000000") + 2 * gap, kPageCommand),
@@ -189,7 +190,7 @@ void BottomBar::Rebuild()
     };
     pageLabel_ = label(page_); // 読み上げの順になるよう、画面の並びどおりに作る
     zoomLabel_ = label(zoom_);
-    SendMessageW(toolbar_, TB_HIDEBUTTON, IDC_RELOAD_ALL, !reloadAll_);
+    for (const int command : {IDC_RELOAD_ALL, IDC_ORDER}) SendMessageW(toolbar_, TB_HIDEBUTTON, command, !listButtons_);
     Enable(IDC_LIST, canOpenList_);
     Enable(IDC_PREVIOUS, canMoveBack_);
     Enable(IDC_NEXT, canMoveForward_);
@@ -254,12 +255,20 @@ void BottomBar::SetList(bool canOpen)
     canOpenList_ = canOpen;
 }
 
-void BottomBar::SetReloadAll(bool visible)
+void BottomBar::SetListButtons(bool visible)
 {
-    if (visible == reloadAll_) return;
-    reloadAll_ = visible;
-    SendMessageW(toolbar_, TB_HIDEBUTTON, IDC_RELOAD_ALL, !visible);
+    if (visible == listButtons_) return;
+    listButtons_ = visible;
+    for (const int command : {IDC_RELOAD_ALL, IDC_ORDER}) SendMessageW(toolbar_, TB_HIDEBUTTON, command, !visible);
     Center();
+}
+
+RECT BottomBar::ButtonRect(int command) const
+{
+    RECT place{};
+    SendMessageW(toolbar_, TB_GETRECT, command, reinterpret_cast<LPARAM>(&place));
+    MapWindowPoints(toolbar_, nullptr, reinterpret_cast<POINT*>(&place), 2);
+    return place;
 }
 
 void BottomBar::SetFullscreen(bool fullscreen)

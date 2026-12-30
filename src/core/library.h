@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/folder_diff.h"
+#include "core/folder_order.h"
 #include "core/layout.h"
 #include "core/load_error.h"
 #include "core/page_list.h"
@@ -25,6 +26,7 @@ struct FolderEntry {
     PageList pages; // Ready 以外では null。Ready で error があれば、確認に失敗し、前の内容を残している
     bool fromCopy = false; // pages は手元の複製の記録で、保存場所ではまだ確かめていない
     std::string key; // 同じフォルダーかを比べるための、書き方をそろえたパス
+    size_t manual = 0; // 手動の順での位置
 };
 
 // パスの書き方の違い(大文字と小文字など)をそろえる。
@@ -42,9 +44,13 @@ public:
 
     // 末尾に加える。登録済みなら、その位置を返す
     size_t Add(std::string path, std::string lastViewed = {});
-    // before の前に移す(Count() なら末尾)。戻り値は移した後の位置
+    // before の前に移す(Count() なら末尾)。戻り値は移した後の位置。手動の順でないときは動かさない
     size_t Move(size_t from, size_t before);
     void Remove(size_t index);
+    // 並べ直す。最終閲覧日の順では、見ていない(0 の)フォルダーを末尾に置く。同じ日時なら手動の順
+    void Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt);
+    // 手動の順に並べた、今の位置
+    std::vector<size_t> ManualOrder() const;
 
     void SetReading(size_t index);
     void SetPages(size_t index, PageList pages);
@@ -81,6 +87,7 @@ private:
     std::vector<std::vector<Size>> sources_;
     Size area_;
     uint64_t lastId_ = 0;
+    FolderOrder order_ = FolderOrder::Manual;
 };
 
 } // namespace iv

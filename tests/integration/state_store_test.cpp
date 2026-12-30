@@ -172,3 +172,56 @@ TEST(FailedSettingsDoNotBlockFolderList)
     CHECK(WaitUntil([&] { return !store.Failing(); }));
     CHECK(ParseSettings(ReadText(file)).settings.memoryMb == 1024);
 }
+
+namespace {
+
+const std::vector<FolderRecord> kRecords{{"C:\\a", 100, "1.jpg"}, {"C:\\日本語", 200, "2.jpg"}};
+
+std::vector<FolderRecord> LoadRecords(const std::filesystem::path& folder)
+{
+    StateStore store(folder.wstring(), kIgnore);
+    std::optional<std::vector<FolderRecord>> loaded;
+    CHECK(WaitUntil([&] { return (loaded = store.TakeRecords()).has_value(); }));
+    return loaded.value_or(std::vector<FolderRecord>{});
+}
+
+} // namespace
+
+TEST(RecordsAreSavedSeparately)
+{
+    const TempFolder temp;
+    { StateStore(temp.Path().wstring(), kIgnore).SaveRecords(kRecords); }
+    CHECK(!std::filesystem::exists(temp.Path() / L"folders.txt"));
+    WriteText(temp.Path() / L"folders.txt", "broken");
+    CHECK(LoadRecords(temp.Path()) == kRecords);
+}
+
+TEST(DamagedRecordsKeepReadablePart)
+{
+    const TempFolder temp;
+    const std::string text = FormatRecords(kRecords), broken = text.substr(0, text.find("C:\\\\日本語"));
+    WriteText(temp.Path() / L"records.txt", broken);
+    WriteText(temp.Path() / L"folders.txt", FormatState(kState));
+    CHECK(LoadRecords(temp.Path()) == std::vector<FolderRecord>{kRecords[0]});
+    CHECK_EQ(ReadText(temp.Path() / L"records.damaged.txt"), broken);
+    CHECK(ParseRecords(ReadText(temp.Path() / L"records.txt")).status == StateStatus::Ok); // 読めた分は、すぐに書き直す
+    CHECK(Load(temp.Path()) == kState);
+}
+
+TEST(FailedRecordsDoNotBlockFolderList)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"records.txt";
+    WriteText(file, FormatRecords({}));
+    StateStore store(temp.Path().wstring(), kIgnore, 20ms);
+    CHECK(WaitUntil([&] { return store.TakeRecords().has_value(); }));
+    {
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        store.SaveRecords(kRecords);
+        store.Save(kState);
+        CHECK(WaitUntil([&] { return store.RecordsFailing() && ReadText(temp.Path() / L"folders.txt") == FormatState(kState); }));
+        CHECK(!store.StateFailing() && store.Failing() && !store.Flush(200ms));
+    }
+    CHECK(WaitUntil([&] { return !store.Failing(); }));
+    CHECK_EQ(ReadText(file), FormatRecords(kRecords));
+}

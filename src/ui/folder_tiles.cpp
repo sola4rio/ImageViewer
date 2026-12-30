@@ -244,7 +244,7 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
     case LVN_GETINFOTIPW: {
         auto& tip = *reinterpret_cast<NMLVGETINFOTIPW*>(lParam);
         if (valid(tip.iItem) && tip.cchTextMax > 0)
-            wcsncpy_s(tip.pszText, static_cast<size_t>(tip.cchTextMax), handler_.tile(static_cast<size_t>(tip.iItem)).path.c_str(), _TRUNCATE);
+            wcsncpy_s(tip.pszText, static_cast<size_t>(tip.cchTextMax), handler_.tip(static_cast<size_t>(tip.iItem)).c_str(), _TRUNCATE);
         return 0;
     }
     case NM_CUSTOMDRAW: return OnDraw(*reinterpret_cast<const NMLVCUSTOMDRAW*>(lParam));
@@ -356,6 +356,7 @@ void FolderTiles::DrawInsertionMark(HDC dc) const
 
 void FolderTiles::BeginDrag(size_t index)
 {
+    if (!handler_.canMove()) return;
     dragging_ = index;
     insertion_.reset();
     SetCapture(hwnd_);
@@ -418,7 +419,7 @@ void FolderTiles::MoveTile(size_t from, size_t before)
 
 void FolderTiles::MoveSelected(WPARAM arrowKey)
 {
-    if (count_ == 0 || dragging_) return;
+    if (count_ == 0 || dragging_ || !handler_.canMove()) return;
     const size_t from = Selected(), columns = layout_.columns;
     if (arrowKey == VK_LEFT && from > 0) MoveTile(from, from - 1);
     else if (arrowKey == VK_RIGHT && from + 1 < count_) MoveTile(from, from + 2);

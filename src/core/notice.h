@@ -16,6 +16,7 @@ enum class NoticeText {
     LowSpace,         // ディスクの空きが少なく、複製をやめている
     CopyUnavailable,  // 複製先を使えない
     SaveFailed,       // 一覧を保存できない
+    OrderLocked,      // 手動の順でないので、並べ替えられない
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -49,6 +50,7 @@ struct NoticeState {
     bool reducedShown = false; // 元の画像を読めず、縮小版を表示している
     StorageState storage = StorageState::Ok;
     bool signInNeeded = false; // 一覧の中に、認証エラーのフォルダーがある
+    bool orderLocked = false;  // 手動の順でないときに、並べ替えようとした
 };
 
 Notice MakeNotice(const NoticeState& state);

@@ -236,3 +236,13 @@ TEST(NoticeForStorageComesLast)
     s.signInNeeded = true;
     CHECK(MakeNotice(s).text == NoticeText::Reason); // 利用者が対処できるものを先に出す
 }
+
+TEST(NoticeExplainsLockedOrder)
+{
+    NoticeState state;
+    state.list = state.orderLocked = state.signInNeeded = true;
+    CHECK(MakeNotice(state) == Notice{NoticeText::OrderLocked}); // 今の操作への答えを、先に出す
+    state.list = false;
+    state.screen = Screen::Page;
+    CHECK(MakeNotice(state).Empty());
+}

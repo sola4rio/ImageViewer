@@ -2,7 +2,7 @@
 
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
-#include "platform/natural_order.h"
+#include "platform/handles.h"
 #include "ui/folder_picker.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
@@ -48,6 +48,9 @@ constexpr UINT_PTR kRetryTimer = 10; // フォルダーの自動再試行
 constexpr UINT kRetryIntervalMs = 250;
 constexpr UINT_PTR kCheckingTimer = 12; // 複製を表示した後の確認が、すぐには終わらない
 constexpr UINT_PTR kPageRetryTimer = 11; // 表示中のページの自動再試行
+constexpr UINT_PTR kViewTimer = 13; // 開いたフォルダーを「見た」と数えるまで
+constexpr UINT_PTR kOrderLockedTimer = 14; // 並べ替えられない理由を消すまで
+constexpr UINT kOrderLockedMs = 5000;
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
 constexpr uint64_t kBatchBit = 1ull << 63; // 一覧のフォルダーの番号と区別する
 constexpr size_t kNearDistance = 2; // GPU へ転送しておく前後の枚数
@@ -95,7 +98,7 @@ struct MainWindow::SignInBox {
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), confirmExit_(options.confirmExit), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -138,6 +141,15 @@ MainWindow::MainWindow(const Options& options)
             UpdateThumbnails();
             Replan();
         }),
+        [this](size_t index) { return TileTip(index); },
+        [this] {
+            try {
+                return CanMoveTiles();
+            } catch (const std::bad_alloc&) {
+                OnOutOfMemory();
+                return false;
+            }
+        },
     });
     view_->SetZoomObserver([this] {
         const Zoom& zoom = view_->ZoomState();
@@ -195,7 +207,10 @@ void MainWindow::Recover()
     StartChecks();
     UpdateNotice();
     if (listMode_) {
-        RefreshTiles(CurrentIndex().value_or(tiles_->Selected()));
+        const size_t shown = CurrentIndex().value_or(tiles_->Selected());
+        const uint64_t selected = shown < library_.Count() ? library_.At(shown).id : 0;
+        ArrangeFolders(); // 並べ替えの途中で止まった分
+        RefreshTiles(library_.IndexOf(selected).value_or(0));
         Replan();
         return;
     }
@@ -368,6 +383,10 @@ void MainWindow::OnCommand(int command)
     case IDC_ZOOM_IN: view_->ZoomBy(1); break;
     case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
     case IDC_RELOAD_ALL: ReloadAll(); break;
+    case IDC_ORDER: ShowOrderMenu(); break;
+    case IDC_ORDER_MANUAL: SetOrder(FolderOrder::Manual); break;
+    case IDC_ORDER_NEWEST: SetOrder(FolderOrder::Newest); break;
+    case IDC_ORDER_OLDEST: SetOrder(FolderOrder::Oldest); break;
     case IDC_SETTINGS:
         OpenSettings();
         if (hwnd_ && notice_->HasFocus()) SetFocus(Content()); // 帯のボタンは、この後で消える
@@ -447,6 +466,7 @@ void MainWindow::OpenFolders(std::vector<std::wstring> paths)
 {
     if (paths.empty()) return;
     RememberPosition();
+    EndView();
     current_ = 0;
     pageRequest_ = detailRequest_ = 0;
     openRequest_ = state_.BeginOpen(ToUtf8(paths.front()));
@@ -603,9 +623,10 @@ bool MainWindow::ConfirmExit()
     } const asking(exiting_);
     while (!store_->Flush(kExitSaveTimeout)) {
         if (confirmExit_) return confirmExit_(hwnd_);
-        const bool list = store_->StateFailing();
-        const std::wstring title = LoadText(IDS_APP_NAME), text = LoadText(list ? IDS_EXIT_UNSAVED : IDS_EXIT_SETTINGS_UNSAVED),
-                           detail = LoadText(list ? IDS_EXIT_UNSAVED_DETAIL : IDS_EXIT_SETTINGS_DETAIL),
+        const bool list = store_->StateFailing(), settings = store_->SettingsFailing();
+        const std::wstring title = LoadText(IDS_APP_NAME),
+                           text = LoadText(list ? IDS_EXIT_UNSAVED : settings ? IDS_EXIT_SETTINGS_UNSAVED : IDS_EXIT_RECORDS_UNSAVED),
+                           detail = LoadText(list ? IDS_EXIT_UNSAVED_DETAIL : settings ? IDS_EXIT_SETTINGS_DETAIL : IDS_EXIT_RECORDS_DETAIL),
                            retry = LoadText(IDS_RETRY_SAVE), leave = LoadText(IDS_EXIT_WITHOUT_SAVING);
         const TASKDIALOG_BUTTON buttons[] = {{IDRETRY, retry.c_str()}, {IDOK, leave.c_str()}};
         TASKDIALOGCONFIG config{sizeof config};
@@ -998,6 +1019,7 @@ void MainWindow::UpdateNotice()
     state.slow = slow_;
     state.reloading = reloadShown_;
     state.checking = checkingShown_;
+    state.orderLocked = orderLocked_;
     if (index) {
         state.folderError = library_.At(*index).error;
         state.fromCopy = library_.At(*index).fromCopy;
@@ -1035,7 +1057,8 @@ void MainWindow::UpdateNotice()
     if (notice.text == NoticeText::Reduced) content.text = LoadText(IDS_REDUCED_SHOWN);
     if (notice.text == NoticeText::LowSpace) content.text = LoadText(IDS_LOW_SPACE);
     if (notice.text == NoticeText::CopyUnavailable) content.text = LoadText(IDS_COPY_UNAVAILABLE);
-    if (notice.text == NoticeText::SaveFailed) content.text = LoadText(store_->StateFailing() ? IDS_SAVE_FAILED : IDS_SETTINGS_UNSAVED);
+    if (notice.text == NoticeText::SaveFailed) content.text = LoadText(store_->StateFailing() ? IDS_SAVE_FAILED : store_->SettingsFailing() ? IDS_SETTINGS_UNSAVED : IDS_RECORDS_UNSAVED);
+    if (notice.text == NoticeText::OrderLocked) content.text = LoadText(IDS_ORDER_LOCKED);
     const bool focused = notice_->HasFocus();
     if (!notice_->Show(std::move(content))) return;
     Layout();
@@ -1045,6 +1068,7 @@ void MainWindow::UpdateNotice()
 void MainWindow::ShowFolder(size_t index, bool retry)
 {
     RememberPosition();
+    EndView();
     showing_ = 0;
     current_ = library_.At(index).id;
     if (copies_) copies_->Touch(library_.At(index).path);
@@ -1101,6 +1125,7 @@ void MainWindow::RemoveFolder(size_t index)
     preloader_->RemoveFolder(id);
     library_.Remove(index);
     if (id == current_) {
+        EndView();
         current_ = 0;
         pageRequest_ = detailRequest_ = 0;
         state_.Close();
@@ -1134,6 +1159,8 @@ void MainWindow::ShowList()
     if (state_.CurrentScreen() == Screen::Error && !current_) state_.Close(); // 開けなかったフォルダーは、一覧に残らない
     detailRequest_ = 0;
     view_->ResetZoom();
+    EndView();
+    ArrangeFolders();
     SetListMode(true);
     RefreshTiles(CurrentIndex().value_or(library_.Count()));
     SetWindowTextW(hwnd_, LoadText(IDS_APP_NAME).c_str());
@@ -1175,8 +1202,7 @@ FolderTiles::Tile MainWindow::DescribeTile(size_t index) const
 {
     const FolderEntry& entry = library_.At(index);
     FolderTiles::Tile tile;
-    tile.path = ToWide(entry.path);
-    tile.name = FolderName(tile.path);
+    tile.name = FolderName(ToWide(entry.path));
     if (entry.status == FolderStatus::Failed) {
         tile.message = LoadText(ErrorText(entry.error, false));
         tile.action = LoadText(IDS_RELOAD);
@@ -1223,6 +1249,73 @@ void MainWindow::RememberPosition()
 {
     const std::optional<size_t> index = CurrentIndex();
     if (index && !listMode_ && state_.Pages()) library_.SetLastViewed(*index, state_.PageName());
+    RecordView();
+}
+
+// 「見た」と数えたフォルダーの記録を、今の日時とページに更新する(docs/behavior.md 5.4)。
+void MainWindow::RecordView()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    if (!viewed_ || !index || listMode_ || !state_.Pages()) return;
+    records_.SetViewed(library_.At(*index).path, now_(), state_.PageName());
+    recordsChanged_ = true;
+}
+
+// 閲覧中のフォルダーから離れる。RememberPosition の後に呼ぶ。
+void MainWindow::EndView()
+{
+    if (viewTimer_) KillTimer(hwnd_, kViewTimer);
+    viewTimer_ = viewed_ = false;
+}
+
+void MainWindow::ArrangeFolders()
+{
+    library_.Arrange(settings_.order, [this](const FolderEntry& entry) { return records_.ViewedAt(entry.key); });
+}
+
+void MainWindow::SetOrder(FolderOrder order)
+{
+    if (!listMode_ || (store_ && !stateLoaded_)) return; // 前の設定を、まだ読んでいない
+    orderLocked_ = false;
+    if (order != settings_.order) {
+        const uint64_t selected = library_.Count() > 0 ? library_.At(tiles_->Selected()).id : 0;
+        settings_.order = order;
+        if (store_) store_->SaveSettings(settings_);
+        ArrangeFolders();
+        RefreshTiles(library_.IndexOf(selected).value_or(0));
+        Replan();
+    }
+    UpdateNotice();
+}
+
+void MainWindow::ShowOrderMenu()
+{
+    if (!listMode_) return;
+    const UniqueMenu menu(CreatePopupMenu());
+    bool ok = static_cast<bool>(menu);
+    const std::pair<UINT, UINT> items[] = {{IDC_ORDER_MANUAL, IDS_ORDER_MANUAL}, {IDC_ORDER_NEWEST, IDS_ORDER_NEWEST}, {IDC_ORDER_OLDEST, IDS_ORDER_OLDEST}};
+    for (const auto& [command, text] : items) ok = ok && AppendMenuW(menu.Get(), MF_STRING, command, LoadText(text).c_str());
+    ok = ok && CheckMenuRadioItem(menu.Get(), IDC_ORDER_MANUAL, IDC_ORDER_OLDEST, IDC_ORDER_MANUAL + static_cast<UINT>(settings_.order), MF_BYCOMMAND);
+    TPMPARAMS around{sizeof around, bar_->ButtonRect(IDC_ORDER)};
+    // 選ぶと、WM_COMMAND が届く
+    if (!ok || !TrackPopupMenuEx(menu.Get(), TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL, around.rcExclude.left, around.rcExclude.top, hwnd_, &around))
+        LogFailure("TrackPopupMenuEx", GetLastError());
+}
+
+// 手動の順でなければ、理由を帯に出す。
+bool MainWindow::CanMoveTiles()
+{
+    if (settings_.order == FolderOrder::Manual) return true;
+    orderLocked_ = SetTimer(hwnd_, kOrderLockedTimer, kOrderLockedMs, nullptr) != 0;
+    UpdateNotice();
+    return false;
+}
+
+std::wstring MainWindow::TileTip(size_t index) const
+{
+    const FolderEntry& entry = library_.At(index);
+    const uint64_t viewedAt = records_.ViewedAt(entry.key);
+    return ToWide(entry.path) + L"\r\n" + FormatText(IDS_LAST_VIEWED, {viewedAt ? LocalDateTime(viewedAt) : LoadText(IDS_NEVER_VIEWED)});
 }
 
 void MainWindow::OnStateLoaded()
@@ -1233,16 +1326,21 @@ void MainWindow::OnStateLoaded()
     }
     const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
     if (!saved) return;
+    if (std::optional<std::vector<FolderRecord>> records = store_->TakeRecords()) records_.Merge(std::move(*records));
     const bool added = library_.Count() > 0; // 読み終える前に、利用者が追加した
-    std::vector<size_t> restored;
+    std::vector<uint64_t> restored;
+    uint64_t selected = 0;
     for (const SavedFolder& folder : saved->folders) {
         const size_t count = library_.Count(), index = library_.Add(folder.path, folder.lastViewed);
-        if (library_.Count() != count) restored.push_back(index);
+        if (library_.Count() != count) restored.push_back(library_.At(index).id);
+        if (&folder == &saved->folders[saved->current]) selected = library_.At(index).id;
     }
+    ArrangeFolders();
     stateLoaded_ = true;
-    if (listMode_) RefreshTiles(saved->current);
-    for (const size_t index : restored) ShowCopy(index); // 複製の記録を、先に読み終えていた分
-    for (const size_t index : restored) reloads_.Add(Describe(index), false, false);
+    if (listMode_) RefreshTiles(library_.IndexOf(selected).value_or(0));
+    for (const uint64_t id : restored) ShowCopy(*library_.IndexOf(id)); // 複製の記録を、先に読み終えていた分
+    for (size_t i = 0; i < library_.Count(); ++i) // 見えている順に確かめる
+        if (std::ranges::binary_search(restored, library_.At(i).id)) reloads_.Add(Describe(i), false, false);
     StartChecks();
     if (added) SaveState();
 }
@@ -1255,13 +1353,17 @@ void MainWindow::SaveState()
     SavedState state;
     const std::optional<size_t> current = CurrentIndex();
     state.folders.reserve(library_.Count());
-    for (size_t i = 0; i < library_.Count(); ++i) {
+    for (const size_t i : library_.ManualOrder()) { // 並べ替えていても、手動の順で保存する
         const FolderEntry& entry = library_.At(i);
         const bool viewing = i == current && !listMode_ && state_.Pages();
         state.folders.push_back({entry.path, viewing ? state_.PageName() : entry.lastViewed});
     }
-    state.current = listMode_ ? tiles_->Selected() : current.value_or(0);
+    const size_t selected = listMode_ ? tiles_->Selected() : current.value_or(0);
+    if (selected < library_.Count()) state.current = library_.At(selected).manual;
     store_->Save(state);
+    RecordView();
+    if (recordsChanged_) store_->SaveRecords(records_.All());
+    recordsChanged_ = false;
 }
 
 void MainWindow::SaveSoon()
@@ -1356,6 +1458,16 @@ void MainWindow::OnTimer(UINT_PTR timer)
         if (listMode_ || !state_.Pages() || state_.CurrentScreen() != Screen::Error) return;
         pageRequest_ = state_.BeginPage(); // 読めるまで、理由を表示しておく
         preloader_->Retry({current_, state_.Position().Index()});
+    } else if (timer == kViewTimer) {
+        KillTimer(hwnd_, kViewTimer);
+        viewTimer_ = false;
+        viewed_ = !listMode_;
+        RecordView();
+        SaveSoon();
+    } else if (timer == kOrderLockedTimer) {
+        KillTimer(hwnd_, kOrderLockedTimer);
+        orderLocked_ = false;
+        UpdateNotice();
     } else if (timer == kRecoverTimer) {
         KillTimer(hwnd_, kRecoverTimer);
         Recover();
@@ -1407,6 +1519,7 @@ void MainWindow::ShowPage()
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
         view_->ShowImage(std::move(image), ToWide(state_.PageName()));
+        if (!viewed_ && !viewTimer_) viewTimer_ = SetTimer(hwnd_, kViewTimer, static_cast<UINT>(viewDelay_.count()), nullptr) != 0;
         ResetWaiting();
         UpdateNotice();
     } else if (const LoadError error = preloader_->Error({current_, page}); error != LoadError::None) {
@@ -1547,7 +1660,7 @@ void MainWindow::UpdateBar()
     else bar_->SetPage(state_.Position().Index(), state_.Position().Count());
     if (listMode_) bar_->SetZoom(100, false, false);
     bar_->SetList(!listMode_);
-    bar_->SetReloadAll(listMode_);
+    bar_->SetListButtons(listMode_);
     UpdateNotice();
 }
 

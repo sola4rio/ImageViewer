@@ -3,6 +3,8 @@ add_library(iv_core STATIC
     core/copy_index.cpp core/copy_index.h
     core/copy_plan.cpp core/copy_plan.h
     core/folder_diff.cpp core/folder_diff.h
+    core/folder_order.h
+    core/folder_records.cpp core/folder_records.h
     core/image_format.cpp core/image_format.h
     core/layout.cpp core/layout.h
     core/library.cpp core/library.h
@@ -25,6 +27,7 @@ target_include_directories(iv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(iv_platform STATIC
     platform/copy_folder.cpp platform/copy_folder.h
     platform/copy_store.cpp platform/copy_store.h
+    platform/date_time.cpp platform/date_time.h
     platform/folder_reader.cpp platform/folder_reader.h
     platform/group_runner.cpp platform/group_runner.h
     platform/handles.h
