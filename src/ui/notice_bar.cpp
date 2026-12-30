@@ -15,7 +15,7 @@ constexpr int kHeight = 40;
 constexpr int kButtonHeight = 28;
 constexpr int kButtonPadding = 14;
 constexpr int kGap = 8;
-constexpr int kFrameWidth = 3, kFrameGap = 2; // 選んでいるボタンの枠。ボタンの周りの余白(6 以上)に収める
+constexpr int kFrameGap = 2; // 選んでいるボタンと枠の間。枠と合わせて、ボタンの周りの余白(6 以上)に収める
 
 struct Button {
     int command;
@@ -139,15 +139,9 @@ void NoticeBar::DrawFocusFrame(HDC dc) const
     GetWindowRect(focus, &frame);
     MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&frame), 2);
     const UINT dpi = GetDpiForWindow(hwnd_);
-    const int gap = ScaleForDpi(kFrameGap, dpi), width = ScaleForDpi(kFrameWidth, dpi);
-    InflateRect(&frame, gap, gap);
-    const RECT inner = frame;
-    InflateRect(&frame, width, width);
-    SetDCBrushColor(dc, HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : content_.centered ? kFocusOnDark : kFocusOnLight);
-    const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-    for (const RECT& side : {RECT{frame.left, frame.top, frame.right, inner.top}, RECT{frame.left, inner.bottom, frame.right, frame.bottom},
-                             RECT{frame.left, inner.top, inner.left, inner.bottom}, RECT{inner.right, inner.top, frame.right, inner.bottom}})
-        FillRect(dc, &side, brush);
+    const int width = ScaleForDpi(kFocusFrameWidth, dpi), margin = ScaleForDpi(kFrameGap, dpi) + width;
+    InflateRect(&frame, margin, margin);
+    DrawFrame(dc, frame, width, HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : content_.centered ? kFocusOnDark : kFocusOnLight);
 }
 
 std::optional<LRESULT> NoticeBar::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)

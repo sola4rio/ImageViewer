@@ -2,6 +2,7 @@
 
 #include "core/layout.h"
 #include "ui/resource.h"
+#include "ui/theme.h"
 
 #include <algorithm>
 #include <iterator>
@@ -288,6 +289,17 @@ std::optional<LRESULT> BottomBar::OnMessage(UINT message, WPARAM wParam, LPARAM 
         GetClientRect(hwnd_, &client);
         FillRect(reinterpret_cast<HDC>(wParam), &client, GetSysColorBrush(COLOR_BTNFACE));
         return 1;
+    }
+    case WM_NOTIFY: {
+        const auto& header = *reinterpret_cast<const NMHDR*>(lParam);
+        if (header.hwndFrom != toolbar_ || header.code != NM_CUSTOMDRAW) return std::nullopt;
+        const NMCUSTOMDRAW& draw = reinterpret_cast<const NMTBCUSTOMDRAW*>(lParam)->nmcd;
+        if (draw.dwDrawStage == CDDS_PREPAINT) return HasFocus() ? CDRF_NOTIFYITEMDRAW : CDRF_DODEFAULT;
+        if (draw.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYPOSTPAINT;
+        // キーボードで選んでいるボタンは、標準の色の変化が淡いので、太い枠で示す。
+        if (draw.dwDrawStage == CDDS_ITEMPOSTPAINT && (draw.uItemState & CDIS_HOT))
+            DrawFrame(draw.hdc, draw.rc, ScaleForDpi(kFocusFrameWidth, GetDpiForWindow(hwnd_)), HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : kFocusOnLight);
+        return CDRF_DODEFAULT;
     }
     case WM_COMMAND: return SendMessageW(GetParent(hwnd_), message, wParam, lParam);
     default: return std::nullopt;
