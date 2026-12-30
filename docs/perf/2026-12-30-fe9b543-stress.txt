@@ -1,0 +1,76 @@
+﻿date: 2026-12-30 17:27
+commit: fe9b543
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 12.7 GB, free 4.2 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 1920x1080
+--- folder with 500 images
+--- 500 images
+OK   opens
+     open to first image: 16 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 24.0 ms (target <= 50)
+     private 5.4 MB
+OK   close while opening: 42.6 ms (target <= 1000)
+0 item(s) missed
+--- folder with 10000 images
+--- 10000 images
+OK   opens
+     open to first image: 17 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 0.9 ms (target <= 50)
+     private 6.3 MB
+OK   close while opening: 41.4 ms (target <= 1000)
+0 item(s) missed
+--- folder with 100000 images
+--- 100000 images
+OK   opens
+     open to first image: 141 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 10.8 ms (target <= 50)
+     private 10.1 MB
+OK   close while opening: 44.9 ms (target <= 1000)
+0 item(s) missed
+--- huge images, low memory
+--- huge images (12000x9000)
+OK   JPEG is shown
+     JPEG: 32 ms
+OK   PNG is shown
+     PNG: 60 ms
+OK   longest UI stall: 1.2 ms (target <= 50)
+--- low memory
+OK   opens
+OK   limit is applied
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+OK   still responds
+     errors shown while limited: 11 of 20, longest UI stall 30 ms
+OK   the limit was reached
+OK   limit is removed
+OK   image is shown again
+0 item(s) missed
+steps with missed items: 0

@@ -1,0 +1,41 @@
+﻿date: 2026-12-30 17:26
+commit: fe9b543
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 12.7 GB, free 4.2 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 1920x1080
+--- startup
+     startup: n=30 median 81.6 p95 86.1 max 87.3 ms
+OK   startup: 86.1 ms p95 (target <= 1000)
+OK   private bytes after startup: 5.0 MB (target <= 50)
+0 item(s) missed
+--- flip
+OK   folder opens
+     key to first paint: n=200 median 31.3 p95 31.7 max 31.8 ms
+OK   key to first paint: 31.7 ms p95 (target <= 100)
+     key to image: median 62.5 p95 62.9 max 63.2 ms (no target until preloading)
+     fullscreen toggle: n=30 median 31.2 p95 31.6 max 31.7 ms
+OK   fullscreen toggle: 31.6 ms p95 (target <= 100)
+     open 500-image folder to first image: n=30 median 31.3 p95 31.5 max 31.6 ms
+OK   open 500-image folder to first image: 31.5 ms p95 (target <= 300)
+OK   longest UI stall: 30.4 ms (target <= 50)
+OK   peak private bytes: 44.8 MB (target <= 300)
+0 item(s) missed
+--- open, flip, close x100
+     cycle 10: private 8.9 MB, gdi 25, user 8, handles 231
+     cycle 20: private 10.0 MB, gdi 25, user 8, handles 231
+     cycle 30: private 9.3 MB, gdi 25, user 8, handles 231
+     cycle 40: private 9.3 MB, gdi 25, user 8, handles 231
+     cycle 50: private 9.5 MB, gdi 25, user 8, handles 231
+     cycle 60: private 9.4 MB, gdi 25, user 8, handles 231
+     cycle 70: private 9.6 MB, gdi 25, user 8, handles 231
+     cycle 80: private 9.8 MB, gdi 25, user 8, handles 231
+     cycle 90: private 12.2 MB, gdi 25, user 8, handles 231
+     cycle 100: private 12.2 MB, gdi 25, user 8, handles 232
+OK   private bytes growth over 70 cycles: 2.9 MB (target <= 5)
+OK   GDI growth: 0.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 0.0 handles (target <= 3)
+0 item(s) missed
+steps with missed items: 0
