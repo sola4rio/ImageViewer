@@ -41,4 +41,11 @@ private:
     std::filesystem::path path_;
 };
 
+// なくなっていれば true。削除の完了を待っている間は、確かめられずに失敗するので、まだあるものとして扱う
+inline bool Gone(const std::filesystem::path& path)
+{
+    std::error_code error;
+    return !std::filesystem::exists(path, error) && !error;
+}
+
 } // namespace iv::test

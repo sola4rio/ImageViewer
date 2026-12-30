@@ -243,7 +243,7 @@ TEST(DamagedRecordsCopyIsRemoved)
         CHECK(WaitUntil([&] { return ReadText(temp.Path() / L"records.txt") == FormatRecords(kRecords); }));
         CHECK(!store.Failing() && std::filesystem::exists(file));
     }
-    CHECK(WaitUntil([&] { return !std::filesystem::exists(file); }));
+    CHECK(WaitUntil([&] { return Gone(file); }));
     store.RemoveDamagedRecords(); // もうない
     CHECK(store.Flush(5s));
     CHECK_EQ(ReadText(temp.Path() / L"folders.damaged.txt"), "keep");
