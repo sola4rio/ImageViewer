@@ -1,0 +1,115 @@
+﻿date: 2026-12-30 19:26
+commit: 6ef5f51
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 13.2 GB, free 5.5 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 1920x1080
+--- startup
+     startup: n=30 median 83.7 p95 88.2 max 88.5 ms
+OK   startup: 88.2 ms p95 (target <= 1000)
+OK   private bytes after startup: 8.4 MB (target <= 50)
+0 item(s) missed
+--- flip
+OK   folder opens
+     preloaded: 1401 MB of 3368 MB limit
+     key to first paint: n=200 median 31.2 p95 31.7 max 31.8 ms
+OK   key to first paint: 31.7 ms p95 (target <= 100)
+     key to image: n=200 median 31.2 p95 31.7 max 31.8 ms
+OK   key to image: 31.7 ms p95 (target <= 100)
+     fullscreen toggle: n=30 median 31.2 p95 31.5 max 31.7 ms
+OK   fullscreen toggle: 31.5 ms p95 (target <= 100)
+     open 500-image folder to first image: n=30 median 31.3 p95 31.8 max 32.6 ms
+OK   open 500-image folder to first image: 31.8 ms p95 (target <= 300)
+OK   longest UI stall: 30.4 ms (target <= 50)
+OK   peak memory without preloading: 65.9 MB (target <= 300)
+OK   peak preload over limit: -2054505819.0 bytes (target <= 0)
+0 item(s) missed
+--- hold 1920x1080, default limit
+     view 1920x1080, limit 0 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 0.9 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 1.7 p95 6.6 ms
+OK   quality is restored
+OK   peak preload: 2186.5 MB (target <= 3380)
+OK   peak memory without preloading: 60.9 MB (target <= 300)
+0 item(s) missed
+--- hold 3840x2160, default limit
+     view 3840x2160, limit 0 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 1.5 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 3.2 p95 4.7 ms
+OK   quality is restored
+OK   peak preload: 2334.5 MB (target <= 3566)
+OK   peak memory without preloading: 55.0 MB (target <= 300)
+0 item(s) missed
+--- hold 1920x1080, 256 MB
+     view 1920x1080, limit 256 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 0.7 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 1.9 p95 4.0 ms
+OK   quality is restored
+OK   peak preload: 244.1 MB (target <= 268)
+OK   peak memory without preloading: 54.3 MB (target <= 300)
+0 item(s) missed
+--- hold 3840x2160, 512 MB
+     view 3840x2160, limit 512 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 2.1 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 0, last input to paint median 3.2 p95 5.8 ms
+OK   quality is restored
+OK   peak preload: 460.6 MB (target <= 548)
+OK   peak memory without preloading: 58.5 MB (target <= 300)
+0 item(s) missed
+--- hold 3840x2160, 256 MB
+     view 3840x2160, limit 256 MB, decode threads 0 (0 = default)
+OK   folder opens
+OK   reaches the last page
+OK   last page is shown
+OK   longest UI stall: 0.8 ms (target <= 50)
+OK   loading screens: 0.0 times (target <= 0)
+     shown 150 of 150 pages, reduced quality 150, last input to paint median 2.0 p95 4.8 ms
+OK   quality is restored
+OK   peak preload: 183.1 MB (target <= 292)
+OK   peak memory without preloading: 77.1 MB (target <= 300)
+0 item(s) missed
+--- jump, zoom, pan
+     jump to an unread page, first paint: n=30 median 31.4 p95 31.8 max 31.8 ms
+OK   jump to an unread page, first paint: 31.8 ms p95 (target <= 100)
+     zoom: n=30 median 31.1 p95 31.6 max 31.6 ms
+OK   zoom: 31.6 ms p95 (target <= 100)
+     zoomed image becomes sharp: n=30 median 31.1 p95 31.6 max 31.6 ms
+OK   zoomed image becomes sharp: 31.6 ms p95 (target <= 300)
+     pan: n=30 median 31.2 p95 31.7 max 31.7 ms
+OK   pan: 31.7 ms p95 (target <= 100)
+OK   peak memory without preloading: 75.7 MB (target <= 300)
+0 item(s) missed
+--- open, flip, close x100
+     cycle 10: private 25.6 MB, gdi 25, user 8, handles 231
+     cycle 20: private 25.9 MB, gdi 25, user 8, handles 231
+     cycle 30: private 26.4 MB, gdi 25, user 8, handles 231
+     cycle 40: private 27.0 MB, gdi 25, user 8, handles 231
+     cycle 50: private 27.8 MB, gdi 25, user 8, handles 231
+     cycle 60: private 29.9 MB, gdi 25, user 8, handles 231
+     cycle 70: private 27.3 MB, gdi 25, user 8, handles 231
+     cycle 80: private 27.7 MB, gdi 25, user 8, handles 231
+     cycle 90: private 31.0 MB, gdi 25, user 8, handles 231
+     cycle 100: private 31.2 MB, gdi 25, user 8, handles 231
+OK   private bytes growth over 70 cycles: 4.5 MB (target <= 5)
+OK   GDI growth: 0.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 0.0 handles (target <= 3)
+0 item(s) missed
+steps with missed items: 0

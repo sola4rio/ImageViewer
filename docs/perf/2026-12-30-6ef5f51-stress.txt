@@ -1,0 +1,94 @@
+﻿date: 2026-12-30 19:27
+commit: 6ef5f51
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 13.9 GB, free 6.1 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 1920x1080
+--- folder with 500 images
+--- 500 images
+OK   opens
+     open to first image: 29 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 8.4 ms (target <= 50)
+     private 18.2 MB
+OK   close while opening: 38.2 ms (target <= 1000)
+0 item(s) missed
+--- folder with 10000 images
+--- 10000 images
+OK   opens
+     open to first image: 25 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 0.8 ms (target <= 50)
+     private 16.0 MB
+OK   close while opening: 37.7 ms (target <= 1000)
+0 item(s) missed
+--- folder with 100000 images
+--- 100000 images
+OK   opens
+     open to first image: 158 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 2.7 ms (target <= 50)
+     private 30.6 MB
+OK   close while opening: 38.2 ms (target <= 1000)
+0 item(s) missed
+--- process limited to 300 MB
+     process limit 300 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 1.1 ms (target <= 50)
+     preload limit went down to 115 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 450 MB
+     process limit 450 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 1.1 ms (target <= 50)
+     preload limit went down to 273 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 600 MB
+     process limit 600 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 1.9 ms (target <= 50)
+     preload limit went down to 486 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- huge images
+--- huge images (12000x9000)
+OK   JPEG is shown
+     JPEG: 40 ms
+OK   PNG is shown
+     PNG: 60 ms
+OK   longest UI stall: 1.2 ms (target <= 50)
+0 item(s) missed
+steps with missed items: 0
