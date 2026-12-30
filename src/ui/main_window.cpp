@@ -51,6 +51,8 @@ constexpr UINT_PTR kPageRetryTimer = 11; // 表示中のページの自動再試
 constexpr UINT_PTR kViewTimer = 13; // 開いたフォルダーを「見た」と数えるまで
 constexpr UINT_PTR kOrderLockedTimer = 14; // 並べ替えられない理由を消すまで
 constexpr UINT kOrderLockedMs = 5000;
+constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
+constexpr std::chrono::minutes kLongestExpiryDelay{1}; // 先読みが落ち着かなくても、起動からこの時間で消す
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
 constexpr uint64_t kBatchBit = 1ull << 63; // 一覧のフォルダーの番号と区別する
 constexpr size_t kNearDistance = 2; // GPU へ転送しておく前後の枚数
@@ -80,6 +82,18 @@ UINT ErrorText(LoadError error, bool page)
 
 constexpr uint32_t ToRgb(COLORREF color) { return uint32_t{GetRValue(color)} << 16 | uint32_t{GetGValue(color)} << 8 | GetBValue(color); }
 
+// 画面を出している間だけ、true にする
+class FlagScope {
+public:
+    explicit FlagScope(bool& flag) : flag_(flag) { flag_ = true; }
+    ~FlagScope() { flag_ = false; }
+    FlagScope(const FlagScope&) = delete;
+    FlagScope& operator=(const FlagScope&) = delete;
+
+private:
+    bool& flag_;
+};
+
 // ワーカースレッドから、結果があることだけを知らせる。
 std::function<void()> Notifier(HWND window, UINT message)
 {
@@ -98,7 +112,7 @@ struct MainWindow::SignInBox {
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -248,7 +262,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kSignedInMessage: OnSignedIn(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
     case WM_CLOSE:
-        if (editing_ || !ConfirmExit()) return 0; // 設定画面を先に閉じてもらう
+        if (editing_ || !ConfirmExit()) return 0; // 設定か履歴の画面を、先に閉じてもらう
         return std::nullopt;
     case WM_DEVICECHANGE: OnDeviceChange(wParam, lParam); return TRUE;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
@@ -329,6 +343,10 @@ bool MainWindow::HandleKey(const MSG& message)
         if ((message.lParam & (1 << 30)) == 0) OpenSettings();
         return true;
     }
+    if (message.wParam == 'H' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+        if ((message.lParam & (1 << 30)) == 0) OpenHistory();
+        return true;
+    }
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
     const bool repeated = (message.lParam & (1 << 30)) != 0;
     switch (message.wParam) {
@@ -383,6 +401,7 @@ void MainWindow::OnCommand(int command)
     case IDC_ZOOM_IN: view_->ZoomBy(1); break;
     case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
     case IDC_RELOAD_ALL: ReloadAll(); break;
+    case IDC_HISTORY: OpenHistory(); break;
     case IDC_ORDER: ShowOrderMenu(); break;
     case IDC_ORDER_MANUAL: SetOrder(FolderOrder::Manual); break;
     case IDC_ORDER_NEWEST: SetOrder(FolderOrder::Newest); break;
@@ -413,11 +432,7 @@ void MainWindow::OpenSettings()
     for (size_t i = 0; i < library_.Count(); ++i) context.opened.push_back(library_.At(i).key);
     std::optional<Settings> edited;
     {
-        struct Editing {
-            bool& flag;
-            explicit Editing(bool& f) : flag(f) { flag = true; }
-            ~Editing() { flag = false; }
-        } const editing(editing_);
+        const FlagScope editing(editing_);
         edited = editSettings_(hwnd_, context);
     }
     if (!edited || !hwnd_) return; // 後者は、画面を出している間に終了した
@@ -430,6 +445,7 @@ void MainWindow::OpenSettings()
     if (copies_ && PathKey(ToUtf8(before)) != key) old.push_back(ToUtf8(before));
     settings_.oldFolders = std::move(old);
     if (store_) store_->SaveSettings(settings_);
+    ExpireHistory(); // 保存日数を短くしたとき
     UseSettings();
     Replan();
     UpdateNotice();
@@ -616,11 +632,7 @@ bool MainWindow::ConfirmExit()
     if (!store_ || !store_->Failing()) return true; // 普段は待たない。終了の処理の中で書き終える
     RememberPosition();
     SaveState();
-    struct Asking {
-        bool& flag;
-        explicit Asking(bool& f) : flag(f) { flag = true; }
-        ~Asking() { flag = false; }
-    } const asking(exiting_);
+    const FlagScope asking(exiting_);
     while (!store_->Flush(kExitSaveTimeout)) {
         if (confirmExit_) return confirmExit_(hwnd_);
         const bool list = store_->StateFailing(), settings = store_->SettingsFailing();
@@ -1265,7 +1277,125 @@ void MainWindow::RecordView()
 void MainWindow::EndView()
 {
     if (viewTimer_) KillTimer(hwnd_, kViewTimer);
-    viewTimer_ = viewed_ = false;
+    viewTimer_ = viewed_ = forgotten_ = false;
+}
+
+// 履歴の画面を出し、選んだフォルダーを開く(docs/spec.md 5章)。
+void MainWindow::OpenHistory()
+{
+    if (editing_ || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
+    // 画面の処理の途中で、例外を通り抜けさせない
+    const auto guarded = [this](auto action) {
+        return [this, action](const auto&... arguments) {
+            try {
+                action(arguments...);
+            } catch (const std::bad_alloc&) {
+                OnOutOfMemory();
+            }
+        };
+    };
+    RememberPosition(); // 閲覧中のフォルダーの日時も、今のものにする
+    const HistoryContext context{[this] { return History(); }, guarded([this](const std::vector<std::string>& paths) { RegisterFolders(paths, false); }),
+                                 guarded([this](const std::vector<std::string>& paths) { ForgetFolders(paths); }), guarded([this] { ForgetAll(); }), confirmClear_};
+    std::optional<std::string> path;
+    {
+        const FlagScope showing(editing_);
+        path = showHistory_(hwnd_, context);
+    }
+    if (!path || !hwnd_) return; // 後者は、画面を出している間に終了した
+    const bool listed = library_.Find(*path).has_value();
+    if (!listed) RegisterFolders({*path}, true);
+    if (const std::optional<size_t> index = library_.Find(*path)) ShowFolder(*index, listed);
+}
+
+std::vector<HistoryEntry> MainWindow::History() const
+{
+    std::vector<std::string> keys;
+    keys.reserve(library_.Count());
+    for (size_t i = 0; i < library_.Count(); ++i) keys.push_back(library_.At(i).key);
+    std::ranges::sort(keys);
+    std::vector<HistoryEntry> entries;
+    for (FolderRecord& record : records_.History(now_(), settings_.historyDays)) {
+        const bool listed = std::ranges::binary_search(keys, PathKey(record.path));
+        entries.push_back({std::move(record.path), record.viewedAt, listed});
+    }
+    return entries;
+}
+
+// 履歴のフォルダーを、最後に見た位置のまま一覧に加える。起動時と同じく、保存場所は裏で確かめる。
+void MainWindow::RegisterFolders(const std::vector<std::string>& paths, bool urgent)
+{
+    uint64_t first = 0;
+    for (const std::string& path : paths) {
+        if (library_.Find(path)) continue;
+        const FolderRecord* record = records_.Find(PathKey(path));
+        const size_t index = library_.Add(path, record ? record->lastViewed : std::string());
+        try {
+            reloads_.Add(Describe(index), urgent, false);
+        } catch (...) { // 確かめられないまま、一覧に残さない
+            library_.Remove(index);
+            throw;
+        }
+        SaveSoon(); // 途中で止まっても、加えた分は保存する
+        if (!first) first = library_.At(index).id;
+        ShowCopy(index);
+    }
+    if (!first) return;
+    if (listMode_) {
+        ArrangeFolders();
+        RefreshTiles(library_.IndexOf(first).value_or(0));
+    }
+    StartChecks();
+    SaveState();
+    UpdateBar();
+    Replan();
+}
+
+void MainWindow::ForgetFolders(const std::vector<std::string>& paths)
+{
+    std::vector<std::string> keys;
+    keys.reserve(paths.size());
+    for (const std::string& path : paths) keys.push_back(PathKey(path));
+    const std::optional<size_t> index = CurrentIndex(); // ここから先の削除は、途中で失敗しない
+    const bool viewing = index && !listMode_ && std::ranges::find(keys, library_.At(*index).key) != keys.end();
+    for (const std::string& key : keys) records_.Remove(key);
+    OnForgotten(viewing);
+}
+
+void MainWindow::ForgetAll()
+{
+    records_.Clear();
+    if (store_) store_->RemoveDamagedRecords(); // 消したはずの履歴を、控えに残さない
+    OnForgotten(!listMode_);
+}
+
+void MainWindow::OnForgotten(bool viewing)
+{
+    recordsChanged_ = true;
+    SaveSoon(); // 途中で止まっても、消したことは保存する
+    if (viewing) {
+        EndView(); // 離れるときの更新で、復活させない
+        forgotten_ = true;
+    }
+    if (listMode_ && library_.Count() > 0 && settings_.order != FolderOrder::Manual) {
+        const uint64_t selected = library_.At(tiles_->Selected()).id;
+        ArrangeFolders();
+        RefreshTiles(library_.IndexOf(selected).value_or(0));
+        Replan();
+    }
+    SaveState();
+}
+
+// 保存日数を過ぎた履歴を消す。一覧にあるフォルダーの分は、並べ替えに使うので残す。
+void MainWindow::ExpireHistory()
+{
+    std::vector<std::string> keys;
+    keys.reserve(library_.Count());
+    for (size_t i = 0; i < library_.Count(); ++i) keys.push_back(library_.At(i).key);
+    std::ranges::sort(keys);
+    if (records_.RemoveExpired(now_(), settings_.historyDays, [&keys](const std::string& key) { return std::ranges::binary_search(keys, key); }) == 0) return;
+    recordsChanged_ = true;
+    SaveSoon();
 }
 
 void MainWindow::ArrangeFolders()
@@ -1415,6 +1545,11 @@ void MainWindow::WatchMemory()
 {
     const MemoryStatus memory = GetMemoryStatus();
     UpdateNotice(); // 保存の失敗と回復は、通知されない
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= nextExpiry_ && (!store_ || stateLoaded_) && (Settled() || now > started_ + kLongestExpiryDelay)) { // 起動の処理を遅らせない
+        nextExpiry_ = now + kExpiryInterval;
+        ExpireHistory();
+    }
     if (memory.installed && budget_.Update(memory.available, memory.installed, std::chrono::steady_clock::now())) Replan();
 }
 
@@ -1519,7 +1654,7 @@ void MainWindow::ShowPage()
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
         view_->ShowImage(std::move(image), ToWide(state_.PageName()));
-        if (!viewed_ && !viewTimer_) viewTimer_ = SetTimer(hwnd_, kViewTimer, static_cast<UINT>(viewDelay_.count()), nullptr) != 0;
+        if (!viewed_ && !viewTimer_ && !forgotten_) viewTimer_ = SetTimer(hwnd_, kViewTimer, static_cast<UINT>(viewDelay_.count()), nullptr) != 0;
         ResetWaiting();
         UpdateNotice();
     } else if (const LoadError error = preloader_->Error({current_, page}); error != LoadError::None) {

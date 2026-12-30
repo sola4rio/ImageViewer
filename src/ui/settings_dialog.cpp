@@ -31,7 +31,8 @@ constexpr Text kTexts[] = {
     {IDC_PRELOAD_HEADING, IDS_PRELOAD_HEADING}, {IDC_MEMORY_LABEL, IDS_MEMORY_LABEL}, {IDC_COPY_HEADING, IDS_COPY_HEADING},
     {IDC_COPY, IDS_COPY_ENABLED}, {IDC_FOLDER_LABEL, IDS_FOLDER_LABEL}, {IDC_BROWSE, IDS_BROWSE},
     {IDC_CAPACITY_LABEL, IDS_CAPACITY_LABEL}, {IDC_DAYS_LABEL, IDS_DAYS_LABEL}, {IDC_SHRINK, IDS_SHRINK},
-    {IDC_SHRINK_NOTE, IDS_SHRINK_NOTE}, {IDOK, IDS_OK}, {IDCANCEL, IDS_CANCEL},
+    {IDC_SHRINK_NOTE, IDS_SHRINK_NOTE}, {IDC_HISTORY_HEADING, IDS_HISTORY}, {IDC_HISTORY_DAYS_LABEL, IDS_HISTORY_DAYS_LABEL},
+    {IDC_HISTORY_DAYS_NOTE, IDS_HISTORY_DAYS_NOTE}, {IDOK, IDS_OK}, {IDCANCEL, IDS_CANCEL},
 };
 // 複製をオフにすると変えられないもの
 constexpr int kCopyControls[] = {IDC_FOLDER_LABEL, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY_LABEL, IDC_CAPACITY, IDC_CAPACITY_RANGE,
@@ -130,6 +131,7 @@ private:
         amount(IDC_MEMORY, memory, IDC_MEMORY_RANGE, IDS_MEMORY_RANGE, context_.memoryRange);
         amount(IDC_CAPACITY, settings.copyGb, IDC_CAPACITY_RANGE, IDS_CAPACITY_RANGE, kCopyGbRange);
         amount(IDC_DAYS, settings.copyDays, IDC_DAYS_RANGE, IDS_DAYS_RANGE, kCopyDaysRange);
+        amount(IDC_HISTORY_DAYS, settings.historyDays, IDC_HISTORY_DAYS_RANGE, IDS_DAYS_RANGE, kHistoryDaysRange);
         SendMessageW(Item(IDC_FOLDER), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(LoadText(IDS_FOLDER_DEFAULT).c_str())); // 空なら、アプリの保存領域
         SetText(IDC_FOLDER, ToWide(settings.copyFolder));
         CheckDlgButton(hwnd_, IDC_COPY, settings.copy ? BST_CHECKED : BST_UNCHECKED);
@@ -141,12 +143,12 @@ private:
     {
         const bool copy = enabled && Checked(IDC_COPY);
         for (const int id : kCopyControls) EnableWindow(Item(id), copy);
-        for (const int id : {IDC_MEMORY_LABEL, IDC_MEMORY, IDC_MEMORY_RANGE, IDC_COPY, IDOK}) EnableWindow(Item(id), enabled);
+        for (const int id : {IDC_MEMORY_LABEL, IDC_MEMORY, IDC_MEMORY_RANGE, IDC_COPY, IDC_HISTORY_DAYS_LABEL, IDC_HISTORY_DAYS, IDC_HISTORY_DAYS_RANGE, IDC_HISTORY_DAYS_NOTE, IDOK}) EnableWindow(Item(id), enabled);
     }
 
     void OnCommand(int id, int notification)
     {
-        const bool edit = id == IDC_MEMORY || id == IDC_FOLDER || id == IDC_CAPACITY || id == IDC_DAYS;
+        const bool edit = id == IDC_MEMORY || id == IDC_FOLDER || id == IDC_CAPACITY || id == IDC_DAYS || id == IDC_HISTORY_DAYS;
         if (edit ? notification == EN_SETFOCUS || notification == EN_KILLFOCUS : notification == BN_SETFOCUS || notification == BN_KILLFOCUS)
             InvalidateRect(hwnd_, nullptr, TRUE); // 太い枠を描き直す
         const bool changed = (edit && notification == EN_CHANGE) || (id == IDC_COPY && notification == BN_CLICKED);
@@ -196,6 +198,7 @@ private:
             next.shrink = Checked(IDC_SHRINK);
             next.copyFolder = ToUtf8(EnteredFolder());
         }
+        if (!ReadAmount(IDC_HISTORY_DAYS, IDS_HISTORY_DAYS_LABEL, kHistoryDaysRange, next.historyDays)) return;
         edited_ = std::move(next);
         const auto folderOf = [this](const Settings& settings) { return settings.copyFolder.empty() ? context_.defaultFolder : ToWide(settings.copyFolder); };
         const std::wstring folder = folderOf(edited_);

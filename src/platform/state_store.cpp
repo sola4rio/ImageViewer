@@ -32,6 +32,7 @@ struct StateStore::Shared {
     std::optional<SavedState> loadedState;
     std::optional<Settings> loadedSettings;
     std::optional<std::vector<FolderRecord>> loadedRecords;
+    bool removeDamaged = false; // 壊れた記録の控えを消すのを待っている
     bool closing = false, done = false, writing = false;
     uint64_t flushes = 0, attempts = 0; // Flush の回数と、書き込みを試した回数
 
@@ -93,6 +94,14 @@ struct StateStore::Shared {
                 if (!written && !file->pending) file->pending = text;
                 ok &= written;
             }
+            if (std::exchange(removeDamaged, false)) {
+                lock.unlock();
+                const bool removed = DeleteFileW(records.damaged.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+                if (!removed) LogFailure("DeleteFileW", GetLastError());
+                lock.lock();
+                removeDamaged |= !removed;
+                ok &= removed;
+            }
             writing = false;
             ++attempts;
             finished.notify_all();
@@ -103,7 +112,8 @@ struct StateStore::Shared {
     }
 
     // mutex を持って呼ぶ
-    bool Waiting() const { return settings.Waiting() || state.Waiting() || records.Waiting(); }
+    bool Unsaved() const { return settings.Waiting() || state.Waiting() || records.Waiting(); }
+    bool Waiting() const { return Unsaved() || removeDamaged; }
     void Save(File& file, std::string text)
     {
         const std::scoped_lock lock(mutex);
@@ -169,6 +179,13 @@ void StateStore::SaveRecords(const std::vector<FolderRecord>& records) { shared_
 
 void StateStore::SaveSettings(const Settings& settings) { shared_->Save(shared_->settings, FormatSettings(settings)); }
 
+void StateStore::RemoveDamagedRecords()
+{
+    const std::scoped_lock lock(shared_->mutex);
+    shared_->removeDamaged = true;
+    shared_->wake.notify_all();
+}
+
 bool StateStore::StateFailing() const
 {
     const std::scoped_lock lock(shared_->mutex);
@@ -191,7 +208,7 @@ bool StateStore::Flush(std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(shared_->mutex);
     Shared& s = *shared_;
-    const auto ok = [&s] { return !s.Waiting() && !s.writing && !s.state.failing && !s.settings.failing && !s.records.failing; };
+    const auto ok = [&s] { return !s.Unsaved() && !s.writing && !s.state.failing && !s.settings.failing && !s.records.failing; };
     if (!s.Waiting() && !s.writing) return ok();
     const uint64_t target = s.attempts + (s.writing && s.Waiting() ? 2 : 1);
     ++s.flushes;

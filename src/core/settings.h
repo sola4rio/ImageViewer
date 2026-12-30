@@ -20,6 +20,7 @@ struct Settings {
     bool shrink = false; // 複製をフルHDに縮小する
     std::vector<std::string> oldFolders; // 前の複製先。複製を消し終えるまで残す
     FolderOrder order = FolderOrder::Manual; // 一覧の並び順。設定画面ではなく、一覧で選ぶ
+    uint64_t historyDays = 30; // 履歴を残す日数
     bool operator==(const Settings&) const = default;
 };
 
@@ -28,7 +29,7 @@ struct Range {
     uint64_t min, max;
     bool Contains(uint64_t value) const { return value >= min && value <= max; }
 };
-inline constexpr Range kCopyGbRange{1, 500}, kCopyDaysRange{1, 365};
+inline constexpr Range kCopyGbRange{1, 500}, kCopyDaysRange{1, 365}, kHistoryDaysRange{1, 365};
 // 512MB から、搭載メモリの半分まで
 Range MemoryMbRange(uint64_t installed);
 

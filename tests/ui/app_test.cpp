@@ -1365,8 +1365,8 @@ HWND FocusOf(HWND dialog)
     return info.hwndFocus;
 }
 
-// 設定画面を開き、別のスレッドから操作する。開いている間、このスレッドは画面の処理を続ける
-void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use)
+// 設定か履歴の画面を開き、別のスレッドから操作する。開いている間、このスレッドは画面の処理を続ける
+void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use, int command = IDC_SETTINGS)
 {
     std::thread user([&] {
         HWND dialog = nullptr;
@@ -1377,7 +1377,7 @@ void UseDialog(iv::MainWindow& window, const std::function<void(HWND)>& use)
         }
         if (IsWindow(dialog)) PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });
-    SendMessageW(window.Handle(), WM_COMMAND, IDC_SETTINGS, 0);
+    SendMessageW(window.Handle(), WM_COMMAND, command, 0);
     user.join();
 }
 
@@ -1455,6 +1455,8 @@ TEST(SettingsOutsideRangeAreNotAccepted)
         rejected(IDC_CAPACITY, L"501", L"容量の上限は、1〜500 の数で");
         rejected(IDC_CAPACITY, L"", L"容量の上限は、1〜500 の数で");
         rejected(IDC_DAYS, L"0", L"保存期間は、1〜365 の数で");
+        rejected(IDC_HISTORY_DAYS, L"0", L"保存日数は、1〜365 の数で");
+        rejected(IDC_HISTORY_DAYS, L"366", L"保存日数は、1〜365 の数で");
         rejected(IDC_FOLDER, L"copies", L"ドライブから始まる場所");
         rejected(IDC_FOLDER, L"\\\\nas\\copies", L"ネットワーク上の場所");
         rejected(IDC_FOLDER, album.Path(1), L"一覧にあるフォルダーと重なる");
@@ -1562,7 +1564,7 @@ TEST(SettingsWorkByKeyboardAndAutomation)
         ++opened;
         const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
         // Tab で、画面の並びどおりに移る。選んでいる部品は、太い枠で囲む
-        for (const int id : {IDC_MEMORY, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_SHRINK, IDOK, IDCANCEL, IDC_MEMORY}) {
+        for (const int id : {IDC_MEMORY, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_SHRINK, IDC_HISTORY_DAYS, IDOK, IDCANCEL, IDC_MEMORY}) {
             const HWND control = GetDlgItem(dialog, id);
             if (!CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; }))) {
                 const HWND actual = FocusOf(dialog);
@@ -1853,6 +1855,339 @@ TEST(UnsavedRecordsAreReported)
     data.Write(L"records.txt", {});
     const iv::UniqueHandle lock(CreateFileW((data.Path() / L"records.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
     app.window.OpenFolder(album.Path(1));
-    CHECK(app.Until([&] { return NoticeLine(app.window) == L"最終閲覧日を保存できません。自動で再試行します"; }));
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"履歴と最終閲覧日を保存できません。自動で再試行します"; }));
     CHECK(app.Shows("1.jpg"));
+}
+
+namespace {
+
+HWND HistoryList(HWND dialog) { return GetDlgItem(dialog, IDC_HISTORY_LIST); }
+int HistoryCount(HWND dialog) { return ListView_GetItemCount(HistoryList(dialog)); }
+std::wstring HistoryText(HWND dialog, int item, int column)
+{
+    wchar_t text[600]{};
+    ListView_GetItemText(HistoryList(dialog), item, column, text, 600);
+    return text;
+}
+void SelectHistory(HWND dialog, const std::vector<int>& items)
+{
+    ListView_SetItemState(HistoryList(dialog), -1, 0, LVIS_SELECTED);
+    for (const int item : items) ListView_SetItemState(HistoryList(dialog), item, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+}
+
+// フォルダーを1件ずつ開いて見て、一覧に戻る。日時は 100、200、…
+void ViewAll(Local& app, const Clock& clock, const std::vector<std::wstring>& paths)
+{
+    for (size_t i = 0; i < paths.size(); ++i) {
+        *clock.now = (i + 1) * 100;
+        app.window.OpenFolders({paths[i]});
+        CHECK(app.Until([&] { return ViewedAt(app.window, paths[i]) == (i + 1) * 100; }));
+        app.window.ShowList(); // 離れるときにも、日時を更新する
+    }
+}
+void OpenFirst(Local& app)
+{
+    app.Key(VK_HOME);
+    app.Key(VK_RETURN);
+}
+void RemoveAll(iv::MainWindow& window)
+{
+    while (window.Folders().Count() > 0) window.RemoveFolder(0);
+}
+
+} // namespace
+
+TEST(HistoryOpensFolderAtLastViewed)
+{
+    const Album album(3);
+    const Clock clock;
+    Local app(clock.Options());
+    ViewAll(app, clock, {album.Path(1), album.Path(2)});
+    OpenFirst(app);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    app.Key(VK_RIGHT);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    *clock.now = 300;
+    CHECK(app.Until([&] { return ViewedAt(app.window, album.Path(1)) >= 200; }));
+    app.window.ShowList();
+    app.window.RemoveFolder(0);
+    const auto open = [&](int item) {
+        UseDialog(app.window, [&](HWND dialog) {
+            CHECK(HistoryCount(dialog) == 2 && ListView_GetNextItem(HistoryList(dialog), -1, LVNI_SELECTED) == 0);
+            SelectHistory(dialog, {item});
+            CHECK(WaitUntil([&] { return Enabled(dialog, IDOK); }));
+            Click(dialog, IDOK);
+        }, IDC_HISTORY);
+    };
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(HistoryText(dialog, 0, 0) == L"1" && HistoryText(dialog, 0, 1) == album.Path(1) && HistoryText(dialog, 0, 3).empty());
+        CHECK(HistoryText(dialog, 1, 0) == L"2" && HistoryText(dialog, 1, 2).starts_with(L"1970") && HistoryText(dialog, 1, 3) == L"登録済み");
+        SelectHistory(dialog, {0, 1});
+        CHECK(WaitUntil([&] { return !Enabled(dialog, IDOK) && Enabled(dialog, IDC_HISTORY_ADD); })); // 開けるのは1件だけ
+        SelectHistory(dialog, {1});
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDOK) && !Enabled(dialog, IDC_HISTORY_ADD); }));
+        Click(dialog, IDCANCEL);
+    }, IDC_HISTORY);
+    CHECK(app.window.ListShown() && app.window.Folders().Count() == 1);
+    open(0);
+    CHECK(app.Until([&] { return app.Shows("2.jpg") && app.window.State().Folder().ends_with("\\1"); }));
+    CHECK_EQ(app.window.Folders().Count(), 2u);
+    open(1); // 登録済みなら、増やさずに切り替える
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.State().Folder().ends_with("\\2"); }));
+    CHECK_EQ(app.window.Folders().Count(), 2u);
+
+    app.window.ShowList();
+    RemoveAll(app.window);
+    std::filesystem::remove(std::filesystem::path(album.Path(1)) / L"2.jpg");
+    UseDialog(app.window, [&](HWND dialog) {
+        SelectHistory(dialog, {HistoryText(dialog, 0, 0) == L"1" ? 0 : 1});
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDOK); }));
+        Click(dialog, IDOK);
+    }, IDC_HISTORY);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); })); // なくなっていたら、次の画像
+}
+
+TEST(HistoryKeepsUnreachableFolder)
+{
+    const Nas nas(1);
+    const Clock clock;
+    iv::MainWindow::Options options = nas.Options();
+    options.viewDelay = std::chrono::milliseconds(10);
+    options.now = clock.Options().now;
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    app.Key(VK_RIGHT);
+    CHECK(app.Until([&] { return app.Shows("2.jpg") && ViewedAt(app.window, nas.Paths(1)[0]) == 100; }));
+    app.window.ShowList();
+    RemoveAll(app.window);
+    nas.state->folderError = iv::LoadError::Unreachable;
+    UseDialog(app.window, [&](HWND dialog) { Click(dialog, IDOK); }, IDC_HISTORY); // 初めから、一番上を選んでいる
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::Unreachable); }));
+    CHECK_EQ(app.window.Folders().Count(), 1u);
+    nas.state->folderError = iv::LoadError::None;
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+}
+
+TEST(HistoryRegistersSeveralFolders)
+{
+    const Album album(4);
+    const Clock clock;
+    Local app(clock.Options());
+    ViewAll(app, clock, {album.Path(1), album.Path(2), album.Path(3), album.Path(4)});
+    RemoveAll(app.window);
+    UseDialog(app.window, [&](HWND dialog) {
+        SelectHistory(dialog, {0, 2});
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDC_HISTORY_ADD) && !Enabled(dialog, IDOK); }));
+        Click(dialog, IDC_HISTORY_ADD);
+        CHECK(ItemText(dialog, IDC_HISTORY_MESSAGE) == L"2件を一覧に追加しました");
+        CHECK(HistoryText(dialog, 0, 3) == L"登録済み" && HistoryText(dialog, 1, 3).empty() && HistoryText(dialog, 2, 3) == L"登録済み");
+        CHECK(IsWindow(dialog) && !Enabled(dialog, IDC_HISTORY_ADD) && HistoryCount(dialog) == 4); // 続けて選べる
+        SelectHistory(dialog, {0, 1, 2, 3});
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDC_HISTORY_ADD); }));
+        Click(dialog, IDC_HISTORY_ADD);
+        CHECK(ItemText(dialog, IDC_HISTORY_MESSAGE) == L"2件を一覧に追加しました"); // 登録済みの分は数えない
+        Click(dialog, IDCANCEL);
+    }, IDC_HISTORY);
+    CHECK(app.window.ListShown() && Names(app.window) == L"4 2 3 1 ");
+    CHECK_EQ(ListView_GetItemCount(app.window.Tiles().List()), 4);
+    CHECK(app.Until([&] {
+        for (size_t i = 0; i < 4; ++i)
+            if (app.window.Folders().At(i).status != iv::FolderStatus::Ready) return false;
+        return true;
+    }));
+}
+
+TEST(HistoryIsDeleted)
+{
+    const TempFolder data;
+    const Album album(4);
+    const Clock clock;
+    iv::MainWindow::Options options = clock.Options();
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    int asked = 0;
+    bool answer = false;
+    options.confirmClear = [&](HWND, size_t count) { return CHECK_EQ(count, 2u), ++asked, answer; };
+    data.Write(L"records.txt", {});
+    {
+        Local app(options);
+        const auto damaged = data.Path() / L"records.damaged.txt";
+        CHECK(app.Until([&] { return std::filesystem::exists(damaged); }));
+        ViewAll(app, clock, {album.Path(1), album.Path(2), album.Path(3), album.Path(4)});
+        app.window.SetOrder(iv::FolderOrder::Newest);
+        CHECK(Names(app.window) == L"4 3 2 1 ");
+        UseDialog(app.window, [&](HWND dialog) {
+            SelectHistory(dialog, {0, 2});
+            CHECK(WaitUntil([&] { return Enabled(dialog, IDC_HISTORY_REMOVE) && !Enabled(dialog, IDOK); }));
+            Click(dialog, IDC_HISTORY_REMOVE); // 確認しない
+            CHECK(asked == 0 && HistoryCount(dialog) == 2 && HistoryText(dialog, 0, 0) == L"3" && HistoryText(dialog, 1, 0) == L"1");
+            CHECK(ItemText(dialog, IDC_HISTORY_MESSAGE) == L"2件を履歴から削除しました");
+            Click(dialog, IDC_HISTORY_CLEAR);
+            CHECK(asked == 1 && HistoryCount(dialog) == 2); // 取り消した
+            Click(dialog, IDCANCEL);
+        }, IDC_HISTORY);
+        CHECK_EQ(app.window.Folders().Count(), 4u); // 一覧のフォルダーは消さない
+        CHECK(Names(app.window).starts_with(L"3 1 "));
+
+        OpenFirst(app);
+        CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+        answer = true;
+        UseDialog(app.window, [&](HWND dialog) {
+            Click(dialog, IDC_HISTORY_CLEAR);
+            CHECK(asked == 2 && HistoryCount(dialog) == 0);
+            CHECK(WaitUntil([&] { return !Enabled(dialog, IDOK) && !Enabled(dialog, IDC_HISTORY_CLEAR) && !Enabled(dialog, IDC_HISTORY_REMOVE); }));
+            Click(dialog, IDCANCEL);
+        }, IDC_HISTORY);
+        app.Key(VK_RIGHT);
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && !std::filesystem::exists(damaged); }));
+        app.window.ShowList();
+        CHECK_EQ(app.window.Records().Count(), 0u); // 閲覧中だったフォルダーを、離れるときに戻さない
+        OpenFirst(app);
+        CHECK(app.Until([&] { return app.window.Records().Count() == 1; })); // 開き直したら、また残す
+        UseDialog(app.window, [&](HWND dialog) {
+            Click(dialog, IDC_HISTORY_REMOVE);
+            Click(dialog, IDCANCEL);
+        }, IDC_HISTORY);
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 4; }));
+    CHECK_EQ(app.window.Records().Count(), 0u);
+}
+
+TEST(ExpiredHistoryIsRemoved)
+{
+    const TempFolder data;
+    const Album album(3);
+    const Clock clock;
+    iv::MainWindow::Options options = clock.Options();
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    options.editSettings = [](HWND, const iv::SettingsContext& context) {
+        iv::Settings settings = context.settings;
+        settings.historyDays = 1;
+        return std::optional(settings);
+    };
+    {
+        Local app(options);
+        ViewAll(app, clock, {album.Path(1), album.Path(2)});
+        app.window.RemoveFolder(0);
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    *clock.now = 300 + 30 * 86400;
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Records().Count() == 1; })); // 起動して落ち着いたら消す
+    CHECK_EQ(ViewedAt(app.window, album.Path(2)), 200u); // 一覧にある分は、並べ替えのために残す
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK_EQ(HistoryCount(dialog), 0); // 履歴には出さない
+        Click(dialog, IDCANCEL);
+    }, IDC_HISTORY);
+    app.window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return ViewedAt(app.window, album.Path(3)) > 200; }));
+    app.window.ShowList();
+    app.window.RemoveFolder(1);
+    *clock.now += 2 * 86400;
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_SETTINGS, 0);
+    CHECK(app.window.Records().Count() == 1 && ViewedAt(app.window, album.Path(3)) == 0); // 日数を短くしたら、すぐに消す
+}
+
+TEST(AllocationFailureInHistoryIsRecovered)
+{
+    const Album album(3);
+    const Clock clock;
+    iv::MainWindow::Options options = clock.Options();
+    int failAt = -1, injected = 0;
+    bool removing = false;
+    options.showHistory = [&](HWND, const iv::HistoryContext& context) -> std::optional<std::string> {
+        std::vector<std::string> paths;
+        for (const iv::HistoryEntry& entry : context.entries()) paths.push_back(entry.path);
+        g_allocationsUntilFailure = failAt;
+        (removing ? context.remove : context.add)(paths);
+        injected += failAt >= 0 && g_allocationsUntilFailure < 0;
+        g_allocationsUntilFailure = -1;
+        return std::nullopt;
+    };
+    Local app(options);
+    ViewAll(app, clock, {album.Path(1), album.Path(2), album.Path(3)});
+    const auto history = [&] { SendMessageW(app.window.Handle(), WM_COMMAND, IDC_HISTORY, 0); };
+    for (int i = 0; i < 60; ++i) {
+        RemoveAll(app.window);
+        failAt = i;
+        history();
+        failAt = -1;
+        history(); // もう一度追加すれば、残りがそろう
+        CHECK(app.Until([&] {
+            const iv::Library& folders = app.window.Folders();
+            if (folders.Count() != 3 || ListView_GetItemCount(app.window.Tiles().List()) != 3) return false;
+            for (size_t f = 0; f < 3; ++f)
+                if (folders.At(f).status != iv::FolderStatus::Ready) return false;
+            return true;
+        }));
+    }
+    CHECK(injected > 20);
+    injected = 0;
+    app.window.SetOrder(iv::FolderOrder::Newest);
+    removing = true;
+    for (int i = 0; app.window.Records().Count() > 0 && i < 60; ++i) {
+        failAt = i;
+        history();
+        CHECK(app.window.Records().Count() == 0 || app.window.Records().Count() == 3); // 一部だけ消えることはない
+    }
+    CHECK(injected > 0 && app.window.Records().Count() == 0);
+}
+
+TEST(HistoryWorksByKeyboardAndAutomation)
+{
+    const Album album(3);
+    const Clock clock;
+    Local app(clock.Options());
+    ViewAll(app, clock, {album.Path(1), album.Path(2), album.Path(3)});
+    app.window.RemoveFolder(1);
+    const Automation automation;
+    CHECK(automation.Find(app.window.Handle(), L"履歴") != nullptr);
+
+    int opened = 0;
+    std::thread user([&] {
+        HWND dialog = nullptr;
+        if (!CHECK(WaitUntil([&] { return (dialog = FindDialog(GetCurrentProcessId())) != nullptr; }))) return;
+        ++opened;
+        const HWND list = HistoryList(dialog);
+        const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
+        CHECK(automation.Find(dialog, L"前に見たフォルダー(F)") != nullptr || automation.Find(dialog, L"前に見たフォルダー") != nullptr);
+        SetWindowPos(dialog, nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); // 一番小さくしても、重ならない
+        RECT last{}, close{}, shown{};
+        GetWindowRect(GetDlgItem(dialog, IDC_HISTORY_CLEAR), &last);
+        GetWindowRect(GetDlgItem(dialog, IDCANCEL), &close);
+        GetWindowRect(list, &shown);
+        CHECK(last.right < close.left && shown.bottom < close.top && shown.bottom - shown.top > iv::ScaleForDpi(60, GetDpiForWindow(dialog)));
+        SelectHistory(dialog, {1}); // 登録済みではないもの
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDC_HISTORY_ADD); }));
+        for (const int id : {IDC_HISTORY_LIST, IDOK, IDC_HISTORY_ADD, IDC_HISTORY_REMOVE, IDC_HISTORY_CLEAR, IDCANCEL, IDC_HISTORY_LIST}) {
+            const HWND control = GetDlgItem(dialog, id);
+            if (!CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; })))
+                std::cerr << "  expected " << id << ", focus " << GetDlgCtrlID(FocusOf(dialog)) << ", frame " << FocusRing(dialog, control) << "\n";
+            if (id != IDC_HISTORY_LIST || GetDlgItem(dialog, IDCANCEL) != FocusOf(dialog)) PostMessageW(control, WM_KEYDOWN, VK_TAB, 1);
+        }
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDOK); }));
+        SendMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(list), TRUE);
+        SelectHistory(dialog, {0});
+        PostMessageW(list, WM_KEYDOWN, VK_DELETE, 1);
+        CHECK(WaitUntil([&] { return HistoryCount(dialog) == 2 && HistoryText(dialog, 0, 0) == L"2"; }));
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == list && ListView_GetNextItem(list, -1, LVNI_SELECTED) == 0; })); // 続けて消せる
+        PostMessageW(list, WM_KEYDOWN, VK_RETURN, 1);
+        CHECK(WaitUntil([&] { return !IsWindow(dialog); }));
+        if (IsWindow(dialog)) PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    BYTE keys[256]{}, control[256]{};
+    GetKeyboardState(keys);
+    std::copy(std::begin(keys), std::end(keys), control);
+    control[VK_CONTROL] = 0x80;
+    SetKeyboardState(control);
+    const bool handled = app.window.PreTranslate({app.window.Tiles().List(), WM_KEYDOWN, 'H', 1});
+    SetKeyboardState(keys);
+    user.join();
+    CHECK(handled && opened == 1);
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.State().Folder().ends_with("\\2"); }));
 }

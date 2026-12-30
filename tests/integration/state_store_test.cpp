@@ -226,3 +226,25 @@ TEST(FailedRecordsDoNotBlockFolderList)
     CHECK(WaitUntil([&] { return !store.Failing(); }));
     CHECK_EQ(ReadText(file), FormatRecords(kRecords));
 }
+
+TEST(DamagedRecordsCopyIsRemoved)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"records.damaged.txt";
+    WriteText(file, "before");
+    WriteText(temp.Path() / L"folders.damaged.txt", "keep");
+    StateStore store(temp.Path().wstring(), kIgnore, 20ms, kExit);
+    CHECK(WaitUntil([&] { return store.TakeLoaded().has_value(); }));
+    {
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(static_cast<bool>(lock));
+        store.RemoveDamagedRecords();
+        store.SaveRecords(kRecords); // 消せなくても、保存は妨げない
+        CHECK(WaitUntil([&] { return ReadText(temp.Path() / L"records.txt") == FormatRecords(kRecords); }));
+        CHECK(!store.Failing() && std::filesystem::exists(file));
+    }
+    CHECK(WaitUntil([&] { return !std::filesystem::exists(file); }));
+    store.RemoveDamagedRecords(); // もうない
+    CHECK(store.Flush(5s));
+    CHECK_EQ(ReadText(temp.Path() / L"folders.damaged.txt"), "keep");
+}

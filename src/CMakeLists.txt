@@ -50,6 +50,7 @@ add_library(iv_ui STATIC
     ui/bottom_bar.cpp ui/bottom_bar.h
     ui/folder_picker.cpp ui/folder_picker.h
     ui/folder_tiles.cpp ui/folder_tiles.h
+    ui/history_dialog.cpp ui/history_dialog.h
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
     ui/notice_bar.cpp ui/notice_bar.h

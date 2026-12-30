@@ -31,6 +31,8 @@ public:
     void Save(const SavedState& state);
     void SaveSettings(const Settings& settings);
     void SaveRecords(const std::vector<FolderRecord>& records);
+    // 壊れたときに残した控えを消す。消せなければ、間隔をおいて試し直す
+    void RemoveDamagedRecords();
     // 直前の保存に失敗し、試し直すのを待っている
     bool Failing() const { return StateFailing() || SettingsFailing() || RecordsFailing(); }
     bool StateFailing() const;
