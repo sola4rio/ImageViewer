@@ -30,4 +30,12 @@ Size OrientedSize(Size stored, int orientation)
     return SwapsSides(orientation) ? Size{stored.height, stored.width} : stored;
 }
 
+Size DecodeTarget(Size source, Size area, bool reduced)
+{
+    const Size size = Fit(source, area);
+    return reduced ? Size{std::max(1u, size.width / 2), std::max(1u, size.height / 2)} : size;
+}
+
+uint64_t DecodedBytes(Size size) { return uint64_t{size.width} * size.height * 4; }
+
 } // namespace iv

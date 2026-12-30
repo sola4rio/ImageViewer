@@ -5,6 +5,8 @@
 #define IDC_PREVIOUS 101
 #define IDC_NEXT 102
 #define IDC_FULLSCREEN 103
+#define IDC_ZOOM_OUT 104
+#define IDC_ZOOM_IN 105
 
 // 文字列
 #define IDS_APP_NAME 200
@@ -17,6 +19,8 @@
 #define IDS_LOADING 207
 #define IDS_OPEN_FAILED 208
 #define IDS_START_FAILED 209
+#define IDS_ZOOM_OUT 210
+#define IDS_ZOOM_IN 211
 
 // 失敗の理由(docs/spec.md 8.2)
 #define IDS_ERROR_AUTHENTICATION 220

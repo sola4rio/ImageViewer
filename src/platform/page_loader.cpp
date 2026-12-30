@@ -64,7 +64,10 @@ void PageLoader::OpenFolder(uint64_t id, std::wstring path)
     pages_.Submit([](const std::stop_token&) {}); // 前のフォルダーの読み込みを止める
     folders_.Submit([mailbox = mailbox_, id, path = std::move(path)](const std::stop_token& stop) {
         LoadedFolder result{id};
-        result.error = Guard([&] { result.pages = ReadFolder(path, stop); });
+        result.error = Guard([&] {
+            result.pages = std::make_shared<const std::vector<PageInfo>>(ReadFolder(path, stop));
+            result.readConcurrency = ReadConcurrency(path);
+        });
         mailbox->Post(mailbox->folders, std::move(result), stop);
     });
 }
@@ -75,7 +78,7 @@ void PageLoader::RequestPages(std::vector<PageRequest> pages)
         for (const PageRequest& page : pages) {
             if (stop.stop_requested()) return;
             LoadedPage result{page.id};
-            result.error = Guard([&] { result.image = load(page.path, page.area, stop); });
+            result.error = Guard([&] { result.image = page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
             mailbox->Post(mailbox->pages, std::move(result), stop);
         }
     });

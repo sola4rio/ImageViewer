@@ -4,6 +4,8 @@
 #include "test.h"
 #include "ui/main_window.h"
 
+#include <functional>
+
 using namespace iv::test;
 
 namespace {
@@ -113,6 +115,138 @@ TEST(FailuresAreShownAndRecoverable)
     CHECK(WaitUntil([&] { return app.ViewText() == L"画像を開けません\n0.jpg"; }));
     app.Key(VK_RIGHT);
     CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+    CHECK_EQ(app.Close(), 0);
+}
+
+namespace {
+
+// 同じプロセスでウィンドウを動かし、内部の状態を確かめる。
+struct Local {
+    explicit Local(const iv::MainWindow::Options& options = {}) : window(options)
+    {
+        window.View().SetPaintObserver([this](bool image) { ++(image ? images : texts); });
+        ShowWindow(window.Handle(), SW_SHOWNOACTIVATE);
+    }
+    bool Until(const std::function<bool()>& condition)
+    {
+        return WaitUntil([&] {
+            MSG message;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                if (!window.PreTranslate(message)) DispatchMessageW(&message);
+            return condition();
+        });
+    }
+    void Key(WPARAM key) { PostMessageW(window.View().Handle(), WM_KEYDOWN, key, 1); }
+
+    iv::MainWindow window;
+    int images = 0, texts = 0;
+};
+
+} // namespace
+
+TEST(PreloadedPagesNeverShowLoading)
+{
+    const TempFolder folder;
+    for (int i = 0; i < 30; ++i) folder.Write(std::to_wstring(i) + L".jpg", MakeJpeg(1200, 800));
+    Local app;
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page && app.window.Preload().Idle(); }));
+    CHECK(app.Until([&] { return app.images > 0; }));
+    app.texts = 0;
+    for (size_t page = 1; page < 30; ++page) {
+        app.Key(VK_RIGHT);
+        CHECK(app.Until([&] { return app.window.State().Position().Index() == page; }));
+        CHECK(app.window.State().CurrentScreen() == iv::Screen::Page);
+    }
+    CHECK_EQ(app.texts, 0);
+    CHECK(app.window.Preload().PeakBytes() <= app.window.MemoryLimit());
+}
+
+TEST(ZoomShowsDetailAndResets)
+{
+    const TempFolder folder;
+    FillFolder(folder);
+    Local app;
+    iv::ImageView& view = app.window.View();
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page; }));
+    CHECK(!view.WantedDetail());
+    PostMessageW(view.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, 2 * WHEEL_DELTA), 0);
+    CHECK(app.Until([&] { return view.ZoomState().Percent() == 200; }));
+    CHECK(app.Until([&] { return !view.WantedDetail(); })); // 鮮明な画像に差し替わった
+    app.Key(VK_RIGHT);
+    CHECK(app.Until([&] { return app.window.State().Position().Index() == 1 && app.window.State().CurrentScreen() == iv::Screen::Page; }));
+    CHECK_EQ(view.ZoomState().Percent(), 100);
+}
+
+// 不具合: 拡大用の画像が、ページを移るまで GPU に残って積み上がった。使用量にも数えていなかった。
+TEST(RepeatedZoomReleasesDetail)
+{
+    const TempFolder folder;
+    FillFolder(folder);
+    Local app;
+    iv::ImageView& view = app.window.View();
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page && app.window.Preload().Idle(); }));
+    const uint64_t detail = iv::DecodedBytes({3000, 2000}), pages = 3 * iv::DecodedBytes(view.Area());
+    for (int i = 0; i < 5; ++i) {
+        view.ZoomBy(10);
+        CHECK(app.Until([&] { return !view.WantedDetail() && view.UploadedBytes() >= detail; }));
+        CHECK(app.window.Preload().UsedBytes() >= 2 * detail); // 手元の分と GPU の分
+        view.ZoomBy(-10);
+        CHECK(app.Until([&] { return view.UploadedBytes() <= pages; }));
+    }
+    CHECK(app.Until([&] { return app.window.Preload().UsedBytes() < 2 * detail; }));
+}
+
+TEST(ResizeRedecodesForNewSize)
+{
+    const TempFolder folder;
+    FillFolder(folder);
+    Local app;
+    app.window.OpenFolder(folder.Path().wstring());
+    const auto sharp = [&] {
+        const auto image = app.window.Preload().Find(0);
+        return image && image->size == iv::Fit({3000, 2000}, app.window.View().Area());
+    };
+    CHECK(app.Until(sharp));
+    const iv::Size before = app.window.View().Area();
+    app.Key(VK_F11);
+    CHECK(app.Until([&] { return app.window.View().Area() != before; }));
+    CHECK(app.window.State().CurrentScreen() == iv::Screen::Page); // 差し替わるまで、今の画像を見せる
+    CHECK(app.Until(sharp));
+}
+
+TEST(SmallLimitRestoresQualityWhenSettled)
+{
+    const TempFolder folder;
+    for (int i = 0; i < 20; ++i) folder.Write(std::to_wstring(i) + L".jpg", MakeJpeg(3000, 2000));
+    Local app({8 << 20});
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page; }));
+    for (int i = 0; i < 10; ++i) app.Key(VK_RIGHT);
+    CHECK(app.Until([&] { return app.window.State().Position().Index() == 10; }));
+    CHECK(app.Until([&] {
+        const auto image = app.window.Preload().Find(10);
+        return image && image->size == iv::Fit({3000, 2000}, app.window.View().Area()) && app.window.Preload().Idle();
+    }));
+}
+
+TEST(ZoomButtonsWorkThroughAutomation)
+{
+    const TempFolder folder;
+    FillFolder(folder);
+    const App app(IV_APP_PATH);
+    const Automation automation;
+    CHECK(app.ZoomText() == L"100%");
+    CHECK(!automation.IsEnabled(app.Bar(), L"拡大"));
+    app.Drop(folder.Path().wstring());
+    CHECK(WaitUntil([&] { return automation.IsEnabled(app.Bar(), L"拡大"); }));
+    CHECK(automation.Press(app.Bar(), L"拡大"));
+    CHECK(WaitUntil([&] { return app.ZoomText() == L"150%"; }));
+    CHECK(automation.Press(app.Bar(), L"縮小"));
+    CHECK(WaitUntil([&] { return app.ZoomText() == L"100%"; }));
+    CHECK(WaitUntil([&] { return !automation.IsEnabled(app.Bar(), L"縮小"); }));
     CHECK_EQ(app.Close(), 0);
 }
 

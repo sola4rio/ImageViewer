@@ -1,7 +1,6 @@
 #include "platform/folder_reader.h"
 
 #include "core/image_format.h"
-#include "core/page_list.h"
 #include "core/utf8.h"
 #include "platform/handles.h"
 #include "platform/latest_runner.h"
@@ -27,7 +26,7 @@ std::wstring JoinPath(const std::wstring& folder, const std::wstring& name)
     return folder.ends_with(L'\\') ? folder + name : folder + L'\\' + name;
 }
 
-std::vector<std::string> ReadFolder(const std::wstring& path, const std::stop_token& stop)
+std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop)
 {
     const auto fail = [&path](const char* api, DWORD code) {
         LogFailure(api, code);
@@ -50,7 +49,11 @@ std::vector<std::string> ReadFolder(const std::wstring& path, const std::stop_to
             if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "ReadFolder: stopped");
             const bool directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             std::string name = ToUtf8(data.cFileName);
-            if (!directory && IsSupportedImage(name)) files.push_back({std::move(name), directory});
+            if (!directory && IsSupportedImage(name)) {
+                constexpr DWORD kRecall = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+                const uint64_t bytes = uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
+                files.push_back({std::move(name), directory, bytes, (data.dwFileAttributes & kRecall) != 0});
+            }
         } while (FindNextFileW(find.Get(), &data));
         if (const DWORD code = GetLastError(); code != ERROR_NO_MORE_FILES) fail("FindNextFileW", code);
     }

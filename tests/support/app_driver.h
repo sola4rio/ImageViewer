@@ -50,6 +50,11 @@ public:
     HWND Toolbar() const { return FindWindowExW(Bar(), nullptr, L"ToolbarWindow32", nullptr); }
     std::wstring ViewText() const { return Text(View()); }
     std::wstring PageText() const { return Text(FindWindowExW(Toolbar(), nullptr, L"Static", nullptr)); }
+    std::wstring ZoomText() const
+    {
+        const HWND page = FindWindowExW(Toolbar(), nullptr, L"Static", nullptr);
+        return Text(FindWindowExW(Toolbar(), page, L"Static", nullptr));
+    }
     HANDLE Process() const { return process_.hProcess; }
     bool IsRunning() const { return WaitForSingleObject(process_.hProcess, 0) == WAIT_TIMEOUT; }
 

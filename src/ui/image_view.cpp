@@ -6,7 +6,10 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <windowsx.h>
+
 #include <algorithm>
+#include <map>
 #include <stdexcept>
 
 using Microsoft::WRL::ComPtr;
@@ -15,6 +18,7 @@ namespace iv {
 
 namespace {
 
+constexpr UINT kUploadMessage = WM_APP + 1; // 1回に1枚ずつ転送し、入力を待たせない
 constexpr UINT_PTR kRestoreTimer = 1;
 constexpr UINT kRestoreIntervalMs = 200;
 constexpr int kTextSize = 16; // 96 DPI 基準
@@ -88,7 +92,7 @@ struct ImageView::Graphics {
     {
         // 同じウィンドウに作り直せるよう、スワップチェーンを確実に手放す。
         context.Reset();
-        bitmap.Reset();
+        bitmaps.clear();
         swapChain.Reset();
         ComPtr<ID3D11DeviceContext> immediate;
         d3d->GetImmediateContext(&immediate);
@@ -146,7 +150,21 @@ struct ImageView::Graphics {
     ComPtr<ID2D1DeviceContext> context;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<IDWriteFactory> write;
-    ComPtr<ID2D1Bitmap1> bitmap; // 表示中の画像
+    std::map<ImagePtr, ComPtr<ID2D1Bitmap1>> bitmaps; // 転送済みの画像
+
+    ID2D1Bitmap1* Upload(const ImagePtr& image)
+    {
+        ComPtr<ID2D1Bitmap1>& bitmap = bitmaps[image];
+        if (!bitmap) {
+            const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            const HRESULT hr = context->CreateBitmap({image->size.width, image->size.height}, image->pixels.get(), image->Stride(),
+                                                     &properties, &bitmap);
+            if (FAILED(hr)) bitmaps.erase(image);
+            Check(hr, "ID2D1DeviceContext::CreateBitmap");
+        }
+        return bitmap.Get();
+    }
 };
 
 ImageView::ImageView(HWND parent)
@@ -156,12 +174,73 @@ ImageView::ImageView(HWND parent)
 
 ImageView::~ImageView() = default;
 
-void ImageView::ShowImage(Image image, const std::wstring& name)
+void ImageView::ShowImage(ImagePtr image, const std::wstring& name)
 {
+    if (image == image_) return;
     image_ = std::move(image);
     text_.clear();
-    if (graphics_) graphics_->bitmap.Reset();
     SetWindowTextW(hwnd_, name.c_str());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (zoomObserver_) zoomObserver_();
+}
+
+void ImageView::Prepare(std::vector<ImagePtr> images)
+{
+    prepared_ = std::move(images);
+    if (!graphics_) return;
+    DropUnusedBitmaps();
+    PostMessageW(hwnd_, kUploadMessage, 0, 0);
+}
+
+void ImageView::DropUnusedBitmaps()
+{
+    const auto inUse = [this](const ImagePtr& image) {
+        return image == image_ || image == detail_ || std::ranges::find(prepared_, image) != prepared_.end();
+    };
+    std::erase_if(graphics_->bitmaps, [&](const auto& item) { return !inUse(item.first); });
+}
+
+uint64_t ImageView::UploadedBytes() const
+{
+    uint64_t bytes = 0;
+    if (graphics_)
+        for (const auto& [image, bitmap] : graphics_->bitmaps) bytes += image->ByteCount();
+    return bytes;
+}
+
+void ImageView::ZoomBy(int steps, std::optional<Point> at)
+{
+    if (!image_) return;
+    const Size area = Area();
+    if (!zoom_.Step(steps, at.value_or(Point{area.width / 2.0, area.height / 2.0}), image_->sourceSize, area)) return;
+    if (!zoom_.CanZoomOut()) detail_.reset();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (zoomObserver_) zoomObserver_();
+}
+
+void ImageView::ResetZoom()
+{
+    drag_.reset();
+    detail_.reset();
+    if (!zoom_.CanZoomOut()) return;
+    zoom_.Reset();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (zoomObserver_) zoomObserver_();
+}
+
+std::optional<Size> ImageView::WantedDetail() const
+{
+    if (!image_ || !zoom_.CanZoomOut()) return std::nullopt;
+    const Size wanted = zoom_.DecodeSize(image_->sourceSize, Area());
+    const Size have = detail_ ? detail_->size : image_->size;
+    if (wanted.width <= have.width && wanted.height <= have.height) return std::nullopt;
+    return wanted;
+}
+
+void ImageView::ShowDetail(ImagePtr detail)
+{
+    if (!image_ || !zoom_.CanZoomOut()) return;
+    detail_ = std::move(detail);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -169,10 +248,11 @@ void ImageView::ShowText(const std::wstring& text)
 {
     if (!image_ && text_ == text) return;
     image_.reset();
+    detail_.reset();
     text_ = text;
-    if (graphics_) graphics_->bitmap.Reset();
     SetWindowTextW(hwnd_, text.c_str());
     InvalidateRect(hwnd_, nullptr, FALSE);
+    if (zoomObserver_) zoomObserver_();
 }
 
 Size ImageView::Area() const
@@ -182,8 +262,6 @@ Size ImageView::Area() const
     return {static_cast<uint32_t>(r.right), static_cast<uint32_t>(r.bottom)};
 }
 
-bool ImageView::NeedsNewSize() const { return image_ && Fit(image_->sourceSize, Area()) != image_->size; }
-
 void ImageView::SimulateDeviceLoss()
 {
     DropGraphics();
@@ -192,7 +270,7 @@ void ImageView::SimulateDeviceLoss()
 
 void ImageView::DropGraphics() { graphics_.reset(); }
 
-std::optional<LRESULT> ImageView::OnMessage(UINT message, WPARAM wParam, LPARAM)
+std::optional<LRESULT> ImageView::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) {
     case WM_PAINT: {
@@ -204,7 +282,41 @@ std::optional<LRESULT> ImageView::OnMessage(UINT message, WPARAM wParam, LPARAM)
     }
     case WM_ERASEBKGND: return 1; // WM_PAINT で全体を描く
     case WM_SIZE: InvalidateRect(hwnd_, nullptr, FALSE); return 0;
-    case WM_LBUTTONDOWN: SetFocus(hwnd_); return 0;
+    case kUploadMessage:
+        if (!graphics_) return 0;
+        for (const ImagePtr& image : prepared_) {
+            if (graphics_->bitmaps.contains(image)) continue;
+            try {
+                graphics_->Upload(image);
+            } catch (const GraphicsFailure&) {
+                SimulateDeviceLoss();
+                return 0;
+            }
+            PostMessageW(hwnd_, kUploadMessage, 0, 0);
+            return 0;
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        SetFocus(hwnd_);
+        if (image_ && zoom_.CanZoomOut()) {
+            drag_ = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            SetCapture(hwnd_);
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (!drag_ || !image_) return 0;
+        zoom_.Move(GET_X_LPARAM(lParam) - drag_->x, GET_Y_LPARAM(lParam) - drag_->y, image_->sourceSize, Area());
+        drag_ = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONUP:
+        if (drag_) ReleaseCapture();
+        return 0;
+    case WM_CAPTURECHANGED: drag_.reset(); return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) != HTCLIENT || !image_ || !zoom_.CanZoomOut()) return std::nullopt;
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+        return TRUE;
     case WM_TIMER:
         if (wParam != kRestoreTimer) return std::nullopt;
         KillTimer(hwnd_, kRestoreTimer);
@@ -233,25 +345,24 @@ void ImageView::Draw()
 {
     Graphics& g = *graphics_;
     const bool highContrast = HighContrast();
-    if (image_ && !g.bitmap) {
-        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        Check(g.context->CreateBitmap({image_->size.width, image_->size.height}, image_->pixels.get(), image_->Stride(),
-                                      &properties, &g.bitmap),
-              "ID2D1DeviceContext::CreateBitmap");
+    ID2D1Bitmap1* bitmap = nullptr;
+    if (image_) {
+        const uint32_t largest = g.context->GetMaximumBitmapSize();
+        const bool useDetail = detail_ && detail_->size.width <= largest && detail_->size.height <= largest;
+        bitmap = g.Upload(useDetail ? detail_ : image_);
     }
     g.context->BeginDraw();
     g.context->Clear(ToColor(highContrast ? GetSysColor(COLOR_WINDOW) : kBackground));
     if (image_) {
         // 大きさが変わった直後は、今ある画像を引き伸ばして描く。
-        const Rect place = Center(Fit(image_->sourceSize, g.size), g.size);
-        g.context->DrawBitmap(g.bitmap.Get(), ToRect(place), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        g.context->DrawBitmap(bitmap, ToRect(zoom_.Place(image_->sourceSize, g.size)), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
     } else {
         g.DrawMessage(text_, highContrast ? GetSysColor(COLOR_WINDOWTEXT) : kText);
     }
     Check(g.context->EndDraw(), "ID2D1DeviceContext::EndDraw");
     Check(g.swapChain->Present(1, 0), "IDXGISwapChain::Present");
-    if (observer_) observer_(image_.has_value());
+    DropUnusedBitmaps(); // 拡大用の画像は大きいので、使い終えたらすぐに手放す
+    if (observer_) observer_(image_ != nullptr);
 }
 
 } // namespace iv

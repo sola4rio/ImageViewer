@@ -33,6 +33,13 @@ bool SetAccess(const std::wstring& path, const wchar_t* sddl)
     return ok;
 }
 
+std::vector<std::string> Names(const std::wstring& path)
+{
+    std::vector<std::string> names;
+    for (const PageInfo& page : ReadFolder(path, {})) names.push_back(page.name);
+    return names;
+}
+
 } // namespace
 
 TEST(NaturalOrderMatchesExplorer)
@@ -54,8 +61,28 @@ TEST(ReadFolderListsImagesInOrder)
     for (const wchar_t* name : {L"10.jpg", L"2.JPG", L"1.png", L"表紙.gif", L"memo.txt", L"doc.pdf"}) folder.Write(name);
     std::filesystem::create_directory(folder.Path() / L"sub.jpg");
     const std::vector<std::string> expected{"1.png", "2.JPG", "10.jpg", ToUtf8(L"表紙.gif")};
-    CHECK(ReadFolder(folder.Path().wstring(), {}) == expected);
-    CHECK(ReadFolder(folder.Path().wstring() + L"\\", {}) == expected);
+    CHECK(Names(folder.Path().wstring()) == expected);
+    CHECK(Names(folder.Path().wstring() + L"\\") == expected);
+}
+
+TEST(ReadFolderReportsFileInfo)
+{
+    const TempFolder folder;
+    folder.Write(L"1.jpg", std::vector<uint8_t>(1234));
+    const std::wstring offline = folder.Write(L"2.jpg", std::vector<uint8_t>(10));
+    CHECK(SetFileAttributesW(offline.c_str(), FILE_ATTRIBUTE_OFFLINE));
+    const auto pages = ReadFolder(folder.Path().wstring(), {});
+    CHECK(pages.size() == 2 && pages[0].bytes == 1234 && !pages[0].notDownloaded && pages[1].notDownloaded);
+}
+
+TEST(LocationProperties)
+{
+    CHECK(GetLocationKind(L"\\\\server\\share") == LocationKind::Network);
+    CHECK_EQ(ReadConcurrency(L"\\\\server\\share"), 4);
+    const int local = ReadConcurrency(std::filesystem::temp_directory_path().wstring());
+    CHECK(local == 8 || local == 2 || local == 4);
+    const MemoryStatus memory = GetMemoryStatus();
+    CHECK(memory.installed > memory.available && memory.available > 0);
 }
 
 TEST(ReadFolderEmpty)

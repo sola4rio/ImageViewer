@@ -8,6 +8,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 namespace iv {
 
@@ -24,6 +25,12 @@ struct Image {
 // area に収まる大きさで展開し、EXIF の向きを反映する。COM の初期化が必要。
 // 失敗したら LoadFailure か std::bad_alloc を投げる。
 Image DecodeImage(std::span<const uint8_t> file, Size area);
+// 大きさを指定して展開する。target は向きを反映した後の大きさ
+Image DecodeImageTo(std::span<const uint8_t> file, Size target);
+// 画像の先頭だけを読み、向きを反映した大きさを調べる。
+Size MeasureImage(std::span<const uint8_t> file);
+
+std::vector<uint8_t> ReadImageFile(const std::wstring& path, const std::stop_token& stop);
 Image LoadImageFile(const std::wstring& path, Size area, const std::stop_token& stop);
 
 } // namespace iv

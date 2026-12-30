@@ -2,10 +2,10 @@
 
 #include "core/load_error.h"
 #include "core/navigator.h"
+#include "core/page_list.h"
 
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace iv {
 
@@ -17,7 +17,7 @@ public:
     // 別のフォルダーを開き始める。戻り値は要求の番号
     uint64_t BeginOpen(std::string folder);
     // 受け付けたら true。古い要求の結果なら false
-    bool FinishOpen(uint64_t request, LoadError error, std::vector<std::string> pages);
+    bool FinishOpen(uint64_t request, LoadError error, PageList pages);
 
     bool MoveBy(int64_t delta);
     bool MoveToFirst();
@@ -31,15 +31,19 @@ public:
     LoadError Error() const { return error_; }
     const Navigator& Position() const { return navigator_; }
     const std::string& Folder() const { return folder_; }
+    const PageList& Pages() const { return pages_; }
+    // 直前のめくり方向。1 か -1
+    int Direction() const { return direction_; }
     // ページがないときは空
     std::string PageName() const;
 
 private:
-    bool AfterMove(bool moved);
+    bool AfterMove(size_t before);
 
     std::string folder_;
-    std::vector<std::string> pages_;
+    PageList pages_; // なければ null
     Navigator navigator_;
+    int direction_ = 1;
     Screen screen_ = Screen::Welcome;
     LoadError error_ = LoadError::None;
     uint64_t lastRequest_ = 0;

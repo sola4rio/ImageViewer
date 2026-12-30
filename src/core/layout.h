@@ -25,4 +25,9 @@ int ScaleForDpi(int value, unsigned dpi);
 bool SwapsSides(int orientation);
 Size OrientedSize(Size stored, int orientation);
 
+// 先読みで展開する大きさ。reduced なら縦横を半分にする。
+Size DecodeTarget(Size source, Size area, bool reduced);
+// 展開後のメモリ
+uint64_t DecodedBytes(Size size);
+
 } // namespace iv

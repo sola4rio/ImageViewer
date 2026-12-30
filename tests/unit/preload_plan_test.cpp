@@ -1,0 +1,151 @@
+#include "core/preload_plan.h"
+#include "test.h"
+
+#include <algorithm>
+
+using namespace iv;
+
+namespace {
+
+constexpr uint64_t kMb = 1 << 20;
+constexpr uint64_t kPage = 8 * kMb; // 展開後の大きさ
+
+PlanFolder Folder(size_t pages, uint64_t decoded = kPage)
+{
+    return {std::vector<PlanPage>(pages, PlanPage{kMb, decoded}), 0};
+}
+
+const PlanItem* Find(const Plan& plan, size_t folder, size_t page)
+{
+    const auto it = std::ranges::find_if(plan.items, [&](const PlanItem& i) { return i.folder == folder && i.page == page; });
+    return it == plan.items.end() ? nullptr : &*it;
+}
+
+bool Decodes(const Plan& plan, size_t page, size_t folder = 0)
+{
+    const PlanItem* item = Find(plan, folder, page);
+    return item && item->decode;
+}
+
+std::vector<size_t> Pages(const Plan& plan, size_t count)
+{
+    std::vector<size_t> pages;
+    for (size_t i = 0; i < std::min(count, plan.items.size()); ++i) pages.push_back(plan.items[i].page);
+    return pages;
+}
+
+const PlanBudget kPlenty{1000 * kMb, 1000 * kMb, 1000 * kMb};
+
+} // namespace
+
+TEST(BudgetIsSplitByRatio)
+{
+    const PlanBudget b = SplitBudget(4096 * kMb);
+    CHECK_EQ(b.representative, 1024 * kMb);
+    CHECK_EQ(b.current, 1024 * kMb);
+    CHECK_EQ(b.file, 1536 * kMb);
+}
+
+TEST(PlanOrdersNearestPagesInDirection)
+{
+    CHECK(Pages(BuildPlan({Folder(20)}, {0, 10, 1}, kPage, kPlenty), 7) == (std::vector<size_t>{10, 11, 9, 12, 8, 13, 7}));
+    CHECK(Pages(BuildPlan({Folder(20)}, {0, 10, -1}, kPage, kPlenty), 7) == (std::vector<size_t>{10, 9, 11, 8, 12, 7, 13}));
+    CHECK_EQ(BuildPlan({Folder(20)}, {0, 10, 1}, kPage, kPlenty).items.size(), 20u);
+}
+
+TEST(PlanFollowsFolderPriority)
+{
+    // 表示中と前後2枚、隣の代表画像、ほかの代表画像、表示中の残り、隣の残り
+    std::vector<PlanFolder> folders(4, Folder(6));
+    folders[2].representative = 3;
+    const Plan plan = BuildPlan(folders, {1, 0, 1}, kPage, kPlenty);
+    const std::vector<std::pair<size_t, size_t>> expected{{1, 0}, {1, 1}, {1, 2}, {2, 3}, {0, 0}, {3, 0}, {1, 3}, {1, 4}, {1, 5}, {2, 4}};
+    CHECK(plan.items.size() >= expected.size());
+    for (size_t i = 0; i < std::min(expected.size(), plan.items.size()); ++i)
+        CHECK(plan.items[i].folder == expected[i].first && plan.items[i].page == expected[i].second);
+    CHECK(!Decodes(plan, 4, 2)); // 隣のフォルダーの残りは、元ファイルだけ
+    CHECK(Find(plan, 3, 1) == nullptr); // 隣でないフォルダーは、代表画像だけ
+}
+
+TEST(PlanEdges)
+{
+    CHECK(BuildPlan({}, {}, kPage, kPlenty).items.empty());
+    CHECK(BuildPlan({Folder(0)}, {}, kPage, kPlenty).items.empty());
+    CHECK(BuildPlan({Folder(3)}, {0, 3}, kPage, kPlenty).items.empty());
+    CHECK_EQ(BuildPlan({Folder(1)}, {}, kPage, kPlenty).items.size(), 1u);
+    CHECK(Pages(BuildPlan({Folder(3)}, {0, 2, 1}, kPage, kPlenty), 9) == (std::vector<size_t>{2, 1, 0}));
+}
+
+TEST(CurrentPageIsAlwaysPlanned)
+{
+    const Plan plan = BuildPlan({Folder(10)}, {0, 5, 1}, kPage, {});
+    CHECK_EQ(plan.items.size(), 1u);
+    CHECK(Decodes(plan, 5));
+    CHECK(!plan.items.empty() && !plan.items[0].reduced); // 止まっているので本来の画質
+}
+
+TEST(ScarceBudgetPrefersForwardPages)
+{
+    // 合わせて3枚分: 表示中と、進む方向の2枚
+    const Plan forward = BuildPlan({Folder(20)}, {0, 10, 1}, kPage, {kPage, 2 * kPage, 100 * kMb});
+    CHECK(Decodes(forward, 10) && Decodes(forward, 11) && Decodes(forward, 12) && !Decodes(forward, 9) && !forward.reduced);
+    const Plan back = BuildPlan({Folder(20)}, {0, 10, -1}, kPage, {kPage, 2 * kPage, 100 * kMb});
+    CHECK(Decodes(back, 9) && Decodes(back, 8) && !Decodes(back, 11));
+}
+
+TEST(QualityIsReducedWhenForwardPagesDoNotFit)
+{
+    const PlanBudget tight{0, 2 * kPage, 100 * kMb};
+    const Plan moving = BuildPlan({Folder(20)}, {0, 10, 1, false}, kPage, tight);
+    CHECK(moving.reduced);
+    for (const size_t page : {10, 11, 12, 9}) CHECK(Decodes(moving, page) && Find(moving, 0, page)->reduced);
+    const Plan settled = BuildPlan({Folder(20)}, {0, 10, 1, true}, kPage, tight);
+    CHECK(Decodes(settled, 10) && !Find(settled, 0, 10)->reduced);
+    CHECK(Decodes(settled, 11) && Find(settled, 0, 11)->reduced);
+}
+
+TEST(ReducedQualityIsKeptUntilSettled)
+{
+    // 小さい画像の所まで進んで枠が足りても、止まるまでは下げたままにする
+    const Plan kept = BuildPlan({Folder(20)}, {0, 10, 1, false}, kPage, kPlenty, true);
+    CHECK(kept.reduced && Decodes(kept, 11) && Find(kept, 0, 11)->reduced);
+    const Plan restored = BuildPlan({Folder(20)}, {0, 10, 1, true}, kPage, kPlenty, false);
+    CHECK(!restored.reduced && !Find(restored, 0, 11)->reduced);
+}
+
+TEST(NearPagesAreNotSkipped)
+{
+    // 試作の不具合: 2枚先を飛ばして3枚先を展開していた。小さい画像が先にあっても、近い順に埋める
+    PlanFolder folder = Folder(20);
+    for (size_t page = 13; page < 20; ++page) folder.pages[page].decodedBytes = kMb;
+    for (uint64_t pages = 1; pages <= 12; ++pages) {
+        const Plan plan = BuildPlan({folder}, {0, 10, 1}, kPage, {pages * kPage / 2, pages * kPage / 2, 100 * kMb});
+        for (size_t page = 12; page < 20; ++page)
+            if (Decodes(plan, page)) CHECK(Decodes(plan, page - 1));
+    }
+}
+
+TEST(UnknownSizesUseEstimate)
+{
+    const PlanBudget ten{0, 10 * kPage, 100 * kMb};
+    const auto count = [](const Plan& plan) { return std::ranges::count_if(plan.items, &PlanItem::decode); };
+    CHECK_EQ(count(BuildPlan({Folder(100, 0)}, {0, 50}, kPage, ten)), 10);
+    CHECK_EQ(count(BuildPlan({Folder(100, kPage / 4)}, {0, 50}, kPage, ten)), 40);
+}
+
+TEST(NotDownloadedFilesAreReadOnlyNearby)
+{
+    PlanFolder folder = Folder(20);
+    for (PlanPage& page : folder.pages) page.notDownloaded = true;
+    auto pages = Pages(BuildPlan({folder}, {0, 10, 1}, kPage, kPlenty), 100);
+    std::ranges::sort(pages);
+    CHECK(pages == (std::vector<size_t>{0, 8, 9, 10, 11, 12})); // 0 は代表画像
+    folder.pages[15].notDownloaded = false;
+    CHECK(Decodes(BuildPlan({folder}, {0, 10, 1}, kPage, kPlenty), 15));
+}
+
+TEST(PlanStaysSmallForHugeFolders)
+{
+    const Plan plan = BuildPlan({PlanFolder{std::vector<PlanPage>(100000, PlanPage{600, 12288})}}, {0, 50000}, kPage, kPlenty);
+    CHECK_EQ(plan.items.size(), kMaxPlanItems);
+}

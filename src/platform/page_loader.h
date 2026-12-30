@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/load_error.h"
+#include "core/page_list.h"
 #include "platform/image_decoder.h"
 #include "platform/latest_runner.h"
 
@@ -16,6 +17,7 @@ struct PageRequest {
     uint64_t id = 0;
     std::wstring path;
     Size area;
+    std::shared_ptr<const std::vector<uint8_t>> file; // 読み込み済みなら、これを使う
 };
 
 struct LoadedPage {
@@ -27,10 +29,12 @@ struct LoadedPage {
 struct LoadedFolder {
     uint64_t id = 0;
     LoadError error = LoadError::None;
-    std::vector<std::string> pages;
+    PageList pages;
+    int readConcurrency = 1; // この保存場所で同時に読む数
 };
 
-// フォルダーと画像を裏で読む。結果は溜めておき、UI スレッドが取り出す。
+// フォルダーの一覧と、拡大用の画像を裏で読む。めくるための画像は Preloader が読む。
+//結果は溜めておき、UI スレッドが取り出す。
 class PageLoader {
 public:
     using LoadImageFunction = std::function<Image(const std::wstring&, Size, const std::stop_token&)>;
@@ -40,7 +44,7 @@ public:
     ~PageLoader();
 
     void OpenFolder(uint64_t id, std::wstring path);
-    // 必要なページを優先順に渡す。前に渡した要求は取り消す。
+    // 優先順に渡す。前に渡した要求は取り消す。
     void RequestPages(std::vector<PageRequest> pages);
 
     std::vector<LoadedFolder> TakeFolders();

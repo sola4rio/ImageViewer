@@ -1,0 +1,59 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace iv {
+
+struct PlanPage {
+    uint64_t fileBytes = 0;
+    uint64_t decodedBytes = 0; // 展開後の大きさ。0 なら未確認
+    bool notDownloaded = false; // 読むとダウンロードが始まる
+};
+
+struct PlanFolder {
+    std::vector<PlanPage> pages;
+    size_t representative = 0;
+};
+
+struct PlanBudget {
+    uint64_t representative = 0; // 展開済み: 代表画像
+    uint64_t current = 0;        // 展開済み: 表示中のフォルダー
+    uint64_t file = 0;           // 元ファイル
+};
+
+// 上限を 1 : 1 : 1.5 : 0.5(その他)で分ける(docs/spec.md 6.2)。
+PlanBudget SplitBudget(uint64_t limit);
+
+struct PlanPosition {
+    size_t folder = 0;
+    size_t page = 0;
+    int direction = 1;   // 直前のめくり方向
+    bool settled = true; // めくりが止まっている
+};
+
+struct PlanItem {
+    size_t folder = 0;
+    size_t page = 0;
+    bool decode = false;   // 展開済みを保持する
+    bool keepFile = false; // 元ファイルを保持する
+    bool reduced = false;  // 縦横を半分にして展開する
+    bool operator==(const PlanItem&) const = default;
+};
+
+struct Plan {
+    std::vector<PlanItem> items; // 優先順。表示中のページが必ず先頭
+    bool reduced = false;        // 枠が足りず、画質を下げている
+};
+
+// 小さな画像が大量にあるフォルダーで、計画と実行が重くならないようにする。
+inline constexpr size_t kMaxPlanItems = 4000;
+
+// docs/spec.md 6.3 の優先順位で、枠に収まる対象を並べる。枠が少ないときは docs/behavior.md 4.2.1 に従う。
+// unknownBytes は、展開後の大きさが未確認のページに使う見積もり。
+// keepReduced は、前の計画で画質を下げ、まだめくりが止まっていないとき true。
+Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& position, uint64_t unknownBytes,
+               const PlanBudget& budget, bool keepReduced = false);
+
+} // namespace iv
