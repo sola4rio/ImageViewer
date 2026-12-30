@@ -149,3 +149,40 @@ TEST(PlanStaysSmallForHugeFolders)
     const Plan plan = BuildPlan({PlanFolder{std::vector<PlanPage>(100000, PlanPage{600, 12288})}}, {0, 50000}, kPage, kPlenty);
     CHECK_EQ(plan.items.size(), kMaxPlanItems);
 }
+
+TEST(FolderWithoutPagesPlansRepresentatives)
+{
+    // 読み込み中やエラーのフォルダーを表示している間も、隣へすぐ移れるようにする
+    std::vector<PlanFolder> folders(4, Folder(6));
+    folders[1] = Folder(0);
+    folders[2].representative = 3;
+    const Plan plan = BuildPlan(folders, {1, 0, 1}, kPage, kPlenty);
+    CHECK(!plan.hasCurrent);
+    CHECK(Pages(plan, 3) == (std::vector<size_t>{3, 0, 0}));
+    CHECK(Decodes(plan, 3, 2) && Decodes(plan, 0, 0) && Decodes(plan, 0, 3));
+    CHECK(BuildPlan({Folder(3)}, {0, 0}, kPage, kPlenty).hasCurrent);
+}
+
+TEST(ListPlanStartsWithVisibleTiles)
+{
+    std::vector<PlanFolder> folders(10, Folder(6));
+    folders[5].representative = 2;
+    const Plan plan = BuildListPlan(folders, {4, 3, 5}, kPage, kPlenty);
+    CHECK(!plan.hasCurrent);
+    const std::vector<std::pair<size_t, size_t>> expected{{4, 0}, {5, 2}, {6, 0}, {5, 3}, {5, 1}, {5, 4}, {5, 0}, {7, 0}, {3, 0}};
+    CHECK(plan.items.size() >= expected.size());
+    for (size_t i = 0; i < std::min(expected.size(), plan.items.size()); ++i)
+        CHECK(plan.items[i].folder == expected[i].first && plan.items[i].page == expected[i].second);
+    for (size_t folder = 0; folder < 10; ++folder) CHECK(Decodes(plan, folders[folder].representative, folder));
+}
+
+TEST(ListPlanEdges)
+{
+    CHECK(BuildListPlan({}, {}, kPage, kPlenty).items.empty());
+    CHECK(BuildListPlan({Folder(0), Folder(0)}, {0, 2, 1}, kPage, kPlenty).items.empty());
+    CHECK_EQ(BuildListPlan({Folder(1)}, {5, 9, 7}, kPage, kPlenty).items.size(), 1u);
+    // 枠が2枚分なら、見えている2件だけを展開する
+    const Plan tight = BuildListPlan(std::vector<PlanFolder>(9, Folder(3)), {3, 2, 3}, kPage, {kPage, kPage, 100 * kMb});
+    CHECK_EQ(std::ranges::count_if(tight.items, &PlanItem::decode), 2);
+    CHECK(Decodes(tight, 0, 3) && Decodes(tight, 0, 4));
+}

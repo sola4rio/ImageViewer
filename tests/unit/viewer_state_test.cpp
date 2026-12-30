@@ -110,3 +110,21 @@ TEST(DirectionFollowsLastMove)
     CHECK(s.FinishOpen(s.BeginOpen("C:\\b"), LoadError::None, Pages({"1.jpg"})));
     CHECK_EQ(s.Direction(), 1);
 }
+TEST(OpenStartsAtGivenPage)
+{
+    ViewerState s;
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\a"), LoadError::None, Pages({"1.jpg", "2.jpg", "3.jpg"}), 2));
+    CHECK_EQ(s.PageName(), "3.jpg");
+    CHECK_EQ(s.Direction(), 1);
+    CHECK(s.FinishOpen(s.BeginOpen("C:\\b"), LoadError::None, Pages({"1.jpg"}), 9)); // 範囲外なら最初
+    CHECK_EQ(s.PageName(), "1.jpg");
+}
+
+TEST(CloseReturnsToWelcome)
+{
+    ViewerState s = Opened({"1.jpg"});
+    const uint64_t page = s.BeginPage();
+    s.Close();
+    CHECK(s.CurrentScreen() == Screen::Welcome && s.PageName().empty() && s.Position().Count() == 0);
+    CHECK(!s.FinishPage(page, LoadError::None));
+}

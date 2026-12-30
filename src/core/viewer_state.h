@@ -16,8 +16,10 @@ class ViewerState {
 public:
     // 別のフォルダーを開き始める。戻り値は要求の番号
     uint64_t BeginOpen(std::string folder);
-    // 受け付けたら true。古い要求の結果なら false
-    bool FinishOpen(uint64_t request, LoadError error, PageList pages);
+    // start のページから始める。受け付けたら true。古い要求の結果なら false
+    bool FinishOpen(uint64_t request, LoadError error, PageList pages, size_t start = 0);
+    // 何も開いていない状態に戻す
+    void Close();
 
     bool MoveBy(int64_t delta);
     bool MoveToFirst();

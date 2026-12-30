@@ -14,7 +14,7 @@ uint64_t ViewerState::BeginOpen(std::string folder)
     return openRequest_ = ++lastRequest_;
 }
 
-bool ViewerState::FinishOpen(uint64_t request, LoadError error, PageList pages)
+bool ViewerState::FinishOpen(uint64_t request, LoadError error, PageList pages, size_t start)
 {
     if (request == 0 || request != openRequest_) return false;
     openRequest_ = 0;
@@ -25,8 +25,15 @@ bool ViewerState::FinishOpen(uint64_t request, LoadError error, PageList pages)
         return true;
     }
     pages_ = std::move(pages);
-    navigator_.Reset(pages_->size());
+    navigator_.Reset(pages_->size(), start);
     return true;
+}
+
+void ViewerState::Close()
+{
+    const uint64_t last = lastRequest_; // 番号は使い回さない
+    *this = {};
+    lastRequest_ = last;
 }
 
 bool ViewerState::MoveBy(int64_t delta) {

@@ -2,9 +2,9 @@
 
 namespace iv {
 
-void Navigator::Reset(size_t count)
+void Navigator::Reset(size_t count, size_t index)
 {
-    index_ = 0;
+    index_ = index < count ? index : 0;
     count_ = count;
 }
 
