@@ -1,0 +1,60 @@
+#pragma code_page(65001)
+#include <winresrc.h>
+
+#include "resource.h"
+#include "version.h"
+
+LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
+
+STRINGTABLE
+BEGIN
+    IDS_APP_NAME "ImageViewer"
+    IDS_OPEN "開く"
+    IDS_PREVIOUS "前へ"
+    IDS_NEXT "次へ"
+    IDS_FULLSCREEN "全画面"
+    IDS_EXIT_FULLSCREEN "全画面を解除"
+    IDS_WELCOME "「開く」を押すか、フォルダーをここにドラッグしてください"
+    IDS_LOADING "読み込み中"
+    IDS_OPEN_FAILED "フォルダーの選択画面を開けませんでした"
+    IDS_START_FAILED "ImageViewer を起動できませんでした"
+    IDS_ERROR_AUTHENTICATION "保存場所にサインインできません"
+    IDS_ERROR_UNREACHABLE "保存場所に接続できません。ネットワークを確認してください"
+    IDS_ERROR_DRIVE_MISSING "ドライブが見つかりません。接続を確認してください"
+    IDS_ERROR_DOWNLOAD "ファイルをダウンロードできません。同期の状態を確認してください"
+    IDS_ERROR_ACCESS_DENIED "このフォルダーを開く権限がありません"
+    IDS_ERROR_FOLDER_NOT_FOUND "フォルダーが見つかりません。移動または削除された可能性があります"
+    IDS_ERROR_FILE_NOT_FOUND "画像が見つかりません。移動または削除された可能性があります"
+    IDS_ERROR_IN_USE "ほかのアプリが使用中のため開けません"
+    IDS_ERROR_READ_FAILED "読み取り中に問題が発生しました"
+    IDS_ERROR_NOT_FOLDER "フォルダーではありません。画像の入ったフォルダーを指定してください"
+    IDS_ERROR_NO_IMAGES "表示できる画像がありません"
+    IDS_ERROR_BAD_IMAGE "画像を開けません"
+    IDS_ERROR_TOO_LARGE "画像が大きすぎるため開けません"
+    IDS_ERROR_OUT_OF_MEMORY "メモリが足りないため表示できません"
+END
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION IV_VERSION_NUMBERS
+PRODUCTVERSION IV_VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041104B0"
+        BEGIN
+            VALUE "FileDescription", "ImageViewer"
+            VALUE "FileVersion", IV_VERSION_TEXT
+            VALUE "InternalName", "ImageViewer"
+            VALUE "OriginalFilename", "ImageViewer.exe"
+            VALUE "ProductName", "ImageViewer"
+            VALUE "ProductVersion", IV_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x411, 1200
+    END
+END

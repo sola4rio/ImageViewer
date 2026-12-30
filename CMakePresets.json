@@ -26,7 +26,14 @@
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug", "configuration": "Debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release", "configuration": "Release" },
-    { "name": "asan", "inherits": "base", "configurePreset": "asan", "configuration": "Release" }
+    { "name": "asan", "inherits": "base", "configurePreset": "asan", "configuration": "Release" },
+    {
+      "name": "ui-debug", "configurePreset": "debug", "configuration": "Debug",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "label": "^ui$" } },
+      "execution": { "noTestsAction": "error", "timeout": 60 }
+    },
+    { "name": "ui-asan", "inherits": "ui-debug", "configurePreset": "asan", "configuration": "Release" }
   ],
   "workflowPresets": [
     { "name": "debug", "steps": [

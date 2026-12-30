@@ -18,3 +18,23 @@ add_library(iv_platform STATIC
     platform/page_loader.cpp platform/page_loader.h
     platform/win_error.cpp platform/win_error.h)
 target_link_libraries(iv_platform PUBLIC iv_core windowscodecs ole32 shlwapi)
+
+configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
+add_library(iv_ui STATIC
+    ui/bottom_bar.cpp ui/bottom_bar.h
+    ui/image_view.cpp ui/image_view.h
+    ui/main_window.cpp ui/main_window.h
+    ui/resource.h
+    ui/window.h)
+target_link_libraries(iv_ui PUBLIC iv_platform comctl32 d2d1 d3d11 dwrite dxgi gdi32 shell32 user32)
+
+# 文字列とマニフェストは、実行ファイルごとに組み込む。
+set(IV_UI_RESOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/app.rc ${CMAKE_CURRENT_SOURCE_DIR}/ui/app.manifest CACHE INTERNAL "")
+set(IV_UI_RESOURCE_DIRS
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui ${CMAKE_CURRENT_BINARY_DIR}/generated CACHE INTERNAL "")
+
+add_executable(ImageViewer WIN32 ui/main.cpp ${IV_UI_RESOURCES})
+target_include_directories(ImageViewer PRIVATE ${IV_UI_RESOURCE_DIRS})
+target_link_libraries(ImageViewer PRIVATE iv_ui)
+iv_asan_runtime(ImageViewer)

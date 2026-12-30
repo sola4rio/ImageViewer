@@ -25,4 +25,16 @@ iv_add_tests(unit
 
 iv_add_tests(integration
     SOURCES integration/main.cpp integration/folder_test.cpp integration/decoder_test.cpp integration/loader_test.cpp
-    LIBRARIES iv_platform advapi32)
+            integration/version_test.cpp
+    LIBRARIES iv_platform advapi32 version)
+target_compile_definitions(integration PRIVATE IV_APP_PATH=L"$<TARGET_FILE:ImageViewer>" IV_PROJECT_VERSION="${PROJECT_VERSION}")
+add_dependencies(integration ImageViewer)
+
+# ログイン中のデスクトップが必要なので、通常のワークフローから外す。`ctest --preset ui-debug` で実行する。
+iv_add_tests(ui LABEL ui
+    SOURCES ui/main.cpp ui/app_test.cpp
+    LIBRARIES iv_ui oleaut32)
+target_sources(ui PRIVATE ${IV_UI_RESOURCES} support/app_driver.h)
+target_include_directories(ui PRIVATE ${IV_UI_RESOURCE_DIRS})
+target_compile_definitions(ui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:IV_APP_PATH=L"$<TARGET_FILE:ImageViewer>">)
+add_dependencies(ui ImageViewer)
