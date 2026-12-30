@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -651,7 +652,9 @@ void Folders(const std::vector<std::wstring>& folders)
         }
         toList();
         for (int i = 0; i < 30; ++i) { // 半分のフォルダーを選んで、まとめて動かす
-            for (size_t f = 0; f < folders.size() / 2; ++f) ListView_SetItemState(tiles.List(), static_cast<int>(f + i % 2), LVIS_SELECTED, LVIS_SELECTED);
+            std::vector<size_t> half(folders.size() / 2);
+            std::iota(half.begin(), half.end(), static_cast<size_t>(i % 2));
+            tiles.Select(half, half.front());
             inList(group, [&] { window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, WPARAM(i % 2 ? VK_LEFT : VK_RIGHT), 1 << 29}); });
         }
         PostMessageW(tiles.List(), WM_KEYDOWN, VK_HOME, 1);
