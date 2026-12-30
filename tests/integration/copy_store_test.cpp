@@ -273,8 +273,8 @@ TEST(CopyInUseIsRemovedLater)
         const UniqueHandle lock(CreateFileW((IndexFile(temp.Path()).parent_path() / L"1.img").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
         CHECK(static_cast<bool>(lock));
         *clock.now += 30 * kDay;
-        CHECK(WaitUntil([&] { return store.Count() == 1; }));
-        CHECK(Has(store, kNas, Page(1)));
+        // 消せない1枚目も、試す間だけ外れる。数だけを待つと、その途中を見ることがある
+        CHECK(WaitUntil([&] { return store.Count() == 1 && !Has(store, kNas, Page(2)) && Has(store, kNas, Page(1)); }));
     }
     CHECK(WaitUntil([&] { return store.Count() == 0 && Files(temp.Path()).empty(); }));
 }
