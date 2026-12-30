@@ -7,6 +7,7 @@ $work = Join-Path $Root 'testdata\stress'
 Start-Report 'stress'
 foreach ($count in $Counts) { Invoke-Step "folder with $count images" $perf @('large', $work, "$count") }
 Invoke-Step '1000 folders' $perf @('manyfolders', $work, '1000')
+Invoke-Step '1000 folders: reload, unresponsive location' $perf @('reload', (Join-Path $work 'folders1000'), '1000')
 $images = Join-Path $Root 'testdata\jpg\folder1'
 foreach ($mb in 300, 450, 600) { Invoke-Step "process limited to $mb MB" $perf @('memory', $images, "$mb") }
 Invoke-Step 'huge images' $perf @('huge', $work)

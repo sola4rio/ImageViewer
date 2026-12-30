@@ -189,7 +189,8 @@ struct Preloader::Session {
             if (eligible) {
                 // 元ファイルだけで枠が埋まって展開できなくならないよう、展開の分も空いてから読む。
                 const uint64_t need = work == Work::Decode ? DecodeBytes(e) : promised + ref.Info().bytes + (e.wantDecode ? DecodeBytes(e) : 0);
-                if (current || meter->Used() + need <= limit) return ref;
+                // 表示中のページは上限の例外。ただし、手放した分の解放が済むまで待ち、超過が何枚も重ならないようにする。
+                if (meter->Used() + need <= limit || (current && garbage.empty() && !reaping)) return ref;
                 waitingForRoom = true; // 解放が進めば始められる。後ろの小さいものに先を越させない
                 if (work == Work::Decode && decoding == 0 && garbage.empty() && !reaping) MakeRoom(i);
                 return std::nullopt;
@@ -645,11 +646,12 @@ void Preloader::RetryFolder(uint64_t id)
         const std::scoped_lock lock(session_->mutex);
         const std::shared_ptr<Session::Folder> folder = session_->FindFolder(id);
         if (!folder) return;
+        bool failed = std::exchange(folder->connection->error, LoadError::None) != LoadError::None;
         for (Session::Entry& e : *folder->entries) {
-            e.error = LoadError::None;
+            failed |= std::exchange(e.error, LoadError::None) != LoadError::None;
             e.memoryFailures = 0;
         }
-        folder->connection->error = LoadError::None;
+        if (!failed) return; // 多数のフォルダーを続けて確かめるとき、そのたびにスレッドを起こさない
         session_->firstPending = 0;
     }
     session_->wake.notify_all();

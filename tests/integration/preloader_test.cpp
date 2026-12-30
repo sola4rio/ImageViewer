@@ -478,6 +478,29 @@ TEST(LimitIsSharedByFolders)
     CHECK(WaitUntil([&] { return p.UsedBytes() == 0 && p.Idle(); }));
 }
 
+// 解放に時間がかかっている間に次々とページを変えると、上限の例外が何枚分も重なっていた
+TEST(CurrentPagesDoNotPileUpOverLimit)
+{
+    constexpr Size kLarge{5600, 5600};
+    constexpr uint64_t kBytes = 5600ull * 5600 * 4;
+    auto f = Fake();
+    f.measure = [](std::span<const uint8_t>) { return Size{5600, 5600}; };
+    f.decode = [](std::span<const uint8_t> file, Size target) {
+        Image image;
+        image.size = image.sourceSize = target;
+        image.pixels = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(image.ByteCount()));
+        if (file[0] == 0) std::fill_n(image.pixels.get(), image.ByteCount(), uint8_t{1}); // 最初の1枚だけ、解放に時間がかかる
+        return image;
+    };
+    Single p(kIgnore, f, 2);
+    p.SetFolder(L"C:\\x", Pages(10), 1);
+    for (size_t page = 0; page < 10; ++page) {
+        p.SetPlan(Items({page}), kLarge, kBytes);
+        CHECK(WaitUntil([&] { return p.Find(page) != nullptr; }));
+    }
+    CHECK(p.PeakBytes() <= 2 * kBytes + kFile);
+}
+
 TEST(RapidFolderChangesAreSafe)
 {
     Preloader p(kIgnore, Fake(), 8);
