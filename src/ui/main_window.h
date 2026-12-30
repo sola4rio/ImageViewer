@@ -22,6 +22,7 @@
 #include "ui/history_dialog.h"
 #include "ui/image_view.h"
 #include "ui/notice_bar.h"
+#include "ui/ratings_dialog.h"
 #include "ui/settings_dialog.h"
 #include "ui/window.h"
 
@@ -53,6 +54,7 @@ public:
         std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory = ShowHistory;
         std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
         std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
+        std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -74,6 +76,10 @@ public:
     void OpenHistory();
     // 一覧の並び順を変える。一覧モードでだけ働く
     void SetOrder(FolderOrder order);
+    // 表示中か、一覧で選んだすべてのフォルダーに評価を付ける。0 なら消す
+    void Rate(int rating);
+    // 一覧を、評価で絞り込む。空なら解除する
+    void SetFilter(RatingSet filter);
 
     NoticeBar& Notices() { return *notice_; }
     ImageView& View() { return *view_; }
@@ -164,6 +170,14 @@ private:
     void OnForgotten(bool viewing);
     void ExpireHistory();
     void ArrangeFolders();
+    void RearrangeTiles();
+    void ClearFilter();
+    size_t AddFolder(const std::string& path, const std::string& lastViewed = {});
+    size_t TileOf(uint64_t id) const;
+    void ChooseFilter();
+    void AddRated();
+    UniqueMenu MakeRateMenu(const std::vector<size_t>& indices) const;
+    void UpdateTitle();
     void ShowOrderMenu();
     UniqueMenu MakeOrderMenu() const;
     void OnContextMenu(HWND from, LPARAM position);
@@ -227,13 +241,15 @@ private:
     bool forgotten_ = false; // 閲覧中に履歴から消した。開き直すまで「見た」と数えない
     bool recordsChanged_ = false; // まだ保存していない
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now(), nextExpiry_{}; // 期限の過ぎた履歴を、次に消す時刻
-    bool orderLocked_ = false; // 手動の順でないので並べ替えられないと、知らせている
+    bool orderLocked_ = false; // 並べ替えられない理由を、知らせている
     uint64_t defaultMemory_ = 0;
     std::wstring defaultCopyFolder_; // 複製しないときは空
     std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
     std::function<bool(HWND)> confirmExit_;
     std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory_;
     std::function<bool(HWND, size_t)> confirmClear_, confirmRemove_;
+    std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings_;
+    RatingSet filter_; // 空なら絞り込んでいない。保存しない
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;

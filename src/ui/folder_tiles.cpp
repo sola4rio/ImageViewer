@@ -138,7 +138,7 @@ void FolderTiles::Reset(size_t count, size_t selected, bool keep)
             for (const size_t index : SelectedAll())
                 if (index < ids_.size()) chosen.push_back(ids_[index]);
         std::ranges::sort(chosen);
-        for (size_t i = 0; chosen.size() > 1 && i < count_; ++i)
+        for (size_t i = 0; !chosen.empty() && i < count_; ++i)
             if (std::ranges::binary_search(chosen, ids[i])) kept.push_back(i);
         ids_ = std::move(ids);
     } catch (const std::bad_alloc&) { // 件数は必ず合わせる。複数の選択はあきらめる
@@ -299,7 +299,9 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
         std::wstring text;
         if (valid(item.iItem)) {
             const Tile tile = handler_.tile(static_cast<size_t>(item.iItem));
-            text = tile.message.empty() ? tile.name : tile.name + L" (" + tile.message + L")"; // 読み上げで状態も伝える
+            text = tile.name; // 読み上げで、評価と状態も伝える
+            if (tile.rating) text += L" (" + FormatText(IDS_RATED, {std::to_wstring(tile.rating)}) + L")";
+            if (!tile.message.empty()) text += L" (" + tile.message + L")";
         }
         wcsncpy_s(item.pszText, static_cast<size_t>(item.cchTextMax), text.c_str(), _TRUNCATE);
         return 0;
@@ -386,19 +388,20 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, selected ? palette.selectedText : palette.text);
     const RECT button = tile.action.empty() ? RECT{} : ButtonRect(index);
+    const auto drawBadge = [&](const std::wstring& mark, bool atLeft) {
+        const int size = ScaleForDpi(kBadgeSize, GetDpiForWindow(hwnd_));
+        SIZE text{};
+        GetTextExtentPoint32W(dc, mark.c_str(), static_cast<int>(mark.size()), &text);
+        const LONG width = std::max<LONG>(size, text.cx + size / 2), left = atLeft ? area.left : area.right - width;
+        RECT badge{left, area.top, left + width, area.top + size};
+        Fill(dc, badge, palette.button);
+        SetTextColor(dc, palette.buttonText);
+        DrawTextW(dc, mark.c_str(), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SetTextColor(dc, selected ? palette.selectedText : palette.text);
+    };
     if (tile.picture) {
         DrawPicture(dc, area, *tile.picture);
-        if (!tile.message.empty()) { // 前の内容を表示している
-            const std::wstring& mark = tile.badge;
-            const int size = ScaleForDpi(kBadgeSize, GetDpiForWindow(hwnd_));
-            SIZE text{};
-            GetTextExtentPoint32W(dc, mark.c_str(), static_cast<int>(mark.size()), &text);
-            RECT badge{area.right - std::max<LONG>(size, text.cx + size / 2), area.top, area.right, area.top + size};
-            Fill(dc, badge, palette.button);
-            SetTextColor(dc, palette.buttonText);
-            DrawTextW(dc, mark.c_str(), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            SetTextColor(dc, selected ? palette.selectedText : palette.text);
-        }
+        if (!tile.message.empty()) drawBadge(tile.badge, false); // 前の内容を表示している
     } else if (!tile.message.empty()) {
         // 複数行の文字は、高さを測ってから上下の中央に置く。
         RECT room = area;
@@ -408,6 +411,12 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
         RECT place = room;
         place.top += std::max(0L, (room.bottom - room.top - (text.bottom - text.top)) / 2);
         DrawTextW(dc, tile.message.c_str(), -1, &place, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    if (tile.rating) {
+        const std::wstring star = LoadText(IDS_STAR);
+        std::wstring stars;
+        for (int i = 0; i < tile.rating; ++i) stars += star;
+        drawBadge(stars, true);
     }
     if (!IsRectEmpty(&button)) {
         RECT face = button;

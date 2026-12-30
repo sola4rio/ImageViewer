@@ -20,7 +20,7 @@ struct Button {
     int command;
     UINT text;
 };
-constexpr Button kButtons[] = {{IDC_RELOAD, IDS_RELOAD}, {IDC_SIGN_IN, IDS_SIGN_IN}, {IDC_CANCEL_LOADING, IDS_CANCEL_LOADING}, {IDC_SETTINGS, IDS_SETTINGS}};
+constexpr Button kButtons[] = {{IDC_RELOAD, IDS_RELOAD}, {IDC_SIGN_IN, IDS_SIGN_IN}, {IDC_CANCEL_LOADING, IDS_CANCEL_LOADING}, {IDC_SETTINGS, IDS_SETTINGS}, {IDC_CLEAR_FILTER, IDS_CLEAR_FILTER}};
 
 } // namespace
 

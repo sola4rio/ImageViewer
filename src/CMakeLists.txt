@@ -14,6 +14,7 @@ add_library(iv_core STATIC
     core/notice.cpp core/notice.h
     core/page_list.cpp core/page_list.h
     core/preload_plan.cpp core/preload_plan.h
+    core/rating.h
     core/reload_queue.cpp core/reload_queue.h
     core/saved_state.cpp core/saved_state.h
     core/settings.cpp core/settings.h
@@ -55,6 +56,7 @@ add_library(iv_ui STATIC
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
     ui/notice_bar.cpp ui/notice_bar.h
+    ui/ratings_dialog.cpp ui/ratings_dialog.h
     ui/resource.h
     ui/settings_dialog.cpp ui/settings_dialog.h
     ui/theme.h

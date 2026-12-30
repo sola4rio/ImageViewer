@@ -2498,12 +2498,12 @@ TEST(ViewMenuFollowsState)
     const Album album(2);
     Local app;
     const HWND view = app.window.View().Handle();
-    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"並べ替え", L"(すべて再読み込み\tCtrl+F5)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
+    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"(絞り込み...)", L"(すべて再読み込み\tCtrl+F5)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
     app.window.OpenFolder(album.root.Path().wstring());
     CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
     CHECK(MenuItemsByKey(app.window, view) ==
           Lines({L"(前のページ\t←)", L"次のページ\t→", L"(先頭のページ\tHome)", L"末尾のページ\tEnd", L"(前のフォルダー\t↑)", L"次のフォルダー\t↓",
-                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"小さい画像を引き伸ばす", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"小さい画像を引き伸ばす", L"評価", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
     const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
     command(IDC_LAST);
     CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
@@ -2517,7 +2517,7 @@ TEST(ViewMenuFollowsState)
     const Lines items = MenuItemsByClick(app.window, view, {10, 10});
     command(IDC_FULLSCREEN);
     CHECK(items == Lines({L"前のページ\t←", L"(次のページ\t→)", L"先頭のページ\tHome", L"(末尾のページ\tEnd)", L"前のフォルダー\t↑", L"(次のフォルダー\t↓)",
-                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"小さい画像を引き伸ばす", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"小さい画像を引き伸ばす", L"評価", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
     command(IDC_FIRST);
     CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
     command(IDC_PREVIOUS_FOLDER);
@@ -2538,8 +2538,8 @@ TEST(TileMenuCoversSelection)
         const RECT cell = tiles.CellRect(index);
         return POINT{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
     };
-    const Lines one{L"開く\tEnter", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"再読み込み\tF5", L"一覧から外す\tDelete"},
-        blank{L"フォルダーを開く...", L"並べ替え", L"すべて再読み込み\tCtrl+F5", L"全画面\tF11", L"設定...\tCtrl+,"};
+    const Lines one{L"開く\tEnter", L"評価", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"再読み込み\tF5", L"一覧から外す\tDelete"},
+        blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"全画面\tF11", L"設定...\tCtrl+,"};
     Choose(tiles, {1, 2});
     CHECK(MenuItemsByClick(app.window, tiles.List(), at(1)) == several);
     CHECK(tiles.SelectedAll() == Indices({1, 2})); // 選択中のタイルなら、すべてが対象
@@ -2616,4 +2616,313 @@ TEST(SmallImagesAreStretchedPerFolder)
     CHECK(app.window.View().ZoomState().Stretch());
     SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
     CHECK(!app.window.View().ZoomState().Stretch());
+}
+
+namespace {
+
+// キーを押し、処理が終わるまで待つ
+void Press(Local& app, WPARAM key)
+{
+    app.Key(key);
+    app.Until([] { return true; });
+}
+
+int RatingOf(const iv::MainWindow& window, const std::wstring& path) { return window.Records().Rating(iv::PathKey(iv::ToUtf8(path))); }
+
+iv::RatingSet Ratings(std::initializer_list<int> ratings)
+{
+    iv::RatingSet set;
+    for (const int rating : ratings) set.Add(rating);
+    return set;
+}
+
+// 見えているタイルの名前。リストの件数とも合っていること
+std::wstring ShownNames(iv::MainWindow& window)
+{
+    std::wstring names;
+    CHECK_EQ(static_cast<size_t>(ListView_GetItemCount(window.Tiles().List())), window.Folders().Shown());
+    for (size_t i = 0; i < window.Folders().Shown(); ++i) {
+        const std::wstring path = iv::ToWide(window.Folders().At(i).path);
+        names += path.substr(path.rfind(L'\\') + 1) + L" ";
+    }
+    return names;
+}
+
+std::wstring TileText(iv::MainWindow& window, int index)
+{
+    wchar_t text[600]{};
+    ListView_GetItemText(window.Tiles().List(), index, 0, text, 600);
+    return text;
+}
+
+std::wstring Title(const iv::MainWindow& window)
+{
+    wchar_t text[600]{};
+    GetWindowTextW(window.Handle(), text, 600);
+    return text;
+}
+
+// 1〜count のフォルダーを開いて、一覧を出す
+void ListFolders(Local& app, const Album& album, size_t count)
+{
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == count && app.Shows("1.jpg") && app.window.Settled(); }));
+    app.window.ShowList();
+}
+
+} // namespace
+
+TEST(RatingsAreShownAndSaved)
+{
+    const TempFolder data;
+    const Album album(4);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        ListFolders(app, album, 4);
+        iv::FolderTiles& tiles = app.window.Tiles();
+        Choose(tiles, {});
+        Press(app, '5'); // 何も選んでいなければ、何もしない
+        CHECK_EQ(app.window.Records().Rated().size(), 0u);
+        Choose(tiles, {1, 2});
+        CHECK(app.Until([&] { // 前の記録を読み終えるまでは、変えない
+            Press(app, '3');
+            return RatingOf(app.window, album.Path(2)) == 3;
+        }));
+        CHECK(RatingOf(app.window, album.Path(3)) == 3 && RatingOf(app.window, album.Path(1)) == 0);
+        CHECK(tiles.SelectedAll() == Indices({1, 2}));
+        CHECK(app.Until([&] { return TileText(app.window, 1) == L"2 (評価3)" && TileText(app.window, 0) == L"1"; }));
+        Choose(tiles, {2});
+        Press(app, '0');
+        CHECK(RatingOf(app.window, album.Path(3)) == 0 && TileText(app.window, 2) == L"3");
+        Press(app, VK_RETURN);
+        CHECK(app.Until([&] { return app.Shows("1.jpg") && Title(app.window) == L"3 - ImageViewer"; }));
+        Press(app, VK_NUMPAD5);
+        CHECK(RatingOf(app.window, album.Path(3)) == 5 && Title(app.window) == L"3 ★★★★★ - ImageViewer");
+        SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RATE_NONE + 4, 0);
+        CHECK(RatingOf(app.window, album.Path(3)) == 4 && Title(app.window) == L"3 ★★★★ - ImageViewer");
+        app.window.ShowList();
+        app.window.RemoveFolder(1);
+        CHECK(app.Until([&] {
+            const std::string saved = FileText(data.Path() / L"records.txt");
+            return saved.find("\trating=3\n") != std::string::npos && saved.find("\trating=4\n") != std::string::npos;
+        }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3; }));
+    CHECK(RatingOf(app.window, album.Path(2)) == 3 && RatingOf(app.window, album.Path(3)) == 4); // 一覧から外しても、再起動しても残る
+}
+
+TEST(FilterLimitsListAndMoves)
+{
+    const Album album(6);
+    Local app;
+    ListFolders(app, album, 6);
+    iv::MainWindow& window = app.window;
+    iv::FolderTiles& tiles = window.Tiles();
+    const auto rate = [&](const std::vector<int>& indices, WPARAM key) {
+        Choose(tiles, indices);
+        Press(app, key);
+    };
+    rate({1, 3}, '5');
+    rate({4}, '2');
+    Choose(tiles, {3});
+    window.SetFilter(Ratings({5, 2}));
+    CHECK(ShownNames(window) == L"2 4 5 " && tiles.SelectedAll() == Indices({1})); // 選んでいたものが見えていれば、そのまま
+    CHECK(NoticeLine(window) == L"評価で絞り込み中: ★5、★2" && NoticeButton(window, IDC_CLEAR_FILTER));
+
+    // 並べ替えは、絞り込んでいないときだけ
+    window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, VK_LEFT, 1 << 29});
+    CHECK(ShownNames(window) == L"2 4 5 ");
+    CHECK(NoticeLine(window) == L"並べ替えは、並び順が「手動」で、絞り込んでいないときに使えます");
+
+    // ↑/↓ は、見えているものだけを移る
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\5") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(window.State().Folder().ends_with("\\5"));
+    Press(app, '1'); // 閲覧中は、当てはまらなくなっても並びを変えない
+    Press(app, VK_UP);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\5") && app.Shows("1.jpg"); }));
+    window.ShowList();
+    CHECK(ShownNames(window) == L"2 4 " && tiles.SelectedAll() == Indices({0})); // 見えなくなったら、先頭
+
+    rate({0}, '0'); // 一覧では、すぐに隠して次のタイルを選ぶ
+    CHECK(ShownNames(window) == L"4 " && tiles.SelectedAll() == Indices({0}));
+    rate({0}, '0');
+    CHECK(ShownNames(window).empty() && window.Folders().Count() == 6);
+    CHECK(NoticeLine(window) == L"当てはまるフォルダーがありません" && NoticeButton(window, IDC_CLEAR_FILTER));
+    for (const WPARAM key : {WPARAM{VK_RETURN}, WPARAM{VK_DELETE}, WPARAM{VK_F5}, WPARAM{'3'}, WPARAM{VK_DOWN}}) Press(app, key); // 何も起きない
+    CHECK(window.ListShown() && window.Folders().Count() == 6 && window.Records().Rated().size() == 1);
+    SendMessageW(window.Handle(), WM_COMMAND, IDC_CLEAR_FILTER, 0);
+    CHECK(ShownNames(window) == L"1 2 3 4 5 6 " && NoticeLine(window).empty());
+
+    window.SetFilter(Ratings({0, 1}));
+    CHECK(ShownNames(window) == L"1 2 3 4 5 6 " && NoticeLine(window) == L"評価で絞り込み中: ★1、なし");
+    window.SetFilter(Ratings({1}));
+    CHECK(ShownNames(window) == L"5 ");
+    window.RemoveFolder(0);
+    CHECK(ShownNames(window).empty() && Names(window) == L"1 2 3 4 6 "); // 隠れているものは外れない
+}
+
+TEST(NewFolderEndsFilter)
+{
+    const Album album(4);
+    Local app;
+    app.window.OpenFolders({album.Path(1), album.Path(2)});
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg") && app.window.Settled(); }));
+    Press(app, '5');
+    app.window.ShowList();
+    app.window.SetFilter(Ratings({5}));
+    CHECK(ShownNames(app.window) == L"1 ");
+    app.window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK(ShownNames(app.window) == L"1 2 3 " && app.window.Tiles().Selected() == 2 && NoticeLine(app.window).empty());
+
+    app.window.SetFilter(Ratings({5}));
+    app.window.OpenFolder(album.Path(2)); // 登録済みで、隠れているもの
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK(ShownNames(app.window) == L"1 2 3 ");
+
+    app.window.RemoveFolder(0); // 評価 5 の 1
+    app.window.SetFilter(Ratings({5}));
+    CHECK(ShownNames(app.window).empty());
+    app.window.OpenFolder(album.Path(1)); // 当てはまるものなら、絞り込んだまま
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK(ShownNames(app.window) == L"1 ");
+}
+
+TEST(RatedFoldersAreAddedTogether)
+{
+    const Album album(5);
+    iv::MainWindow::Options options;
+    std::optional<iv::RatingSet> answer;
+    iv::RatingsContext asked;
+    options.viewDelay = std::chrono::milliseconds(0);
+    options.confirmRemove = [](HWND, size_t) { return true; };
+    options.chooseRatings = [&](HWND, const iv::RatingsContext& context) {
+        asked = context;
+        return answer;
+    };
+    Local app(options);
+    ListFolders(app, album, 5);
+    iv::FolderTiles& tiles = app.window.Tiles();
+    Choose(tiles, {0, 2, 3});
+    Press(app, '4');
+    Choose(tiles, {4});
+    Press(app, '1');
+    Choose(tiles, {2});
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
+    Press(app, VK_RIGHT);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    CHECK(app.Until([&] {
+        const iv::FolderRecord* record = app.window.Records().Find(iv::PathKey(iv::ToUtf8(album.Path(3))));
+        return record && record->viewedAt != 0;
+    }));
+    app.window.ShowList();
+    Choose(tiles, {1, 2, 3, 4});
+    Press(app, VK_DELETE);
+    CHECK(Names(app.window) == L"1 ");
+
+    const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    command(IDC_ADD_RATED); // 取り消したら、何も変わらない
+    CHECK(asked.adding && asked.counts == (std::array<size_t, 6>{0, 1, 0, 0, 2, 0}) && Names(app.window) == L"1 "); // 登録済みの 1 は数えない
+    answer = Ratings({4});
+    command(IDC_ADD_RATED);
+    CHECK(Names(app.window) == L"1 3 4 " && tiles.Selected() == 1);
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\3") && app.Shows("2.jpg"); })); // 最後に見た位置から
+    app.window.ShowList();
+    command(IDC_FILTER);
+    CHECK(!asked.adding && asked.counts == (std::array<size_t, 6>{0, 0, 0, 0, 3, 0}) && asked.chosen.Empty());
+    CHECK(ShownNames(app.window) == L"1 3 4 " && NoticeLine(app.window) == L"評価で絞り込み中: ★4");
+    answer = Ratings({1});
+    command(IDC_ADD_RATED); // 絞り込みに当てはまらなければ、解除して見せる
+    CHECK(ShownNames(app.window) == L"1 3 4 5 " && tiles.Selected() == 3 && NoticeLine(app.window).empty());
+}
+
+TEST(RatingsDialogWorksByKeyboard)
+{
+    const Album album(3);
+    Local app;
+    ListFolders(app, album, 3);
+    Choose(app.window.Tiles(), {1});
+    Press(app, '5');
+    UseDialog(app.window, [&](HWND dialog) {
+        const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
+        wchar_t text[100]{};
+        GetDlgItemTextW(dialog, IDC_RATINGS_5, text, 100);
+        CHECK(std::wstring(text) == L"★★★★★(&5) 1件");
+        GetDlgItemTextW(dialog, IDC_RATINGS_NONE, text, 100);
+        CHECK(std::wstring(text) == L"なし(&0) 2件");
+        for (const int id : {IDC_RATINGS_5, IDC_RATINGS_4, IDC_RATINGS_3, IDC_RATINGS_2, IDC_RATINGS_1, IDC_RATINGS_NONE, IDOK, IDCANCEL}) {
+            const HWND control = GetDlgItem(dialog, id);
+            CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; }));
+            PostMessageW(control, WM_KEYDOWN, VK_TAB, 1);
+        }
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_RATINGS_5); }));
+        PostMessageW(GetDlgItem(dialog, IDC_RATINGS_5), WM_KEYDOWN, VK_SPACE, 1);
+        PostMessageW(GetDlgItem(dialog, IDC_RATINGS_5), WM_KEYUP, VK_SPACE, 1);
+        CHECK(WaitUntil([&] { return IsDlgButtonChecked(dialog, IDC_RATINGS_5) == BST_CHECKED; }));
+        PostMessageW(GetDlgItem(dialog, IDC_RATINGS_5), WM_KEYDOWN, VK_RETURN, 1);
+    }, IDC_FILTER);
+    CHECK(ShownNames(app.window) == L"2 ");
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(IsDlgButtonChecked(dialog, IDC_RATINGS_5) == BST_CHECKED); // 今の絞り込みを示す
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    }, IDC_FILTER);
+    CHECK(ShownNames(app.window) == L"2 ");
+    app.window.RemoveFolder(0);
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(!IsWindowVisible(GetDlgItem(dialog, IDC_RATINGS_NONE)) && !Enabled(dialog, IDC_RATINGS_4) && Enabled(dialog, IDC_RATINGS_5) && !Enabled(dialog, IDOK));
+        Click(dialog, IDC_RATINGS_5);
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDOK); }));
+        Click(dialog, IDOK);
+    }, IDC_ADD_RATED);
+    CHECK(Names(app.window) == L"2 1 3 " && ShownNames(app.window) == L"2 ");
+}
+
+TEST(AllocationFailureInFilterIsRecovered)
+{
+    const Album album(4);
+    Local app;
+    ListFolders(app, album, 4);
+    iv::FolderTiles& tiles = app.window.Tiles();
+    int injected = 0;
+    const auto failing = [&](int after, int command) {
+        g_allocationsUntilFailure = after;
+        SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(command), 0);
+        injected += g_allocationsUntilFailure < 0;
+        g_allocationsUntilFailure = -1;
+    };
+    for (int i = 0; i < 40; ++i) {
+        app.window.SetFilter({});
+        CHECK(app.Until([&] { return ShownNames(app.window) == L"1 2 3 4 "; }));
+        Choose(tiles, {0, 1});
+        Press(app, '0');
+        app.window.SetFilter(Ratings({0}));
+        Choose(tiles, {0, 1});
+        failing(i, IDC_RATE_5); // 評価を付けて隠す途中で止まる
+        CHECK(app.Until([&] {
+            const size_t shown = 4 - app.window.Records().Rated().size();
+            return app.window.Folders().Shown() == shown && static_cast<size_t>(ListView_GetItemCount(tiles.List())) == shown;
+        }));
+        failing(i, IDC_CLEAR_FILTER);
+        CHECK(app.Until([&] { return static_cast<size_t>(ListView_GetItemCount(tiles.List())) == app.window.Folders().Shown(); }));
+        CHECK_EQ(app.window.Folders().Count(), 4u);
+    }
+    CHECK(injected > 20);
 }

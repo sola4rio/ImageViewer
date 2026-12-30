@@ -25,7 +25,7 @@ Invoke-Step 'startup with 30 folders and 10,000 records' $perf @('startup', $app
 Invoke-Step 'settings: open, apply' $perf @('settings', $app)
 Invoke-Step 'copies: flip while copying, reopen' $perf @('copies', $Images)
 Invoke-Step '30 folders: move, list, reorder' $perf @('folders', $parent, '30')
-Invoke-Step '30 folders, 10,000 records: sort' $perf @('sort', $parent, '30')
+Invoke-Step '30 folders, 10,000 records: sort, rate, filter' $perf @('sort', $parent, '30')
 Invoke-Step 'history: 30 entries' $perf @('history', $parent, '30', '30')
 Invoke-Step 'history: 10,000 entries' $perf @('history', $parent, '30', '10000')
 Invoke-Step '30 folders: reload, unresponsive location' $perf @('reload', $parent, '30')

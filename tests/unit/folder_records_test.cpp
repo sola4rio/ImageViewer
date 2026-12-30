@@ -43,7 +43,7 @@ TEST(MergeKeepsNewerRecord)
 TEST(RecordsRoundTrip)
 {
     const std::vector<FolderRecord> records{{"C:\\写真\\旅行", 1798675200, "10.jpg"}, {"\\\\nas\\a\tb\nc", 0, ""}, {"D:\\\\t", UINT64_MAX, "x\ty\\n"},
-                                            {"E:\\small", 5, "1.png", true}, {"F:\\", 0, "", true}};
+                                            {"E:\\small", 5, "1.png", true}, {"F:\\", 0, "", true}, {"G:\\", 0, "", false, 1}, {"H:\\", 7, "a", true, 5}};
     const ParsedRecords parsed = ParseRecords(FormatRecords(records));
     CHECK(parsed.status == StateStatus::Ok);
     CHECK(parsed.records == records);
@@ -76,7 +76,7 @@ TEST(ReadableRecordsSurviveDamage)
 TEST(NewerRecordsAreNotMisread)
 {
     std::string text = FormatRecords({{"C:\\a", 1, ""}});
-    text.replace(text.find(" 2\n"), 3, " 3\n");
+    text.replace(text.find(" 3\n"), 3, " 4\n");
     const ParsedRecords parsed = ParseRecords(text);
     CHECK(parsed.status == StateStatus::Newer && parsed.records.empty());
 }
@@ -88,6 +88,42 @@ TEST(RecordsOfFirstVersionAreRead)
     CHECK(parsed.records == (std::vector<FolderRecord>{{"C:\\a", 100, "1.jpg"}}));
     const ParsedRecords unknown = ParseRecords("ImageViewer-records 2\nfolder\tC:\\\\a\t100\t1.jpg\tother\nend\t1\n");
     CHECK(unknown.status == StateStatus::Damaged && unknown.records.empty());
+}
+
+TEST(RecordsOfSecondVersionAreRead)
+{
+    const ParsedRecords parsed = ParseRecords("ImageViewer-records 2\nfolder\tC:\\\\a\t100\t1.jpg\tstretch\nend\t1\n");
+    CHECK(parsed.status == StateStatus::Ok);
+    CHECK(parsed.records == (std::vector<FolderRecord>{{"C:\\a", 100, "1.jpg", true}}));
+    for (const std::string_view bad : {"0", "6", "-1", "", "x", "5 "}) { // 範囲外の評価は使わない
+        const ParsedRecords damaged = ParseRecords("ImageViewer-records 3\nfolder\tC:\\\\a\t100\t1.jpg\trating=" + std::string(bad) + "\nend\t1\n");
+        CHECK(damaged.status == StateStatus::Damaged && damaged.records.empty());
+    }
+}
+
+TEST(RatingsOutliveHistory)
+{
+    constexpr uint64_t kDay = 86400, kNow = 1000 * kDay;
+    FolderRecords records(Lower);
+    records.SetRating("C:\\B", 3);
+    records.SetViewed("C:\\A", kNow - 9 * kDay, "1.jpg");
+    records.SetRating("c:\\a", 5);
+    records.SetViewed("C:\\C", kNow - 9 * kDay, "1.jpg");
+    CHECK(records.Rating("c:\\a") == 5 && records.Rating("c:\\b") == 3 && records.Rating("c:\\c") == 0 && records.Rating("c:\\d") == 0);
+    const std::vector<FolderRecord> rated = records.Rated();
+    CHECK(rated.size() == 2 && rated[0].path == "C:\\A" && rated[0].lastViewed == "1.jpg" && rated[1].path == "C:\\B");
+    CHECK_EQ(records.RemoveExpired(kNow, 1, [](const std::string&) { return false; }), 2u);
+    CHECK(records.Rating("c:\\a") == 5 && records.ViewedAt("c:\\a") == 0 && records.Count() == 2);
+    records.Remove("c:\\a");
+    records.Clear();
+    CHECK(records.Rating("c:\\a") == 5 && records.Rating("c:\\b") == 3);
+    records.SetRating("C:\\A", 0);
+    CHECK_EQ(records.Rated().size(), 1u);
+
+    FolderRecords current(Lower);
+    current.SetViewed("a", 200, "new");
+    current.Merge({{"A", 100, "old", false, 4}, {"b", 100, "old", false, 2}});
+    CHECK(current.Rating("a") == 4 && current.Find("a")->lastViewed == "new" && current.Rating("b") == 2);
 }
 
 TEST(ChoicesOutliveHistory)

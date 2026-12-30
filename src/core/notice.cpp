@@ -16,13 +16,18 @@ Notice MakeNotice(const NoticeState& state)
         notice.signIn = state.pageError == LoadError::Authentication;
         return notice;
     }
+    notice.unfilter = state.list && state.filtered; // ほかの知らせを出している間も、解除できる
     if (state.reloading) {
         notice.text = state.progress.total > 1 ? NoticeText::Progress : NoticeText::Reloading;
         notice.cancel = true;
         return notice;
     }
+    if (state.list && state.noMatch) {
+        notice.text = NoticeText::NoMatch;
+        return notice;
+    }
     if (state.list && state.orderLocked) {
-        notice.text = NoticeText::OrderLocked;
+        notice.text = state.filtered ? NoticeText::FilterLocked : NoticeText::OrderLocked;
         return notice;
     }
     const LoadError reason = state.list ? (state.signInNeeded ? LoadError::Authentication : LoadError::None) : state.folderError;
@@ -39,6 +44,8 @@ Notice MakeNotice(const NoticeState& state)
             notice.settings = true;
         } else if (state.storage == StorageState::LowSpace) {
             notice.text = NoticeText::LowSpace;
+        } else if (notice.unfilter) {
+            notice.text = NoticeText::Filtered;
         }
         return notice;
     }
