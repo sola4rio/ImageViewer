@@ -1,4 +1,5 @@
 #include "app_driver.h"
+#include "core/copy_index.h"
 #include "core/utf8.h"
 #include "sample_image.h"
 #include "temp_folder.h"
@@ -1494,6 +1495,128 @@ TEST(CopyingCanBeTurnedOff)
     app.window.OpenFolders({nas.Paths(2)[1]});
     CHECK(app.Until([&] { return app.window.State().Position().Count() == 4 && app.window.Settled() && app.window.Copies()->Idle(); }));
     CHECK_EQ(app.window.Copies()->Count(), 3u); // 既にある分は残す
+}
+
+namespace {
+
+// 複製のあるフォルダーに、小さな複製を足して count 件にする
+void AddCopies(const TempFolder& data, uint64_t count)
+{
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(data.Path() / L"copies")) {
+        if (entry.path().filename() != L"index.txt") continue;
+        iv::CopyIndex index = iv::ParseIndex(FileText(entry.path())).index;
+        for (uint64_t number = 1000; index.copies.size() < count; ++number) {
+            const std::string name = std::to_string(number);
+            index.copies.push_back({number, name + ".jpg", 1, 1, 1, {}});
+            std::ofstream(entry.path().parent_path() / (name + ".img"), std::ios::binary) << "x";
+        }
+        std::ofstream(entry.path(), std::ios::binary) << iv::FormatIndex(index);
+        return;
+    }
+    CHECK(!"no index");
+}
+
+} // namespace
+
+TEST(CopiesAreClearedByKeyboard)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    std::atomic<int> asked = 0;
+    std::atomic<bool> answer = false;
+    options.confirmClearCopies = [&](HWND, const iv::CopyStore::Storage& used, size_t unreachable) { return CHECK(used.count == 3 && unreachable == 0), ++asked, answer.load(); };
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled() && app.window.Copies()->Idle() && app.window.Copies()->Count() == 3; }));
+    const iv::Settings before = app.window.CurrentSettings();
+    UseDialog(app.window, [&](HWND dialog) {
+        const HWND button = GetDlgItem(dialog, IDC_CLEAR_COPIES);
+        CHECK(ItemText(dialog, IDC_COPY_USAGE) == L"使用量 1 MB(3 ファイル)" && ItemText(dialog, IDC_CLEAR_COPIES) == L"複製をすべて削除(&L)...");
+        PostMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(GetDlgItem(dialog, IDC_SHRINK)), TRUE);
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_SHRINK); }));
+        PostMessageW(GetDlgItem(dialog, IDC_SHRINK), WM_KEYDOWN, VK_TAB, 1);
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == button && FocusRing(dialog, button) >= iv::ScaleForDpi(3, GetDpiForWindow(dialog)); }));
+        const auto press = [&] {
+            PostMessageW(button, WM_KEYDOWN, VK_SPACE, 1);
+            PostMessageW(button, WM_KEYUP, VK_SPACE, 1);
+        };
+        press();
+        CHECK(WaitUntil([&] { return asked == 1; }));
+        SendMessageW(dialog, WM_NULL, 0, 0);
+        CHECK(app.window.Copies()->Count() == 3 && !app.window.Copies()->Used().clearing); // 取り消した
+        answer = true;
+        press();
+        CHECK(WaitUntil([&] { return ItemText(dialog, IDC_COPY_USAGE) == L"使用量 0 MB(0 ファイル)" && ItemText(dialog, IDC_MESSAGE) == L"複製をすべて削除しました"; }));
+        CHECK(asked == 2 && !Enabled(dialog, IDC_CLEAR_COPIES) && Enabled(dialog, IDOK));
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_HISTORY_DAYS); })); // 使えなくなったボタンに、選択を残さない
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0); // 取り消しても、消したものは戻らない
+    });
+    CHECK(app.Shows("1.jpg") && app.window.CurrentSettings() == before && CopiedImages(data.Path() / L"copies") == 0);
+    app.Key(VK_F5); // 読み直しても、開き直すまでは複製しない
+    CHECK(app.Until([&] { return app.window.Settled() && app.window.Copies()->Idle(); }));
+    CHECK(app.window.Copies()->Count() == 0 && app.window.Folders().Count() == 1);
+}
+
+TEST(ClearingContinuesAfterSettingsClose)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    MakeCopies(nas, data, 1, 3);
+    AddCopies(data, 8000);
+    nas.state->folderError = nas.state->pageError = iv::LoadError::Unreachable; // 確かめて、消えたファイルの分を先に消すのを防ぐ
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    std::atomic<size_t> unreachable = 0;
+    options.confirmClearCopies = [&](HWND, const iv::CopyStore::Storage&, size_t count) { return unreachable = count, true; };
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Copies()->Count() == 8000 && app.window.Folders().Count() == 1 && app.window.Folders().At(0).error != iv::LoadError::None; }));
+    UseDialog(app.window, [&](HWND dialog) {
+        Click(dialog, IDC_COPY); // 複製をオフにしても、消せる
+        CHECK(Enabled(dialog, IDC_CLEAR_COPIES));
+        PostMessageW(GetDlgItem(dialog, IDC_CLEAR_COPIES), BM_CLICK, 0, 0);
+        CHECK(WaitUntil([&] { return ItemText(dialog, IDC_CLEAR_COPIES) == L"中止(&L)" && ItemText(dialog, IDC_COPY_USAGE).starts_with(L"削除しています(残り "); }));
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    CHECK_EQ(unreachable.load(), 1u);
+    CHECK(app.window.Copies()->Used().clearing);
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(ItemText(dialog, IDC_CLEAR_COPIES) == L"中止(&L)" && Enabled(dialog, IDC_CLEAR_COPIES));
+        PostMessageW(GetDlgItem(dialog, IDC_CLEAR_COPIES), BM_CLICK, 0, 0);
+        CHECK(WaitUntil([&] { return ItemText(dialog, IDC_MESSAGE).starts_with(L"削除を中止しました"); }, std::chrono::milliseconds(2000)));
+        CHECK(ItemText(dialog, IDC_CLEAR_COPIES).starts_with(L"複製をすべて削除") && Enabled(dialog, IDC_CLEAR_COPIES));
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    const size_t rest = app.window.Copies()->Count();
+    CHECK(rest > 0 && rest < 8000 && CopiedImages(data.Path() / L"copies") == rest);
+}
+
+TEST(ClearingDialogDefaultsToCancel)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    MakeCopies(nas, data, 1, 3);
+    nas.state->folderError = nas.state->pageError = iv::LoadError::Unreachable;
+    Local app(WithCopies(nas, data));
+    CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Folders().Count() == 1 && app.window.Folders().At(0).error != iv::LoadError::None; }));
+    UseDialog(app.window, [&](HWND dialog) {
+        PostMessageW(GetDlgItem(dialog, IDC_CLEAR_COPIES), BM_CLICK, 0, 0);
+        HWND confirm = nullptr;
+        CHECK(WaitUntil([&] {
+            HWND window = nullptr;
+            while ((window = FindWindowExW(nullptr, window, L"#32770", nullptr)) != nullptr)
+                if (GetWindow(window, GW_OWNER) == dialog && IsWindowVisible(window)) return confirm = window, true;
+            return false;
+        }));
+        const Automation automation;
+        CHECK(WaitUntil([&] { return automation.Find(confirm, L"すべて削除") != nullptr; }));
+        CHECK(automation.Find(confirm, L"複製をすべて削除しますか?") != nullptr);
+        CHECK(automation.Find(confirm, L"見られなくなるフォルダーがあります(1件)。今は保存場所から読めません。\n\n1 MB(3 ファイル)を消します。元の画像、フォルダーの一覧、最後に見た位置、履歴、設定は消しません。\n"
+                                       L"消した後は、保存場所につながっている間だけ画像を見られます。") != nullptr);
+        PostMessageW(FocusOf(confirm), WM_KEYDOWN, VK_RETURN, 1); // 初めに選んであるのは「キャンセル」
+        CHECK(WaitUntil([&] { return !IsWindow(confirm); }));
+        CHECK(app.window.Copies()->Count() == 3 && !app.window.Copies()->Used().clearing);
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
 }
 
 TEST(SettingsButtonFixesCopyFolder)

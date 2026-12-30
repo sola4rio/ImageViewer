@@ -1,8 +1,10 @@
 #include "ui/settings_dialog.h"
 
+#include "core/amount_text.h"
 #include "core/utf8.h"
 #include "platform/copy_folder.h"
 #include "platform/folder_reader.h"
+#include "ui/confirm.h"
 #include "ui/folder_picker.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
@@ -22,6 +24,8 @@ namespace {
 
 constexpr UINT kCheckedMessage = WM_APP + 20; // 結果は Check が持つので、引数は使わない
 constexpr int kAmountDigits = 9;
+constexpr UINT_PTR kUsageTimer = 1;
+constexpr UINT kUsageIntervalMs = 1000, kClearingIntervalMs = 100;
 
 struct Text {
     int control;
@@ -46,6 +50,13 @@ UINT ProblemText(FolderProblem problem)
     case FolderProblem::Overlap: return IDS_FOLDER_OVERLAP;
     default: return IDS_FOLDER_NOT_WRITABLE;
     }
+}
+
+bool ConfirmClearCopies(HWND owner, const CopyStore::Storage& used, size_t unreachable)
+{
+    std::wstring detail = FormatText(IDS_CLEAR_CONFIRM_DETAIL, {ToWide(FormatBytes(used.bytes)), ToWide(FormatCount(used.count))});
+    if (unreachable > 0) detail = FormatText(IDS_CLEAR_CONFIRM_UNREACHABLE, {ToWide(FormatCount(unreachable))}) + L"\n\n" + detail;
+    return Confirm(owner, LoadText(IDS_SETTINGS), LoadText(IDS_CLEAR_CONFIRM), detail, LoadText(IDS_CLEAR_CONFIRM_CLEAR));
 }
 
 class SettingsDialog {
@@ -94,6 +105,7 @@ private:
         case WM_INITDIALOG: Fill(); return TRUE;
         case WM_COMMAND: OnCommand(LOWORD(wParam), HIWORD(wParam)); return TRUE;
         case kCheckedMessage: OnChecked(); return TRUE;
+        case WM_TIMER: UpdateUsage(); return TRUE;
         case WM_ERASEBKGND: {
             const auto dc = reinterpret_cast<HDC>(wParam);
             RECT client{};
@@ -109,6 +121,16 @@ private:
 
     HWND Item(int id) const { return GetDlgItem(hwnd_, id); }
     void SetText(int id, const std::wstring& text) const { SetWindowTextW(Item(id), text.c_str()); }
+    // 書き直すたびにちらつき、読み上げ直されるのを防ぐ
+    void SetChangedText(int id, const std::wstring& text) const
+    {
+        if (GetText(id) != text) SetText(id, text);
+    }
+    void Announce(const std::wstring& message) const
+    {
+        SetText(IDC_MESSAGE, message);
+        NotifyWinEvent(EVENT_SYSTEM_ALERT, Item(IDC_MESSAGE), OBJID_CLIENT, CHILDID_SELF); // 読み上げる
+    }
     std::wstring GetText(int id) const
     {
         std::wstring text(static_cast<size_t>(GetWindowTextLengthW(Item(id))) + 1, L'\0');
@@ -137,6 +159,53 @@ private:
         CheckDlgButton(hwnd_, IDC_COPY, settings.copy ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hwnd_, IDC_SHRINK, settings.shrink ? BST_CHECKED : BST_UNCHECKED);
         EnableControls(true);
+        UpdateUsage();
+    }
+
+    // 複製の使用量か、全削除の進み具合を示す。
+    void UpdateUsage()
+    {
+        const CopyStore::Storage used = context_.copiesUsed ? context_.copiesUsed() : CopyStore::Storage{0, 0, true};
+        const std::wstring count = ToWide(FormatCount(used.count));
+        SetChangedText(IDC_COPY_USAGE, used.clearing ? FormatText(IDS_CLEARING, {count})
+                                       : used.counted ? FormatText(IDS_COPY_USAGE, {ToWide(FormatBytes(used.bytes)), count})
+                                                      : LoadText(IDS_COPY_COUNTING));
+        SetChangedText(IDC_CLEAR_COPIES, LoadText(used.clearing ? IDS_CLEAR_STOP : IDS_CLEAR_COPIES));
+        const HWND button = Item(IDC_CLEAR_COPIES);
+        const bool enabled = used.clearing || (used.counted && used.count > 0);
+        if (!enabled && GetFocus() == button) SendMessageW(hwnd_, WM_NEXTDLGCTL, 0, FALSE); // 無効にする前に、フォーカスを移す
+        EnableWindow(button, enabled);
+        if (clearing_ && !used.clearing && !check_) {
+            if (used.left > 0) Announce(FormatText(IDS_CLEAR_LEFT, {ToWide(FormatCount(used.left))}));
+            else Announce(LoadText(used.failed ? IDS_CLEAR_FAILED : cancelled_ ? IDS_CLEAR_STOPPED : IDS_CLEARED));
+        }
+        if (clearing_ != used.clearing || !timer_) timer_ = SetTimer(hwnd_, kUsageTimer, used.clearing ? kClearingIntervalMs : kUsageIntervalMs, nullptr) != 0;
+        clearing_ = used.clearing;
+    }
+
+    // 複製を消し始めるか、途中で止める。
+    void ClearCopies()
+    {
+        if (!context_.copiesUsed || !context_.clearCopies || !context_.cancelClearing) return;
+        CopyStore::Storage used = context_.copiesUsed();
+        if (used.clearing) {
+            cancelled_ = true;
+            context_.cancelClearing();
+            return;
+        }
+        if (clearing_) return UpdateUsage(); // 「中止」を押す直前に終わった
+        const size_t unreachable = context_.unreachable ? context_.unreachable() : 0;
+        if (!(context_.confirmClearCopies ? context_.confirmClearCopies(hwnd_, used, unreachable) : ConfirmClearCopies(hwnd_, used, unreachable)) || !hwnd_) return;
+        if (!check_) SetText(IDC_MESSAGE, {});
+        cancelled_ = false;
+        try {
+            context_.clearCopies();
+        } catch (const std::bad_alloc&) { // 何も消していない
+            return Announce(LoadText(IDS_CLEAR_FAILED));
+        }
+        clearing_ = true; // すぐに終わっても、結果を示す
+        timer_ = false;
+        UpdateUsage();
     }
 
     void EnableControls(bool enabled) const
@@ -159,8 +228,9 @@ private:
         case IDC_BROWSE:
             if (const auto folder = PickFolder(hwnd_)) SetText(IDC_FOLDER, *folder);
             break;
+        case IDC_CLEAR_COPIES: ClearCopies(); break;
         case IDOK:
-            if (!check_) Confirm();
+            if (!check_) Accept();
             break;
         case IDCANCEL: EndDialog(hwnd_, IDCANCEL); break;
         default: break;
@@ -169,8 +239,7 @@ private:
 
     void Reject(int control, const std::wstring& message) const
     {
-        SetText(IDC_MESSAGE, message);
-        NotifyWinEvent(EVENT_SYSTEM_ALERT, Item(IDC_MESSAGE), OBJID_CLIENT, CHILDID_SELF); // 読み上げる
+        Announce(message);
         MessageBeep(MB_ICONWARNING);
         SendMessageW(hwnd_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(Item(control)), TRUE);
         SendMessageW(Item(control), EM_SETSEL, 0, -1);
@@ -186,7 +255,7 @@ private:
         return false;
     }
 
-    void Confirm()
+    void Accept()
     {
         SetText(IDC_MESSAGE, {});
         Settings next = context_.settings;
@@ -263,6 +332,7 @@ private:
     HWND hwnd_ = nullptr;
     Settings edited_;
     std::shared_ptr<Check> check_; // 確かめている間だけ
+    bool clearing_ = false, cancelled_ = false, timer_ = false; // 前に見たときの様子
 };
 
 } // namespace

@@ -459,10 +459,82 @@ void Cleanup(int count)
     Expect("nothing is left", !fs::exists(root) || fs::is_empty(root));
 }
 
-// 設定画面を開くまでと、OK を押してから操作できるようになるまで。
-void SettingsScreen(const std::wstring& exe)
+// 複製をすべて消す間のめくり、中止、途中での終了。
+void ClearCopies(int count, const fs::path& images)
 {
     const test::TempFolder data;
+    const fs::path root = data.Path() / L"copies";
+    MakeCopies(root, count / 500, 500, UnixTime());
+    MainWindow::Options options;
+    options.copies.folder = root.wstring();
+    SettingsContext context; // 設定画面に渡されるものを、直接使う
+    options.editSettings = [&](HWND, const SettingsContext& given) { return context = given, std::optional<Settings>(); };
+    const auto remaining = [&] {
+        size_t files = 0;
+        for (const auto& entry : fs::recursive_directory_iterator(root)) files += entry.path().extension() == L".img";
+        return files;
+    };
+    size_t rest = 0;
+    {
+        auto session = std::make_unique<Session>(options);
+        MainWindow& window = session->Window();
+        const CopyStore& store = *window.Copies();
+        Expect("copies are found", session->Until([&] { return store.Used().counted && store.Count() == static_cast<size_t>(count); }));
+        Expect("folder opens", session->Open(images) && session->Until([&] { return window.Preload().Idle(); }));
+        window.OpenSettings();
+
+        std::vector<double> stops;
+        std::vector<double> times;
+        {
+            const StallWatch stall(window.Handle());
+            for (int i = 0; i < 5; ++i) {
+                const size_t before = store.Count();
+                context.clearCopies();
+                session->Until([&] { return store.Count() + 200 < before; });
+                const auto begin = Clock::now();
+                context.cancelClearing();
+                session->Until([&] { return !store.Used().clearing; });
+                stops.push_back(Ms(Clock::now() - begin));
+            }
+            const size_t before = store.Count();
+            context.clearCopies();
+            while (times.size() < 60 && store.Used().clearing) {
+                session->Reset();
+                const auto begin = Clock::now();
+                session->Key(VK_RIGHT);
+                if (!session->Until([&] { return session->ImageShown().has_value(); }, std::chrono::seconds(10))) break;
+                times.push_back(Ms(*session->ImageShown() - begin));
+                session->Until([&] { return Ms(Clock::now() - begin) >= 33; });
+            }
+            printf("     copies: %zu to %zu while flipping\n", before, store.Count());
+            Judge("longest UI stall", stall.Longest(), 50, "ms");
+        }
+        Judge("cancel clearing (max of 5)", Percentile(stops, 100), 1000, "ms");
+        Expect("flipping while clearing", times.size() >= 30);
+        JudgeTimes("key to image while clearing", times, 100);
+        if (!store.Used().clearing) context.clearCopies();
+        const auto closing = Clock::now();
+        session.reset();
+        Judge("close during clearing", Ms(Clock::now() - closing), 1000, "ms");
+        rest = remaining();
+    }
+    Session session(options);
+    const CopyStore& store = *session.Window().Copies();
+    Expect("the rest is usable after restart", session.Until([&] { return store.Used().counted; }) && store.Count() == rest);
+    session.Window().OpenSettings();
+    const auto begin = Clock::now();
+    context.clearCopies();
+    Expect("clearing ends", session.Until([&] { return !store.Used().clearing; }, std::chrono::seconds(300)));
+    const double seconds = Ms(Clock::now() - begin) / 1000;
+    printf("     %zu copies cleared in %.1f s (%.0f per second)\n", rest, seconds, static_cast<double>(rest) / seconds);
+    Expect("nothing is left", store.Used().count == 0 && store.Used().left == 0 && remaining() == 0);
+}
+
+// 設定画面を開くまでと、OK を押してから操作できるようになるまで。copies なら、5万件の複製がある状態にする
+void SettingsScreen(const std::wstring& exe, bool copies)
+{
+    const test::TempFolder data;
+    if (copies) MakeCopies(data.Path() / L"copies", 100, 500, UnixTime());
     STARTUPINFOW startup{sizeof startup};
     PROCESS_INFORMATION info{};
     std::wstring command = L"\"" + exe + L"\" --data-folder \"" + data.Path().wstring() + L"\"";
@@ -1384,7 +1456,8 @@ int wmain(int argc, wchar_t** argv)
                                                 argc == 6 && std::wstring_view(argv[5]) == L"copies", argc == 6 && std::wstring_view(argv[5]) == L"records");
         else if (command == L"copies") Copies(argv[2]);
         else if (command == L"cleanup") Cleanup(_wtoi(argv[2]));
-        else if (command == L"settings") SettingsScreen(argv[2]);
+        else if (command == L"clearcopies" && argc == 4) ClearCopies(_wtoi(argv[2]), argv[3]);
+        else if (command == L"settings") SettingsScreen(argv[2], argc == 4 && std::wstring_view(argv[3]) == L"copies");
         else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"sort" && argc == 4) Sort(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
@@ -1401,7 +1474,7 @@ int wmain(int argc, wchar_t** argv)
             Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
-            fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
+            fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | clearcopies <count> <folder> | settings <exe> [copies] | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
                   "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
             return 2;
         }

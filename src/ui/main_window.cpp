@@ -114,7 +114,7 @@ struct MainWindow::SignInBox {
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -433,6 +433,17 @@ void MainWindow::OpenSettings()
     if (editing_ || (store_ && !stateLoaded_)) return; // 前の設定を、まだ読んでいない
     SettingsContext context{settings_, MemoryMbRange(GetMemoryStatus().installed), defaultMemory_ >> 20, defaultCopyFolder_, {}};
     for (size_t i = 0; i < library_.Count(); ++i) context.opened.push_back(library_.At(i).key);
+    if (copies_) {
+        context.copiesUsed = [this] { return copies_ ? copies_->Used() : CopyStore::Storage{}; }; // 画面を出している間に終了すると、なくなる
+        context.clearCopies = [this] { if (copies_) copies_->Clear(); };
+        context.cancelClearing = [this] { if (copies_) copies_->CancelClear(); };
+        context.unreachable = [this] {
+            size_t count = 0;
+            for (size_t i = 0; copies_ && i < library_.Count(); ++i) count += library_.At(i).error != LoadError::None && copies_->HasCopies(library_.At(i).path);
+            return count;
+        };
+        context.confirmClearCopies = confirmClearCopies_;
+    }
     std::optional<Settings> edited;
     {
         const FlagScope editing(editing_);

@@ -1,4 +1,5 @@
 add_library(iv_core STATIC
+    core/amount_text.cpp core/amount_text.h
     core/auto_hide.cpp core/auto_hide.h
     core/copy_index.cpp core/copy_index.h
     core/copy_plan.cpp core/copy_plan.h
