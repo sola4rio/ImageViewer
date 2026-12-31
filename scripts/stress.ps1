@@ -18,5 +18,6 @@ Invoke-Step '1000 folders: reload, unresponsive location' $perf @('reload', (Joi
 $images = Join-Path $Root 'testdata\jpg\folder1'
 foreach ($mb in 300, 450, 600) { Invoke-Step "process limited to $mb MB" $perf @('memory', $images, "$mb") }
 Invoke-Step 'PDF of 1000 pages and 500 MB' $perf @('largepdf', '1000')
+Invoke-Step 'PDF of 1000 pages and 500 MB, copied locally' $perf @('largepdf', '1000', 'copies')
 Invoke-Step 'huge images' $perf @('huge', $work)
 Complete-Report

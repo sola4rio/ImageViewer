@@ -1,4 +1,5 @@
 #include "core/utf8.h"
+#include "platform/copy_store.h"
 #include "platform/folder_reader.h"
 #include "platform/page_loader.h"
 #include "platform/pdf_document.h"
@@ -17,6 +18,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <fstream>
+#include <future>
+#include <iterator>
 #include <optional>
 #include <thread>
 
@@ -69,8 +73,54 @@ Plan PlanOf(std::initializer_list<size_t> pages, bool keepFile = true)
 
 const auto kIgnore = [] {};
 
-} // namespace
+// 保存場所の代わりのフォルダー source にある a.pdf を、複製の対象として扱う
+struct Copied {
+    static constexpr uint32_t kPages = 4;
+    TempFolder source, copies;
+    std::vector<uint8_t> data = MakePdf({static_cast<int>(kPages), false, 1000000});
+    PageList pages = PdfPages(kPages, data.size(), false);
+    std::shared_ptr<std::atomic<int>> reads = std::make_shared<std::atomic<int>>(0); // メモリに読んだ回数
+    CopyStore::Options options;
 
+    Copied()
+    {
+        source.Write(L"a.pdf", data);
+        options.folder = copies.Path().wstring();
+        options.cleanupDelay = std::chrono::hours(1);
+        options.roomTimeout = std::chrono::seconds(20); // 遅いPCでも、待つのをやめてメモリに読まないように
+    }
+    std::string Path() const { return ToUtf8(source.Path().wstring()); }
+    Preloader::Functions Functions(const CopyStore& store) const
+    {
+        Preloader::Functions f;
+        f.readPdf = [reads = reads](const std::wstring& path, const std::stop_token& stop, std::atomic<uint64_t>& done) { return ++*reads, ReadFileBytes(path, stop, done); };
+        return store.Connect(f);
+    }
+    // すべてのページを表示できるまで待つ
+    bool Show(Preloader& p) const
+    {
+        p.SetFolder(1, source.Path().wstring(), pages, 2);
+        p.SetPlan(PlanOf({0, 1, 2, 3}), {1}, kArea, kPlenty);
+        return WaitUntil([&] { return p.Idle(); }) && p.Find({1, 0}) && Center(*p.Find({1, 0})) == kRed && p.Find({1, 3}) && Center(*p.Find({1, 3})) == kBlue;
+    }
+    // 複製の画像と一時ファイル
+    std::vector<std::filesystem::path> Files() const
+    {
+        std::vector<std::filesystem::path> files;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(copies.Path()))
+            if (entry.is_regular_file() && entry.path().filename() != L"index.txt") files.push_back(entry.path());
+        return files;
+    }
+    std::vector<uint8_t> Read(const std::filesystem::path& path) const
+    {
+        std::ifstream file(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(file), {}};
+    }
+};
+
+bool Settled(const CopyStore& store) { return WaitUntil([&] { return store.Idle(); }); }
+
+} // namespace
 TEST(PdfPageIsDrawnAtRequestedSize)
 {
     const PdfDocument document(InMemory(MakePdf({3})));
@@ -230,6 +280,165 @@ TEST(LocalPdfIsNotReadIntoMemory)
     CHECK(WaitUntil([&] { return p.Idle(); }));
     CHECK(p.Find({1, 3}) && reads->load() == 0);
     CHECK_EQ(p.UsedBytes(), 4u * 300 * 200 * 4);
+}
+
+TEST(PdfIsCopiedWhileReading)
+{
+    Copied c;
+    c.options.shrink = true; // PDF は縮小しない
+    {
+        CopyStore store(c.options, kIgnore);
+        store.SetListing(c.Path(), c.pages, true);
+        Preloader p(kIgnore, c.Functions(store));
+        CHECK(c.Show(p));
+        CHECK_EQ(p.UsedBytes(), 4u * 300 * 200 * 4); // 中身はメモリに置かない
+        CHECK_EQ(c.reads->load(), 0);
+        CHECK(Settled(store));
+        CHECK(store.Count() == 1 && store.Bytes() == c.data.size() && c.Files().size() == 1 && c.Read(c.Files().front()) == c.data);
+    }
+    std::filesystem::remove(c.source.Path() / L"a.pdf"); // 切断中でも、複製から見られる
+    CopyStore store(c.options, kIgnore);
+    CHECK(Settled(store));
+    c.pages = store.Listing(c.Path());
+    CHECK(c.pages && c.pages->size() == Copied::kPages && (*c.pages)[3].pdfPage == 4);
+    if (!c.pages) return;
+    Preloader p(kIgnore, c.Functions(store));
+    CHECK(c.Show(p));
+    CHECK_EQ(p.UsedBytes(), 4u * 300 * 200 * 4);
+    // 拡大のために開き直すときも、複製を使う
+    const PageLoader::LoadPdfFunction fail = [](const std::wstring&, bool, const std::stop_token&) -> PdfSource { throw LoadFailure(LoadError::NotFound, "test"); };
+    CHECK_EQ(store.Connect(fail)(c.source.Path().wstring() + L"\\a.pdf", false, {}).size, c.data.size());
+}
+
+TEST(PdfIsReadIntoMemoryWhenItCannotBeCopied)
+{
+    for (const int reason : {0, 1, 2}) {
+        Copied c;
+        if (reason == 0) c.options.enabled = false;
+        if (reason == 1) c.options.capacity = c.data.size() - 1;
+        if (reason == 2) c.options.freeSpace = [&c](const std::wstring&) { return std::optional<uint64_t>(c.options.lowSpace + c.data.size() - 1); }; // 書くと、空きの下限を割る
+        CopyStore store(c.options, kIgnore);
+        store.SetListing(c.Path(), c.pages, true);
+        Preloader p(kIgnore, c.Functions(store));
+        CHECK(c.Show(p));
+        CHECK_EQ(c.reads->load(), 1);
+        CHECK_EQ(p.UsedBytes(), c.data.size() + 4 * 300 * 200 * 4);
+        CHECK(Settled(store));
+        CHECK(store.Count() == 0 && c.Files().empty() && store.State() == CopyStore::Status::Ok);
+    }
+}
+
+// 書いている途中で状況が変わっても、読んだ分は表示に使い、書きかけのファイルを残さない
+TEST(PdfCopyIsDiscardedWhenNoLongerWanted)
+{
+    for (const int reason : {0, 1, 2}) {
+        Copied c;
+        const TempFolder other;
+        CopyStore* target = nullptr;
+        bool changed = false;
+        c.options.copying = [&](uint64_t) {
+            if (std::exchange(changed, true)) return;
+            if (reason == 0) target->Clear();
+            if (reason == 1) target->Configure({other.Path().wstring(), true, kPlenty, std::chrono::hours(24), false, {c.copies.Path().wstring()}});
+            if (reason == 2) target->SetListing(c.Path(), PdfPages(2, 100, false), true); // 元のファイルが変わった
+            WaitUntil([&] { return target->Idle(); });
+        };
+        CopyStore store(c.options, kIgnore);
+        target = &store;
+        store.SetListing(c.Path(), c.pages, true);
+        CHECK(Settled(store));
+        std::atomic<uint64_t> done = 0;
+        std::optional<PdfSource> pdf = c.Functions(store).copyPdf(c.source.Path().wstring(), (*c.pages)[0], {}, done);
+        CHECK(pdf && done == c.data.size());
+        if (!pdf) continue;
+        CHECK_EQ(PdfDocument(std::make_shared<const PdfSource>(std::move(*pdf))).PageCount(), Copied::kPages);
+        CHECK(Settled(store));
+        CHECK(store.Count() == 0 && WaitUntil([&] { return c.Files().empty(); }));
+        if (reason == 0) CHECK(std::filesystem::is_empty(c.copies.Path())); // 記録とフォルダーも消えた
+    }
+}
+
+// 書く場所の用意が遅ければ、待たずにメモリに読む。遅れて用意できた分は残さない
+TEST(SlowCopyFolderDoesNotDelayPdf)
+{
+    Copied c;
+    std::atomic<bool> stuck = true;
+    c.options.roomTimeout = std::chrono::milliseconds(50);
+    c.options.freeSpace = [&stuck](const std::wstring&) {
+        WaitUntil([&] { return !stuck; });
+        return std::optional<uint64_t>(100ull << 30);
+    };
+    CopyStore store(c.options, kIgnore);
+    store.SetListing(c.Path(), c.pages, true);
+    Preloader p(kIgnore, c.Functions(store));
+    CHECK(c.Show(p));
+    CHECK_EQ(c.reads->load(), 1);
+    stuck = false;
+    CHECK(Settled(store) && store.Count() == 0 && c.Files().empty());
+    std::atomic<uint64_t> done = 0;
+    CHECK(WaitUntil([&] { return c.Functions(store).copyPdf(c.source.Path().wstring(), (*c.pages)[0], {}, done).has_value(); })); // 次に読んだときに複製する
+    CHECK(Settled(store) && store.Count() == 1);
+}
+
+TEST(InterruptedPdfCopyLeavesNothing)
+{
+    Copied c;
+    std::stop_source stop;
+    bool interrupted = false;
+    c.options.copying = [&](uint64_t) { if (!std::exchange(interrupted, true)) stop.request_stop(); };
+    CopyStore store(c.options, kIgnore);
+    store.SetListing(c.Path(), c.pages, true);
+    const auto copy = c.Functions(store).copyPdf;
+    const std::wstring path = c.source.Path().wstring();
+    std::atomic<uint64_t> done = 0;
+    CHECK(Reason([&] { copy(path, (*c.pages)[0], stop.get_token(), done); }) == LoadError::ReadFailed);
+    CHECK(Settled(store) && store.Count() == 0 && c.Files().empty());
+    std::filesystem::rename(c.source.Path() / L"a.pdf", c.source.Path() / L"b.pdf");
+    CHECK(Reason([&] { copy(path, (*c.pages)[0], {}, done); }) == LoadError::NotFound);
+    CHECK(Settled(store) && c.Files().empty());
+    std::filesystem::rename(c.source.Path() / L"b.pdf", c.source.Path() / L"a.pdf");
+    CHECK(copy(path, (*c.pages)[0], {}, done).has_value()); // やり直せる
+    CHECK(Settled(store) && store.Count() == 1 && c.Files().size() == 1);
+}
+
+TEST(DamagedPdfCopyIsReplaced)
+{
+    Copied c;
+    CopyStore store(c.options, kIgnore);
+    store.SetListing(c.Path(), c.pages, true);
+    std::atomic<uint64_t> done = 0;
+    CHECK(c.Functions(store).copyPdf(c.source.Path().wstring(), (*c.pages)[0], {}, done).has_value());
+    CHECK(Settled(store) && c.Files().size() == 1);
+    if (c.Files().size() != 1) return;
+    std::ofstream(c.Files().front(), std::ios::binary) << std::string(c.data.size(), 'x');
+    Preloader p(kIgnore, c.Functions(store));
+    CHECK(c.Show(p));
+    CHECK(Settled(store) && store.Count() == 1 && c.Files().size() == 1 && c.Read(c.Files().front()) == c.data);
+}
+
+TEST(UnchangedPdfIsNotOpenedAgain)
+{
+    const TempFolder folder;
+    folder.Write(L"a.pdf", std::vector<uint8_t>(100)); // 開けば、壊れていると分かる
+    folder.Write(L"b.pdf", MakePdf({2}));
+    const std::wstring path = folder.Path().wstring();
+    const std::vector<PageInfo> found = ReadFolder(path, {});
+    CHECK_EQ(found.size(), 3u);
+    std::vector<PageInfo> known;
+    for (uint32_t page = 1; page <= 3; ++page) known.push_back({"a.pdf", 100, false, found[0].modified, false, page, 3});
+    const auto count = [](const std::vector<PageInfo>& pages) { return std::ranges::count(pages, "a.pdf", &PageInfo::name); };
+    CHECK_EQ(count(ReadFolderAgain(path, known, {})), 3);
+
+    const TempFolder copies;
+    CopyStore::Options options;
+    options.folder = copies.Path().wstring();
+    CopyStore store(options, kIgnore);
+    store.SetListing(ToUtf8(path), std::make_shared<const std::vector<PageInfo>>(known), true);
+    CHECK_EQ(count(store.FolderReader()(path, {})), 3);
+
+    for (PageInfo& page : known) ++page.modified; // 変わっていれば、開いて確かめる
+    const std::vector<PageInfo> again = ReadFolderAgain(path, known, {});
+    CHECK(count(again) == 1 && again[0].error == LoadError::BadPdf);
 }
 
 // 不具合: 描いたページのデータを Windows の部品が抱え続け、1,000ページの PDF で、先読み以外のメモリが 500MB を超えた

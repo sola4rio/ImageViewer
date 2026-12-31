@@ -37,6 +37,7 @@ public:
         // テストで差し替えられるようにする。空き容量を調べられなければ空
         std::function<std::optional<uint64_t>(const std::wstring&)> freeSpace;
         std::function<uint64_t()> now; // 1970年からの秒
+        std::function<void(uint64_t done)> copying; // PDF を少し書くたびに、読み込みのスレッドから呼ぶ。テスト用で、普段は空
     };
     enum class Status { Ok, LowSpace, Unavailable };
     // 動かしたまま変えられるもの。意味は Options と同じ
@@ -105,7 +106,9 @@ public:
     // 複製を先に使い、保存場所から読んだものを複製するようにする。返した関数は、CopyStore の破棄後も呼べる。
     Preloader::Functions Connect(Preloader::Functions functions) const;
     PageLoader::LoadImageFunction Connect(PageLoader::LoadImageFunction load) const;
-
+    PageLoader::LoadPdfFunction Connect(PageLoader::LoadPdfFunction load) const;
+    // フォルダーを読む関数。前回から変わっていない PDF は、開かずに、記録のページ数を使う
+    PageLoader::ReadFolderFunction FolderReader() const;
 private:
     struct Shared;
     std::shared_ptr<Shared> shared_;

@@ -261,7 +261,10 @@ MainWindow::MainWindow(const Options& options)
         copies_ = std::make_unique<CopyStore>(std::move(copies), Notifier(hwnd_, kCopiesMessage));
     }
     PageLoader::LoadImageFunction loadImage = LoadImageFile;
-    loader_ = std::make_unique<PageLoader>(Notifier(hwnd_, kLoadedMessage), copies_ ? copies_->Connect(loadImage) : loadImage, options.readFolder);
+    PageLoader::LoadPdfFunction loadPdf = LoadPdf;
+    PageLoader::ReadFolderFunction readFolder = options.readFolder ? options.readFolder : copies_ ? copies_->FolderReader() : ReadFolder;
+    loader_ = std::make_unique<PageLoader>(Notifier(hwnd_, kLoadedMessage), copies_ ? copies_->Connect(loadImage) : loadImage, std::move(readFolder),
+                                           copies_ ? copies_->Connect(loadPdf) : loadPdf);
     preloader_ = std::make_unique<Preloader>(Notifier(hwnd_, kPreloadedMessage), copies_ ? copies_->Connect(options.pageFunctions) : options.pageFunctions,
                                              options.decodeThreads);
     thumbnails_ = std::make_unique<ThumbnailCache>(Notifier(hwnd_, kThumbnailMessage), ToRgb(kDarkBackground));

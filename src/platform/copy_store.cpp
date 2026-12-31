@@ -8,7 +8,10 @@
 #include "platform/handles.h"
 #include "platform/image_decoder.h"
 #include "platform/image_shrinker.h"
+#include "platform/latest_runner.h"
+#include "platform/location.h"
 #include "platform/log.h"
+#include "platform/pdf_document.h"
 #include "platform/text_file.h"
 #include "platform/win_error.h"
 
@@ -16,6 +19,7 @@
 #include <shlobj_core.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -29,6 +33,7 @@ namespace {
 
 constexpr uint64_t kMaxQueuedBytes = 128ull << 20; // 書き込みを待つ分。先読みの使用量にも数えられている
 constexpr uint64_t kHurryBytes = 16ull << 20;     // これよりたまったら、優先度を戻して書く
+constexpr size_t kPdfBlock = 1 << 20;             // PDF を複製するとき、一度に読み書きする量
 constexpr uint64_t kAccessSeconds = 3600;          // 見た日時を書く間隔
 constexpr wchar_t kIndexName[] = L"index.txt";
 
@@ -43,7 +48,8 @@ std::wstring DirectoryName(std::string_view key)
 }
 
 std::wstring CopyName(uint64_t number) { return std::to_wstring(number) + L".img"; }
-
+// 書いている途中の名前
+std::wstring TemporaryName(uint64_t number) { return CopyName(number) + L".tmp"; }
 bool Matches(const CopyRecord& copy, const PageInfo& page) { return copy.bytes == page.bytes && copy.modified == page.modified; }
 
 std::optional<uint64_t> FreeSpace(const std::wstring& folder)
@@ -94,6 +100,12 @@ private:
 } // namespace
 
 struct CopyStore::Shared {
+    // 保存場所から読みながら書いている PDF。記録には先に書いてある
+    struct Writing {
+        CopyRecord record;
+        std::wstring temporary;
+        bool cancelled = false; // 書き終えても、複製にしない
+    };
     struct Folder {
         std::string path;
         std::wstring directory;
@@ -102,6 +114,7 @@ struct CopyStore::Shared {
         bool viewed = false; // accessed は、見たか複製し始めた日時。false なら、一覧を確かめただけの仮の値
         PageList pages;
         std::unordered_map<std::string, CopyRecord> copies; // 元のファイルの名前ごと
+        std::unordered_map<std::string, Writing> writing;   // 同じく
 
         // ワーカーだけが使う
         PageList savedPages; // 記録に書いた一覧。まだ書いていなければ null
@@ -109,13 +122,23 @@ struct CopyStore::Shared {
         bool rewrite = false; // 記録の末尾が途切れたか、消した分が残っている
         bool blocked = false; // 記録を読めないか、新しい版のもの。触らない
     };
+    // PDF を書く場所の用意。読み込みのスレッドが待つ
+    struct Reservation {
+        bool done = false;
+        bool cancelled = false; // 待つのをやめた
+        std::optional<Writing> place; // 複製できなければ空
+    };
     struct Task {
-        enum class Kind { Listing, Access, Copy, Remove } kind;
+        enum class Kind { Listing, Access, Copy, Remove, Reserve, Finish } kind;
         std::shared_ptr<Folder> folder;
         PageList pages;
         PageInfo page;
         std::shared_ptr<const FileBytes> bytes;
         uint64_t number = 0;
+        std::shared_ptr<Reservation> reservation; // Reserve
+        Writing written;                          // Finish
+        bool complete = false;                    // すべて書けた
+        DWORD error = ERROR_SUCCESS;              // 書けなかった理由
     };
     using Clock = std::chrono::steady_clock;
 
@@ -212,12 +235,116 @@ struct CopyStore::Shared {
         // 保存場所のほうが速い。先のページの読み込みを少し待たせ、複製できないページを残さない
         if (full()) room.wait_for(lock, options.roomTimeout, [&] { return closing || status != Status::Ok || !full(); });
         const std::shared_ptr<Folder> folder = Find(key);
-        if (clearing || paused.contains(key)) return;
-        if (closing || !options.enabled || status != Status::Ok || !folder || !folder->eligible || !(folder->external || page.notDownloaded)) return;
+        if (!CanCopy(key, folder, page)) return;
+
         if (HasCurrentCopy(*folder, page)) return;
         if (full()) return; // 書き込みが進まない。次に読んだときに複製する
         queuedBytes += page.bytes;
         Push({Task::Kind::Copy, folder, nullptr, page, std::move(bytes)});
+    }
+
+    // 複製を作ってよいフォルダー。mutex を持って呼ぶ
+    bool CanCopy(const std::string& key, const std::shared_ptr<Folder>& folder, const PageInfo& page) const
+    {
+        return !closing && !clearing && !paused.contains(key) && options.enabled && status == Status::Ok && folder && folder->eligible && (folder->external || page.notDownloaded);
+    }
+    PdfSource OpenCopy(const std::string& key, const PageInfo& page) const
+    {
+        std::wstring file;
+        const auto record = FindRecord(key, page.name, file);
+        if (!record || !Matches(*record, page)) throw LoadFailure(LoadError::NotFound, "copy: no record");
+        PdfSource source = OpenPdfFile(file);
+        if (source.size != record->stored) throw LoadFailure(LoadError::ReadFailed, "copy: size");
+        return source;
+    }
+    // PDF を保存場所から読みながら複製に書き、書いたものを開く。読み込みのスレッドが呼ぶ。複製できなければ空を返す
+    std::optional<PdfSource> CopyPdf(const std::wstring& path, const PageInfo& page, const std::stop_token& stop, std::atomic<uint64_t>& progress)
+    {
+        const std::string key = PathKey(ToUtf8(path));
+        std::shared_ptr<Folder> folder;
+        Writing place;
+        {
+            std::unique_lock lock(mutex);
+            folder = Find(key);
+            if (!CanCopy(key, folder, page) || folder->writing.contains(page.name)) return std::nullopt;
+            if (HasCurrentCopy(*folder, page)) { // 読むと決めた後に、複製ができた
+                lock.unlock();
+                return OpenCopy(key, page);
+            }
+            const auto reservation = std::make_shared<Reservation>();
+            Task task{Task::Kind::Reserve, folder};
+            task.page = page;
+            task.reservation = reservation;
+            tasks.push_front(std::move(task)); // 表示が待っているので、ほかの書き込みより先に済ませる
+            wake.notify_all();
+            room.wait_for(lock, options.roomTimeout, [&] { return closing || reservation->done; });
+            reservation->cancelled = !reservation->done;
+            if (!reservation->done || !reservation->place) return std::nullopt;
+            place = *reservation->place;
+        }
+
+        // どう終わっても、ワーカーに伝える
+        struct Finisher {
+            Shared& shared;
+            Task task;
+            ~Finisher()
+            {
+                if (!task.complete) RemoveFile(task.written.temporary);
+                Guard([&] {
+                    const std::scoped_lock lock(shared.mutex);
+                    if (shared.closing) return; // 記録に残っているので、次の起動で消す
+                    shared.tasks.push_front(std::move(task));
+                    shared.wake.notify_all();
+                });
+            }
+        } finisher{*this, {Task::Kind::Finish, folder}};
+        finisher.task.written = place;
+
+        const std::wstring source = JoinPath(path, ToWide(page.name));
+        const auto failRead = [&source](const char* api, DWORD code) {
+            LogFailure(api, code, source.c_str());
+            throw LoadFailure(ClassifyError(code, GetLocationKind(source)), api);
+        };
+        const auto failWrite = [&](const char* api, DWORD code) {
+            LogFailure(api, code, place.temporary.c_str());
+            finisher.task.error = code == ERROR_SUCCESS ? ERROR_WRITE_FAULT : code;
+            return std::nullopt;
+        };
+        {
+            const IoCancelScope cancel(stop);
+            const auto checkStop = [&stop] {
+                if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "CopyPdf: stopped");
+            };
+            checkStop();
+            const UniqueHandle from(CreateFileW(ExtendedPath(source).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+            if (!from) failRead("CreateFileW", GetLastError());
+            LARGE_INTEGER length{};
+            if (!GetFileSizeEx(from.Get(), &length)) failRead("GetFileSizeEx", GetLastError());
+            if (static_cast<uint64_t>(length.QuadPart) != page.bytes) return std::nullopt; // 一覧を取った後に変わった。次の確認で気づく
+            const UniqueHandle to(CreateFileW(place.temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (!to) return failWrite("CreateFileW", GetLastError());
+            FileBytes block(kPdfBlock);
+            for (uint64_t copied = 0; copied < page.bytes;) {
+                checkStop();
+                const auto want = static_cast<DWORD>(std::min<uint64_t>(block.size(), page.bytes - copied));
+                DWORD read = 0, written = 0;
+                if (!ReadFile(from.Get(), block.data(), want, &read, nullptr)) failRead("ReadFile", GetLastError());
+                if (read == 0) failRead("ReadFile", ERROR_HANDLE_EOF);
+                if (!WriteFile(to.Get(), block.data(), read, &written, nullptr)) {
+                    const DWORD code = GetLastError();
+                    checkStop();
+                    return failWrite("WriteFile", code);
+                }
+                if (written != read) return failWrite("WriteFile", ERROR_DISK_FULL);
+                copied += read;
+                progress = copied;
+                if (options.copying) options.copying(copied);
+            }
+        }
+        PdfSource pdf = OpenPdfFile(place.temporary); // 開いたままで、名前の変更も削除もできる
+        finisher.task.complete = true;
+        return pdf;
     }
     void OnBadCopy(const std::string& key, const std::string& name)
     {
@@ -284,7 +411,7 @@ struct CopyStore::Shared {
         for (CopyRecord& copy : index.copies) {
             next = std::max(next, copy.number + 1);
             const std::wstring image = CopyName(copy.number);
-            if (const std::wstring temporary = image + L".tmp"; sizes.contains(temporary)) RemoveFile(JoinPath(directory, temporary)); // 書いている途中で終わった
+            if (const std::wstring temporary = TemporaryName(copy.number); sizes.contains(temporary)) RemoveFile(JoinPath(directory, temporary)); // 書いている途中で終わった
             const auto size = sizes.find(image);
             const bool usable = size != sizes.end() && size->second == copy.stored;
             if (!usable || copies.contains(copy.name)) {
@@ -368,6 +495,7 @@ struct CopyStore::Shared {
             index = {folder.path, folder.accessed, folder.pages ? *folder.pages : std::vector<PageInfo>(), {}};
             index.copies.reserve(folder.copies.size());
             for (const auto& [name, copy] : folder.copies) index.copies.push_back(copy);
+            for (const auto& [name, writing] : folder.writing) index.copies.push_back(writing.record); // 途中で終わったら、次の起動で消せるように
         }
         if (const int code = SHCreateDirectoryExW(nullptr, folder.directory.c_str(), nullptr);
             code != ERROR_SUCCESS && code != ERROR_ALREADY_EXISTS && code != ERROR_FILE_EXISTS) {
@@ -418,6 +546,10 @@ struct CopyStore::Shared {
                 folder.bytes -= std::min(folder.bytes, item.second.stored);
                 return true;
             });
+            for (auto& [name, writing] : folder.writing) {
+                const auto it = known.find(name);
+                writing.cancelled |= it == known.end() || !Matches(writing.record, *it->second);
+            }
         }
         if (folder.blocked || (!copying && !folder.savedPages)) return; // 複製しないなら、記録も作らない
         if (obsolete.empty() && !folder.rewrite && folder.savedPages && CompareFolders(*folder.savedPages, *pages).same) return;
@@ -438,12 +570,13 @@ struct CopyStore::Shared {
         if (folder.savedPages) Append(folder, FormatAccess(now));
     }
 
-    bool HasSpace()
+    // need は、大きなファイルを書くときに渡す。書いた後も、空きの下限を割らないことを確かめる
+    bool HasSpace(uint64_t need = 0)
     {
         const std::optional<uint64_t> free = options.freeSpace(options.folder);
         if (!free) return SetStatus(Status::Unavailable), false;
         if (!gate.Update(*free)) return SetStatus(Status::LowSpace), false;
-        return true;
+        return need == 0 || (*free > options.lowSpace && *free - options.lowSpace >= need);
     }
 
     // 前の起動で作った縮小版の大きさを調べて、覚える。記録には、元の画像の大きさしかない
@@ -485,11 +618,8 @@ struct CopyStore::Shared {
         }
         const FileBytes& data = shrunk.bytes.empty() ? bytes : shrunk.bytes;
         if (!MakeRoom(folder, data.size())) return;
-        const auto empty = [&] {
-            const std::scoped_lock lock(mutex);
-            return folder->copies.empty();
-        };
-        if (empty()) SaveAccess(*folder); // 見る前の先読みでも、最初の複製から期限を数える。2枚目からは延ばさない
+        StartRetention(*folder);
+
 
         const CopyRecord record{folder->next, page.name, page.bytes, page.modified, data.size(), shrunk.original,
                                 shrunk.original.width ? Fit(shrunk.original, options.shrinkSize) : Size{}};
@@ -507,21 +637,82 @@ struct CopyStore::Shared {
             folder->rewrite = true;
             return OnWriteFailure(code);
         }
+        Store(*folder, record);
+    }
+    // 見る前の先読みでも、最初の複製から期限を数える。2枚目からは延ばさない
+    void StartRetention(Folder& folder)
+    {
+        {
+            const std::scoped_lock lock(mutex);
+            if (!folder.copies.empty()) return;
+        }
+        SaveAccess(folder);
+    }
+    // 書き終えた複製を使い始める。同じファイルの前の複製は消す
+    void Store(Folder& folder, const CopyRecord& record)
+    {
         std::optional<uint64_t> replaced;
         {
             const std::scoped_lock lock(mutex);
-            CopyRecord& stored = folder->copies[page.name];
+            CopyRecord& stored = folder.copies[record.name];
             if (stored.number) {
                 replaced = stored.number;
-                folder->bytes -= std::min(folder->bytes, stored.stored);
+                folder.bytes -= std::min(folder.bytes, stored.stored);
             }
             stored = record;
-            folder->bytes += record.stored;
+            folder.bytes += record.stored;
         }
         if (replaced) {
-            RemoveFile(JoinPath(folder->directory, CopyName(*replaced)));
-            folder->rewrite = true;
+            RemoveFile(JoinPath(folder.directory, CopyName(*replaced)));
+            folder.rewrite = true;
         }
+    }
+
+    // PDF を書く場所を用意し、先に記録する
+    std::optional<Writing> Reserve(const std::shared_ptr<Folder>& folder, const PageInfo& page, const Reservation& reservation)
+    {
+        {
+            const std::scoped_lock lock(mutex);
+            if (reservation.cancelled || !CanCopy(PathKey(folder->path), folder, page) || folder->blocked || !folder->pages) return std::nullopt;
+        }
+        if (!folder->savedPages && !WriteIndex(*folder)) return std::nullopt;
+        if (!HasSpace(page.bytes) || !MakeRoom(folder, page.bytes)) return std::nullopt;
+        StartRetention(*folder);
+        Writing writing{{folder->next, page.name, page.bytes, page.modified, page.bytes, {}, {}}, JoinPath(folder->directory, TemporaryName(folder->next))};
+        if (!Append(*folder, FormatCopy(writing.record))) return std::nullopt;
+        ++folder->next;
+        const std::scoped_lock lock(mutex);
+        if (reservation.cancelled) return folder->rewrite = true, std::nullopt;
+        folder->writing.emplace(page.name, writing);
+        return writing;
+    }
+    // PDF を書き終えたか、途中でやめた
+    void Finish(const std::shared_ptr<Folder>& folder, const Task& task)
+    {
+        const Writing& written = task.written;
+        bool known = false, wanted = false, emptied = false;
+        {
+            const std::scoped_lock lock(mutex);
+            const auto it = folder->writing.find(written.record.name);
+            known = it != folder->writing.end() && it->second.temporary == written.temporary; // 複製先を変えると、なくなる
+            wanted = known && task.complete && !it->second.cancelled;
+            emptied = paused.contains(PathKey(folder->path));
+        }
+        DWORD code = task.error;
+        const bool stored = wanted && MoveFileExW(written.temporary.c_str(), JoinPath(folder->directory, CopyName(written.record.number)).c_str(), 0);
+        if (wanted && !stored) {
+            code = GetLastError();
+            LogFailure("MoveFileExW", code);
+        }
+        if (stored) Store(*folder, written.record);
+        else RemoveFile(written.temporary); // 表示に使っている間でも消せる
+        if (known) {
+            const std::scoped_lock lock(mutex);
+            folder->writing.erase(written.record.name);
+            folder->rewrite |= !stored;
+        }
+        if (known && !stored && emptied) FinishRemoval(*folder, true); // 全削除の間に書いていた分
+        if (code != ERROR_SUCCESS) OnWriteFailure(code);
     }
 
     std::vector<std::shared_ptr<Folder>> Usage(std::vector<CopyUsage>& usage) const
@@ -541,6 +732,11 @@ struct CopyStore::Shared {
 
     bool MakeRoom(const std::shared_ptr<Folder>& folder, uint64_t need)
     {
+        {
+            const std::scoped_lock lock(mutex);
+            for (const auto& [key, other] : folders)
+                for (const auto& [name, writing] : other->writing) need += writing.record.stored; // これから増える分
+        }
         if (Bytes() + need <= options.capacity) return true;
         std::vector<CopyUsage> usage;
         const auto list = Usage(usage);
@@ -591,7 +787,7 @@ struct CopyStore::Shared {
         bool empty = false;
         {
             const std::scoped_lock lock(mutex);
-            empty = folder.copies.empty();
+            empty = folder.copies.empty() && folder.writing.empty();
         }
         if (all && empty) {
             if (!RemoveFile(JoinPath(folder.directory, kIndexName))) return;
@@ -715,6 +911,7 @@ struct CopyStore::Shared {
                 for (const auto& [key, folder] : folders) {
                     folder->directory = JoinPath(options.folder, DirectoryName(key));
                     folder->copies.clear();
+                    folder->writing.clear();
                     folder->bytes = 0;
                     folder->savedPages = nullptr;
                     folder->next = 1;
@@ -817,7 +1014,7 @@ struct CopyStore::Shared {
             if (Closing()) return false;
             const std::wstring image = JoinPath(directory, CopyName(copy.number));
             ok &= RemoveFile(image);
-            ok &= RemoveFile(image + L".tmp"); // 書いている途中で終わった
+            ok &= RemoveFile(JoinPath(directory, TemporaryName(copy.number))); // 書いている途中で終わった
         }
         if (!ok || !RemoveFile(file)) return false;
         if (!RemoveDirectoryW(directory.c_str())) LogFailure("RemoveDirectoryW", GetLastError()); // ほかのファイルがあれば残る
@@ -846,6 +1043,13 @@ struct CopyStore::Shared {
         return bytes;
     }
 
+    // PDF の表示が待つもの。PDF のあるフォルダーは、一覧の記録を終えないと、書く場所を用意できない
+    static bool IsUrgent(const Task& task)
+    {
+        return task.kind == Task::Kind::Reserve || task.kind == Task::Kind::Finish ||
+               (task.kind == Task::Kind::Listing && std::ranges::any_of(*task.pages, [](const PageInfo& page) { return page.pdfPage != 0; }));
+    }
+
     void Execute(Task& task)
     {
         Folder& folder = *task.folder;
@@ -853,6 +1057,18 @@ struct CopyStore::Shared {
         case Task::Kind::Listing: return SaveListing(folder, task.pages);
         case Task::Kind::Access: return SaveAccess(folder);
         case Task::Kind::Copy: return Copy(task.folder, task.page, *task.bytes);
+        case Task::Kind::Finish: return Finish(task.folder, task);
+        case Task::Kind::Reserve: {
+            std::optional<Writing> place = Reserve(task.folder, task.page, *task.reservation);
+            const std::scoped_lock lock(mutex);
+            if (task.reservation->cancelled && place) { // 用意している間に、待つのをやめた
+                folder.writing.erase(task.page.name);
+                folder.rewrite = true;
+            }
+            task.reservation->place = std::move(place);
+            task.reservation->done = true;
+            return;
+        }
         case Task::Kind::Remove:
             folder.rewrite = true;
             if (IsPlainFolder(folder.directory)) RemoveFile(JoinPath(folder.directory, CopyName(task.number)));
@@ -903,7 +1119,7 @@ struct CopyStore::Shared {
                 Task task = std::move(tasks.front());
                 tasks.pop_front();
                 busy = true;
-                const bool hurry = queuedBytes > kHurryBytes;
+                const bool hurry = queuedBytes > kHurryBytes || IsUrgent(task);
                 lock.unlock();
                 background.Set(!hurry);
                 Guard([&] { Execute(task); });
@@ -994,6 +1210,8 @@ void CopyStore::Clear()
     dropped.reserve(shared_->tasks.size());
     std::unordered_set<std::string> paused = shared_->paused;
     for (const auto& [key, folder] : shared_->folders) paused.insert(key);
+    for (const auto& [key, folder] : shared_->folders)
+        for (auto& [name, writing] : folder->writing) writing.cancelled = true;
     for (Shared::Task& task : shared_->tasks) {
         if (task.kind != Shared::Task::Kind::Copy) continue;
         shared_->queuedBytes -= task.page.bytes;
@@ -1144,6 +1362,10 @@ Preloader::Functions CopyStore::Connect(Preloader::Functions functions) const
         if (copy.bytes.size() != record->stored) throw LoadFailure(LoadError::ReadFailed, "copy: size");
         return copy;
     };
+    functions.openCopy = [shared = shared_](const std::wstring& path, const PageInfo& page) { return shared->OpenCopy(PathKey(ToUtf8(path)), page); };
+    functions.copyPdf = [shared = shared_](const std::wstring& path, const PageInfo& page, const std::stop_token& stop, std::atomic<uint64_t>& progress) {
+        return shared->CopyPdf(path, page, stop, progress);
+    };
     functions.badCopy = [shared = shared_](const std::wstring& path, const PageInfo& page) { shared->OnBadCopy(PathKey(ToUtf8(path)), page.name); };
     functions.loaded = [shared = shared_](const std::wstring& path, const PageInfo& page, std::shared_ptr<const FileBytes> bytes) {
         shared->OnLoaded(PathKey(ToUtf8(path)), page, std::move(bytes));
@@ -1151,8 +1373,36 @@ Preloader::Functions CopyStore::Connect(Preloader::Functions functions) const
     return functions;
 }
 
-PageLoader::LoadImageFunction CopyStore::Connect(PageLoader::LoadImageFunction load) const
+PageLoader::LoadPdfFunction CopyStore::Connect(PageLoader::LoadPdfFunction load) const
 {
+    return [shared = shared_, load = std::move(load)](const std::wstring& path, bool direct, const std::stop_token& stop) {
+        const size_t slash = path.rfind(L'\\');
+        std::wstring file;
+        const auto record = direct || slash == std::wstring::npos ? std::nullopt : shared->FindRecord(PathKey(ToUtf8(path.substr(0, slash))), ToUtf8(path.substr(slash + 1)), file);
+        if (record) {
+            try {
+                return OpenPdfFile(file);
+            } catch (const LoadFailure&) { // 複製を使えなければ、保存場所から読む
+            }
+        }
+        return load(path, direct, stop);
+    };
+}
+
+PageLoader::ReadFolderFunction CopyStore::FolderReader() const
+{
+    return [shared = shared_](const std::wstring& path, const std::stop_token& stop) {
+        PageList known;
+        {
+            const std::string key = PathKey(ToUtf8(path));
+            const std::scoped_lock lock(shared->mutex);
+            if (const auto folder = shared->Find(key)) known = folder->pages;
+        }
+        return ReadFolderAgain(path, known ? std::span<const PageInfo>(*known) : std::span<const PageInfo>(), stop);
+    };
+}
+
+PageLoader::LoadImageFunction CopyStore::Connect(PageLoader::LoadImageFunction load) const{
     return [shared = shared_, load = std::move(load)](const std::wstring& path, Size area, const std::stop_token& stop) {
         const size_t slash = path.rfind(L'\\');
         std::wstring file;

@@ -1753,14 +1753,20 @@ void DeleteImages(int count)
     Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
-// PDF を開き、先読みされたページと、まだのページへ移る。external なら、直接開かずに全体を読む(NAS と同じ経路。読む速さは内蔵ドライブのもの)
-void Pdf(const fs::path& folder, Size area, bool external)
+// Memory は、直接開かずに全体をメモリに読む。Copies は、読みながら複製し、2回目からは複製を開く(NAS と同じ経路。読む速さは内蔵ドライブのもの)
+enum class PdfSourceKind { Direct, Memory, Copies };
+
+// PDF を開き、先読みされたページと、まだのページへ移る。
+void Pdf(const fs::path& folder, Size area, PdfSourceKind kind)
 {
+    const test::TempFolder data;
+    const bool copies = kind == PdfSourceKind::Copies;
     MainWindow::Options options;
-    if (external)
-        options.readFolder = [](const std::wstring& path, const std::stop_token& stop) {
+    if (copies) options.copies.folder = (data.Path() / L"copies").wstring();
+    if (kind != PdfSourceKind::Direct)
+        options.readFolder = [copies](const std::wstring& path, const std::stop_token& stop) {
             std::vector<PageInfo> pages = ReadFolder(path, stop);
-            for (PageInfo& page : pages) page.direct = false;
+            for (PageInfo& page : pages) page.direct = false, page.notDownloaded = copies; // 内蔵ドライブでも、複製の対象にする
             return pages;
         };
     Session session(options, area);
@@ -1778,6 +1784,7 @@ void Pdf(const fs::path& folder, Size area, bool external)
         }
         if (i >= 3) open.push_back(Ms(Clock::now() - begin)); // 最初の3回は、Windows の部品の読み込みを含む
         else printf("     open %d: %.1f ms\n", i + 1, Ms(Clock::now() - begin));
+        if (copies) Expect("PDF is copied", session.Until([&] { return session.Window().Copies()->Idle() && session.Window().Copies()->Count() > 0; }));
         session.Reset();
         const auto end = Clock::now();
         session.Key(VK_END); // まだ描いていない
@@ -1810,11 +1817,12 @@ void Pdf(const fs::path& folder, Size area, bool external)
 }
 
 // ページ数とサイズの大きい PDF。1ページにつき 500KB の、意味のないデータを足す
-void LargePdf(int pages)
+void LargePdf(int pages, bool copies)
 {
     const test::TempFolder folder;
     folder.Write(L"1.pdf", test::MakePdf({pages, false, 500000}));
-    Pdf(folder.Path(), {1920, 1080}, false);
+    if (copies) return Pdf(folder.Path(), {1920, 1080}, PdfSourceKind::Copies);
+    Pdf(folder.Path(), {1920, 1080}, PdfSourceKind::Direct);
     LowMemory(folder.Path(), 450);
 }
 
@@ -1951,8 +1959,9 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));
         else if (command == L"flip") Flip(argv[2]);
         else if (command == L"cycles") Cycles(argv[2], argc > 3 ? std::max(50, _wtoi(argv[3])) : 100);
-        else if (command == L"pdf" && argc >= 5) Pdf(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, argc > 5);
-        else if (command == L"largepdf") LargePdf(_wtoi(argv[2]));
+        else if (command == L"pdf" && argc >= 5) Pdf(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))},
+                                                  argc <= 5 ? PdfSourceKind::Direct : std::wstring_view(argv[5]) == L"copies" ? PdfSourceKind::Copies : PdfSourceKind::Memory);
+        else if (command == L"largepdf") LargePdf(_wtoi(argv[2]), argc > 3);
         else if (command == L"large" && argc == 4) Large(argv[2], _wtoi(argv[3]));
         else if (command == L"delete") DeleteImages(_wtoi(argv[2]));
     else if (command == L"huge") HugeImages(argv[2]);
