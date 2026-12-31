@@ -3,6 +3,7 @@
 #include "ui/resource.h"
 #include "ui/theme.h"
 
+#include <commctrl.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -68,8 +69,31 @@ FolderTiles::FolderTiles(HWND parent, Handler handler) : handler_(std::move(hand
         LogFailure("CreateWindowExW(list)", GetLastError());
         throw std::runtime_error("list");
     }
+    if (!SetWindowSubclass(list_, ListProc, 0, reinterpret_cast<DWORD_PTR>(this))) {
+        LogFailure("SetWindowSubclass(list)", GetLastError());
+        throw std::runtime_error("list");
+    }
     ListView_SetExtendedListViewStyle(list_, LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
     Rebuild();
+}
+
+LRESULT CALLBACK FolderTiles::ListProc(HWND list, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR tiles)
+{
+    switch (message) {
+    case LVM_GETITEMTEXTA:
+    case LVM_GETITEMTEXTW:
+    case LVM_GETITEMA:
+    case LVM_GETITEMW: {
+        bool& naming = reinterpret_cast<FolderTiles*>(tiles)->naming_;
+        const bool before = std::exchange(naming, true);
+        const LRESULT result = DefSubclassProc(list, message, wParam, lParam);
+        naming = before;
+        return result;
+    }
+    case WM_NCDESTROY: RemoveWindowSubclass(list, ListProc, id); break;
+    default: break;
+    }
+    return DefSubclassProc(list, message, wParam, lParam);
 }
 
 void FolderTiles::Rebuild()
@@ -300,8 +324,9 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
     case LVN_GETDISPINFOW: {
         LVITEMW& item = reinterpret_cast<NMLVDISPINFOW*>(lParam)->item;
         if (!(item.mask & LVIF_TEXT) || item.cchTextMax <= 0) return 0;
-        std::wstring text;
-        if (valid(item.iItem) && !selecting_) {
+        // リストが自分で尋ねるのは、文字の幅を測るため。長い名前を返すと、横にスクロールする範囲ができる。名前は DrawTile が描く
+        std::wstring text = L" ";
+        if (valid(item.iItem) && naming_) {
             const Tile tile = handler_.tile(static_cast<size_t>(item.iItem));
             text = tile.name; // 読み上げで、評価と状態も伝える
             if (tile.rating) text += L" (" + FormatText(IDS_RATED, {std::to_wstring(tile.rating)}) + L")";
