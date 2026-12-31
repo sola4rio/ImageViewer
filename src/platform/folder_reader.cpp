@@ -68,7 +68,8 @@ std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token
         constexpr DWORD kRecall = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
         const uint64_t bytes = uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
         files.push_back({std::move(name), false, bytes, (data.dwFileAttributes & kRecall) != 0,
-                         uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime});
+                         uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime,
+                         (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(data.dwReserved0)});
     });
     return BuildPageList(std::move(files), CompareNatural);
 }
@@ -86,6 +87,12 @@ std::vector<std::wstring> ReadSubfolders(const std::wstring& path, const std::st
     result.reserve(names.size());
     for (const std::string& name : names) result.push_back(ToWide(name));
     return result;
+}
+
+bool FolderExists(const std::wstring& path)
+{
+    const DWORD attributes = GetFileAttributesW(ExtendedPath(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 std::string PathKey(std::string_view path)

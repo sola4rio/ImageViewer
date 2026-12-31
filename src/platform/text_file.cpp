@@ -63,6 +63,32 @@ DWORD ReplaceTextFile(const std::wstring& path, std::string_view text)
     return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) ? ERROR_SUCCESS : Fail("MoveFileExW", path);
 }
 
+DWORD ExportTextFile(const std::wstring& path, std::string_view text, const std::stop_token& stop)
+{
+    if (text.size() > kMaxTextBytes) return ERROR_FILE_TOO_LARGE;
+    const std::wstring temporary = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    DWORD code = ERROR_SUCCESS;
+    {
+        const UniqueHandle file(CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!file) return Fail("CreateFileW", temporary);
+        code = Write(file.Get(), text.data(), text.size(), temporary);
+        if (code == ERROR_SUCCESS && !FlushFileBuffers(file.Get())) code = Fail("FlushFileBuffers", temporary);
+    }
+    if (code == ERROR_SUCCESS && stop.stop_requested()) code = ERROR_CANCELLED;
+    if (code == ERROR_SUCCESS && !ReplaceFileW(path.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) {
+        code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_UNABLE_TO_MOVE_REPLACEMENT) { // 後者は、前のファイルを消した後に、名前を変えられなかった
+            const bool removed = code == ERROR_UNABLE_TO_MOVE_REPLACEMENT;
+            code = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) ? ERROR_SUCCESS : Fail("MoveFileExW", path);
+            if (code != ERROR_SUCCESS && removed) return code; // 内容が残っているのは、一時ファイルだけ
+        } else {
+            LogFailure("ReplaceFileW", code, path.c_str());
+        }
+    }
+    if (code != ERROR_SUCCESS && !DeleteFileW(temporary.c_str())) LogFailure("DeleteFileW", GetLastError(), temporary.c_str());
+    return code;
+}
+
 DWORD AppendTextFile(const std::wstring& path, std::string_view text)
 {
     const UniqueHandle file(CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));

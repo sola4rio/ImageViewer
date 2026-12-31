@@ -1,16 +1,22 @@
 #include "ui/settings_dialog.h"
 
+#include "core/amount_text.h"
 #include "core/utf8.h"
 #include "platform/copy_folder.h"
 #include "platform/folder_reader.h"
+#include "ui/confirm.h"
 #include "ui/folder_picker.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
 #include "ui/window.h"
 
 #include <commctrl.h>
+#include <initguid.h> // PROPID_ACC_NAME の実体を、ここに置く
+#include <oleacc.h>
+#include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -22,6 +28,8 @@ namespace {
 
 constexpr UINT kCheckedMessage = WM_APP + 20; // 結果は Check が持つので、引数は使わない
 constexpr int kAmountDigits = 9;
+constexpr UINT_PTR kUsageTimer = 1;
+constexpr UINT kUsageIntervalMs = 1000, kClearingIntervalMs = 100;
 
 struct Text {
     int control;
@@ -31,12 +39,45 @@ constexpr Text kTexts[] = {
     {IDC_PRELOAD_HEADING, IDS_PRELOAD_HEADING}, {IDC_MEMORY_LABEL, IDS_MEMORY_LABEL}, {IDC_COPY_HEADING, IDS_COPY_HEADING},
     {IDC_COPY, IDS_COPY_ENABLED}, {IDC_FOLDER_LABEL, IDS_FOLDER_LABEL}, {IDC_BROWSE, IDS_BROWSE},
     {IDC_CAPACITY_LABEL, IDS_CAPACITY_LABEL}, {IDC_DAYS_LABEL, IDS_DAYS_LABEL}, {IDC_SHRINK, IDS_SHRINK},
-    {IDC_SHRINK_NOTE, IDS_SHRINK_NOTE}, {IDC_HISTORY_HEADING, IDS_HISTORY}, {IDC_HISTORY_DAYS_LABEL, IDS_HISTORY_DAYS_LABEL},
+    {IDC_SHRINK_NOTE, IDS_SHRINK_NOTE}, {IDC_SHRINK_SIZE_LABEL, IDS_SHRINK_SIZE_LABEL}, {IDC_SHRINK_TIMES, IDS_SHRINK_TIMES},
+    {IDC_HISTORY_HEADING, IDS_HISTORY}, {IDC_HISTORY_DAYS_LABEL, IDS_HISTORY_DAYS_LABEL},
     {IDC_HISTORY_DAYS_NOTE, IDS_HISTORY_DAYS_NOTE}, {IDOK, IDS_OK}, {IDCANCEL, IDS_CANCEL},
 };
+// 数値の欄と、その値を選ぶスライダー
+struct Amount {
+    int edit, slider;
+    UINT label;
+    uint64_t step;
+    int page; // PageUp、PageDown と、溝を押したときに動く数
+};
+constexpr Amount kAmounts[] = {
+    {IDC_MEMORY, IDC_MEMORY_SLIDER, IDS_MEMORY_LABEL, 256, 4},
+    {IDC_CAPACITY, IDC_CAPACITY_SLIDER, IDS_CAPACITY_LABEL, 10, 5},
+    {IDC_DAYS, IDC_DAYS_SLIDER, IDS_DAYS_LABEL, 1, 7},
+    {IDC_HISTORY_DAYS, IDC_HISTORY_DAYS_SLIDER, IDS_HISTORY_DAYS_LABEL, 1, 7},
+};
 // 複製をオフにすると変えられないもの
-constexpr int kCopyControls[] = {IDC_FOLDER_LABEL, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY_LABEL, IDC_CAPACITY, IDC_CAPACITY_RANGE,
-                                 IDC_DAYS_LABEL, IDC_DAYS, IDC_DAYS_RANGE, IDC_SHRINK, IDC_SHRINK_NOTE};
+constexpr int kCopyControls[] = {IDC_FOLDER_LABEL, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY_LABEL, IDC_CAPACITY, IDC_CAPACITY_SLIDER, IDC_CAPACITY_RANGE,
+                                 IDC_DAYS_LABEL, IDC_DAYS, IDC_DAYS_SLIDER, IDC_DAYS_RANGE, IDC_SHRINK};
+// 縮小しなければ、変えられないもの
+constexpr int kShrinkControls[] = {IDC_SHRINK_SIZE_LABEL, IDC_SHRINK_SIZE, IDC_SHRINK_NOTE};
+constexpr int kSideControls[] = {IDC_SHRINK_WIDTH, IDC_SHRINK_TIMES, IDC_SHRINK_HEIGHT};
+
+// 見出しの文字から、アクセスキーを除く
+std::wstring LabelName(UINT label)
+{
+    std::wstring name = LoadText(label);
+    name.resize(std::min(name.size(), name.find(L"(&")));
+    return name;
+}
+
+// スライダーは、選ばれたことを親に知らせない。太い枠を描き直させる
+LRESULT CALLBACK SliderProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR) noexcept
+{
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) InvalidateRect(GetParent(hwnd), nullptr, TRUE);
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, SliderProc, id);
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
 
 UINT ProblemText(FolderProblem problem)
 {
@@ -46,6 +87,13 @@ UINT ProblemText(FolderProblem problem)
     case FolderProblem::Overlap: return IDS_FOLDER_OVERLAP;
     default: return IDS_FOLDER_NOT_WRITABLE;
     }
+}
+
+bool ConfirmClearCopies(HWND owner, const CopyStore::Storage& used, size_t unreachable)
+{
+    std::wstring detail = FormatText(IDS_CLEAR_CONFIRM_DETAIL, {ToWide(FormatBytes(used.bytes)), ToWide(FormatCount(used.count))});
+    if (unreachable > 0) detail = FormatText(IDS_CLEAR_CONFIRM_UNREACHABLE, {ToWide(FormatCount(unreachable))}) + L"\n\n" + detail;
+    return Confirm(owner, LoadText(IDS_SETTINGS), LoadText(IDS_CLEAR_CONFIRM), detail, LoadText(IDS_CLEAR_CONFIRM_CLEAR));
 }
 
 class SettingsDialog {
@@ -81,19 +129,25 @@ private:
             return FALSE;
         }
         try {
-            return self->OnMessage(message, wParam);
+            return self->OnMessage(message, wParam, lParam);
         } catch (const std::exception& e) { // 確定せずに続けられる
             LogFailure(e.what(), 0);
         }
         return FALSE;
     }
 
-    INT_PTR OnMessage(UINT message, WPARAM wParam)
+    INT_PTR OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
     {
         switch (message) {
         case WM_INITDIALOG: Fill(); return TRUE;
         case WM_COMMAND: OnCommand(LOWORD(wParam), HIWORD(wParam)); return TRUE;
         case kCheckedMessage: OnChecked(); return TRUE;
+        case WM_TIMER: UpdateUsage(); return TRUE;
+        case WM_HSCROLL: OnSlider(reinterpret_cast<HWND>(lParam)); return TRUE;
+        case WM_DESTROY:
+            for (const Amount& amount : kAmounts) ClearAccessibleName(amount.slider);
+            for (const int id : {IDC_SHRINK_WIDTH, IDC_SHRINK_HEIGHT}) ClearAccessibleName(id);
+            return FALSE;
         case WM_ERASEBKGND: {
             const auto dc = reinterpret_cast<HDC>(wParam);
             RECT client{};
@@ -109,6 +163,16 @@ private:
 
     HWND Item(int id) const { return GetDlgItem(hwnd_, id); }
     void SetText(int id, const std::wstring& text) const { SetWindowTextW(Item(id), text.c_str()); }
+    // 書き直すたびにちらつき、読み上げ直されるのを防ぐ
+    void SetChangedText(int id, const std::wstring& text) const
+    {
+        if (GetText(id) != text) SetText(id, text);
+    }
+    void Announce(const std::wstring& message) const
+    {
+        SetText(IDC_MESSAGE, message);
+        NotifyWinEvent(EVENT_SYSTEM_ALERT, Item(IDC_MESSAGE), OBJID_CLIENT, CHILDID_SELF); // 読み上げる
+    }
     std::wstring GetText(int id) const
     {
         std::wstring text(static_cast<size_t>(GetWindowTextLengthW(Item(id))) + 1, L'\0');
@@ -127,6 +191,7 @@ private:
             SetText(control, std::to_wstring(value));
             SetText(rangeControl, FormatText(rangeText, {std::to_wstring(range.min), std::to_wstring(range.max)}));
         };
+        PrepareSliders(); // 数値を入れると、位置が決まる
         const uint64_t memory = settings.memoryMb ? std::clamp(settings.memoryMb, context_.memoryRange.min, context_.memoryRange.max) : context_.defaultMemoryMb;
         amount(IDC_MEMORY, memory, IDC_MEMORY_RANGE, IDS_MEMORY_RANGE, context_.memoryRange);
         amount(IDC_CAPACITY, settings.copyGb, IDC_CAPACITY_RANGE, IDS_CAPACITY_RANGE, kCopyGbRange);
@@ -136,31 +201,177 @@ private:
         SetText(IDC_FOLDER, ToWide(settings.copyFolder));
         CheckDlgButton(hwnd_, IDC_COPY, settings.copy ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hwnd_, IDC_SHRINK, settings.shrink ? BST_CHECKED : BST_UNCHECKED);
+        PrepareSizes();
         EnableControls(true);
+        UpdateUsage();
+    }
+
+    SliderScale ScaleOf(const Amount& amount) const
+    {
+        const Range range = amount.edit == IDC_MEMORY ? context_.memoryRange : amount.edit == IDC_CAPACITY ? kCopyGbRange : amount.edit == IDC_DAYS ? kCopyDaysRange : kHistoryDaysRange;
+        return {range, amount.step};
+    }
+
+    void PrepareSliders()
+    {
+        if (const HRESULT hr = CoCreateInstance(__uuidof(CAccPropServices), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&names_)); FAILED(hr))
+            LogFailure("CoCreateInstance(CAccPropServices)", static_cast<DWORD>(hr)); // 読み上げに名前が出ないだけなので、続ける
+        for (const Amount& amount : kAmounts) {
+            const HWND slider = Item(amount.slider);
+            SendMessageW(slider, TBM_SETRANGEMAX, FALSE, static_cast<LPARAM>(ScaleOf(amount).Last()));
+            SendMessageW(slider, TBM_SETPAGESIZE, 0, amount.page);
+            if (!SetWindowSubclass(slider, SliderProc, 0, 0)) LogFailure("SetWindowSubclass", GetLastError());
+            SetAccessibleName(amount.slider, amount.label);
+        }
+    }
+    void SetAccessibleName(int id, UINT label) const
+    {
+        if (names_) names_->SetHwndPropStr(Item(id), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, PROPID_ACC_NAME, LabelName(label).c_str());
+    }
+    void ClearAccessibleName(int id) const
+    {
+        const MSAAPROPID name = PROPID_ACC_NAME;
+        if (names_) names_->ClearHwndProps(Item(id), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &name, 1);
+    }
+
+    // 縮小する大きさの一覧を作り、今の大きさを選ぶ。まだ選んでいなければ、一番大きいモニターにする
+    void PrepareSizes()
+    {
+        const HWND list = Item(IDC_SHRINK_SIZE);
+        const Settings& settings = context_.settings;
+        sizes_ = ShrinkChoices(context_.monitors);
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0); // 1つ加えるたびに、一覧の大きさを計算し直させない
+        for (const ShrinkChoice& choice : sizes_) {
+            const std::wstring text = FormatText(choice.monitor ? IDS_SHRINK_MONITOR : IDS_SHRINK_COMMON, {std::to_wstring(choice.size.width), std::to_wstring(choice.size.height)});
+            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+        }
+        SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(LoadText(IDS_SHRINK_CUSTOM).c_str()));
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        const Size size = settings.shrink || settings.shrinkSize.width ? ShrinkArea(settings) : sizes_.front().size;
+        SendMessageW(list, CB_SETCURSEL, static_cast<WPARAM>(std::ranges::find(sizes_, size, &ShrinkChoice::size) - sizes_.begin()), 0); // なければ、最後の「数値で指定」
+        for (const int id : {IDC_SHRINK_WIDTH, IDC_SHRINK_HEIGHT}) SendMessageW(Item(id), EM_LIMITTEXT, kAmountDigits, 0);
+        SetAccessibleName(IDC_SHRINK_WIDTH, IDS_SHRINK_WIDTH);
+        SetAccessibleName(IDC_SHRINK_HEIGHT, IDS_SHRINK_HEIGHT);
+        ShowSides(size);
+    }
+    void ShowSides(Size size) const
+    {
+        SetText(IDC_SHRINK_WIDTH, std::to_wstring(size.width));
+        SetText(IDC_SHRINK_HEIGHT, std::to_wstring(size.height));
+    }
+    // 選んだ項目の番号。「数値で指定」なら sizes_.size()
+    size_t ChosenSize() const { return std::min(sizes_.size(), static_cast<size_t>(SendMessageW(Item(IDC_SHRINK_SIZE), CB_GETCURSEL, 0, 0))); }
+    void OnSizeChosen()
+    {
+        if (const size_t chosen = ChosenSize(); chosen < sizes_.size()) ShowSides(sizes_[chosen].size); // 数値で指定するときは、今の値から直せる
+        EnableControls(true);
+        if (!check_) SetText(IDC_MESSAGE, {});
+    }
+
+    // 数値に合わせて、スライダーを動かす。範囲の外なら、そのままにする
+    void MoveSlider(int edit)
+    {
+        const auto amount = std::ranges::find(kAmounts, edit, &Amount::edit);
+        if (amount == std::end(kAmounts)) return;
+        const SliderScale scale = ScaleOf(*amount);
+        const std::optional<uint64_t> value = ParseAmount(ToUtf8(GetText(edit)), scale.range);
+        if (!value) return;
+        size_t& position = positions_[static_cast<size_t>(amount - std::begin(kAmounts))];
+        position = scale.PositionOf(*value);
+        SendMessageW(Item(amount->slider), TBM_SETPOS, TRUE, static_cast<LPARAM>(position));
+    }
+    // スライダーを動かしたら、数値を変える。触れただけで動いていなければ、刻みの間の値を残す
+    void OnSlider(HWND slider)
+    {
+        const auto amount = std::ranges::find_if(kAmounts, [&](const Amount& a) { return Item(a.slider) == slider; });
+        if (amount == std::end(kAmounts)) return;
+        const auto position = static_cast<size_t>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+        if (position != positions_[static_cast<size_t>(amount - std::begin(kAmounts))]) SetText(amount->edit, std::to_wstring(ScaleOf(*amount).ValueAt(position)));
+    }
+
+    // 先読みの使用量と、複製の使用量か全削除の進み具合を示す。
+    void UpdateUsage()
+    {
+        if (context_.preloadUsed) {
+            const PreloadUsage preload = context_.preloadUsed();
+            SetChangedText(IDC_MEMORY_USAGE, FormatText(IDS_MEMORY_USAGE, {ToWide(FormatBytes(preload.used)), ToWide(FormatBytes(preload.limit))}));
+        }
+        const CopyStore::Storage used = context_.copiesUsed ? context_.copiesUsed() : CopyStore::Storage{0, 0, true};
+        const std::wstring count = ToWide(FormatCount(used.count));
+        SetChangedText(IDC_COPY_USAGE, used.clearing ? FormatText(IDS_CLEARING, {count})
+                                       : used.counted ? FormatText(IDS_COPY_USAGE, {ToWide(FormatBytes(used.bytes)), count})
+                                                      : LoadText(IDS_COPY_COUNTING));
+        SetChangedText(IDC_CLEAR_COPIES, LoadText(used.clearing ? IDS_CLEAR_STOP : IDS_CLEAR_COPIES));
+        const HWND button = Item(IDC_CLEAR_COPIES);
+        const bool enabled = used.clearing || (used.counted && used.count > 0);
+        if (!enabled && GetFocus() == button) SendMessageW(hwnd_, WM_NEXTDLGCTL, 0, FALSE); // 無効にする前に、フォーカスを移す
+        EnableWindow(button, enabled);
+        if (clearing_ && !used.clearing && !check_) {
+            if (used.left > 0) Announce(FormatText(IDS_CLEAR_LEFT, {ToWide(FormatCount(used.left))}));
+            else Announce(LoadText(used.failed ? IDS_CLEAR_FAILED : cancelled_ ? IDS_CLEAR_STOPPED : IDS_CLEARED));
+        }
+        if (clearing_ != used.clearing || !timer_) timer_ = SetTimer(hwnd_, kUsageTimer, used.clearing ? kClearingIntervalMs : kUsageIntervalMs, nullptr) != 0;
+        clearing_ = used.clearing;
+    }
+
+    // 複製を消し始めるか、途中で止める。
+    void ClearCopies()
+    {
+        if (!context_.copiesUsed || !context_.clearCopies || !context_.cancelClearing) return;
+        CopyStore::Storage used = context_.copiesUsed();
+        if (used.clearing) {
+            cancelled_ = true;
+            context_.cancelClearing();
+            return;
+        }
+        if (clearing_) return UpdateUsage(); // 「中止」を押す直前に終わった
+        const size_t unreachable = context_.unreachable ? context_.unreachable() : 0;
+        if (!(context_.confirmClearCopies ? context_.confirmClearCopies(hwnd_, used, unreachable) : ConfirmClearCopies(hwnd_, used, unreachable)) || !hwnd_) return;
+        if (!check_) SetText(IDC_MESSAGE, {});
+        cancelled_ = false;
+        try {
+            context_.clearCopies();
+        } catch (const std::bad_alloc&) { // 何も消していない
+            return Announce(LoadText(IDS_CLEAR_FAILED));
+        }
+        clearing_ = true; // すぐに終わっても、結果を示す
+        timer_ = false;
+        UpdateUsage();
     }
 
     void EnableControls(bool enabled) const
     {
         const bool copy = enabled && Checked(IDC_COPY);
+        const bool shrink = copy && Checked(IDC_SHRINK);
         for (const int id : kCopyControls) EnableWindow(Item(id), copy);
-        for (const int id : {IDC_MEMORY_LABEL, IDC_MEMORY, IDC_MEMORY_RANGE, IDC_COPY, IDC_HISTORY_DAYS_LABEL, IDC_HISTORY_DAYS, IDC_HISTORY_DAYS_RANGE, IDC_HISTORY_DAYS_NOTE, IDOK}) EnableWindow(Item(id), enabled);
+        for (const int id : kShrinkControls) EnableWindow(Item(id), shrink);
+        for (const int id : kSideControls) EnableWindow(Item(id), shrink && ChosenSize() == sizes_.size());
+        for (const int id : {IDC_MEMORY_LABEL, IDC_MEMORY, IDC_MEMORY_SLIDER, IDC_MEMORY_RANGE, IDC_COPY, IDC_HISTORY_DAYS_LABEL, IDC_HISTORY_DAYS, IDC_HISTORY_DAYS_SLIDER, IDC_HISTORY_DAYS_RANGE, IDC_HISTORY_DAYS_NOTE, IDOK}) EnableWindow(Item(id), enabled);
     }
 
     void OnCommand(int id, int notification)
     {
-        const bool edit = id == IDC_MEMORY || id == IDC_FOLDER || id == IDC_CAPACITY || id == IDC_DAYS || id == IDC_HISTORY_DAYS;
+        if (id == IDC_SHRINK_SIZE) {
+            if (notification == CBN_SETFOCUS || notification == CBN_KILLFOCUS) InvalidateRect(hwnd_, nullptr, TRUE); // 太い枠を描き直す
+            if (notification == CBN_SELCHANGE) OnSizeChosen();
+            return;
+        }
+        const bool edit = id == IDC_MEMORY || id == IDC_FOLDER || id == IDC_CAPACITY || id == IDC_DAYS || id == IDC_HISTORY_DAYS || id == IDC_SHRINK_WIDTH || id == IDC_SHRINK_HEIGHT;
         if (edit ? notification == EN_SETFOCUS || notification == EN_KILLFOCUS : notification == BN_SETFOCUS || notification == BN_KILLFOCUS)
             InvalidateRect(hwnd_, nullptr, TRUE); // 太い枠を描き直す
+        if (edit && notification == EN_CHANGE) MoveSlider(id);
         const bool changed = (edit && notification == EN_CHANGE) || (id == IDC_COPY && notification == BN_CLICKED);
         if (changed && !check_) SetText(IDC_MESSAGE, {}); // 直し始めたら、前の指摘を消す
         if (edit || notification != BN_CLICKED) return;
         switch (id) {
-        case IDC_COPY: EnableControls(true); break;
+        case IDC_COPY:
+        case IDC_SHRINK: EnableControls(true); break;
         case IDC_BROWSE:
             if (const auto folder = PickFolder(hwnd_)) SetText(IDC_FOLDER, *folder);
             break;
+        case IDC_CLEAR_COPIES: ClearCopies(); break;
         case IDOK:
-            if (!check_) Confirm();
+            if (!check_) Accept();
             break;
         case IDCANCEL: EndDialog(hwnd_, IDCANCEL); break;
         default: break;
@@ -169,8 +380,7 @@ private:
 
     void Reject(int control, const std::wstring& message) const
     {
-        SetText(IDC_MESSAGE, message);
-        NotifyWinEvent(EVENT_SYSTEM_ALERT, Item(IDC_MESSAGE), OBJID_CLIENT, CHILDID_SELF); // 読み上げる
+        Announce(message);
         MessageBeep(MB_ICONWARNING);
         SendMessageW(hwnd_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(Item(control)), TRUE);
         SendMessageW(Item(control), EM_SETSEL, 0, -1);
@@ -180,13 +390,11 @@ private:
     {
         const std::optional<uint64_t> amount = ParseAmount(ToUtf8(GetText(control)), range);
         if (amount) return value = *amount, true;
-        std::wstring name = LoadText(label);
-        name.resize(std::min(name.size(), name.find(L"(&"))); // アクセスキーを除く
-        Reject(control, FormatText(IDS_AMOUNT_ERROR, {name, std::to_wstring(range.min), std::to_wstring(range.max)}));
+        Reject(control, FormatText(IDS_AMOUNT_ERROR, {LabelName(label), std::to_wstring(range.min), std::to_wstring(range.max)}));
         return false;
     }
 
-    void Confirm()
+    void Accept()
     {
         SetText(IDC_MESSAGE, {});
         Settings next = context_.settings;
@@ -196,6 +404,11 @@ private:
         if (next.copy) { // オフなら、変えられない項目は前の値のままにする
             if (!ReadAmount(IDC_CAPACITY, IDS_CAPACITY_LABEL, kCopyGbRange, next.copyGb) || !ReadAmount(IDC_DAYS, IDS_DAYS_LABEL, kCopyDaysRange, next.copyDays)) return;
             next.shrink = Checked(IDC_SHRINK);
+            if (next.shrink) {
+                uint64_t width = 0, height = 0;
+                if (!ReadAmount(IDC_SHRINK_WIDTH, IDS_SHRINK_WIDTH, kShrinkSideRange, width) || !ReadAmount(IDC_SHRINK_HEIGHT, IDS_SHRINK_HEIGHT, kShrinkSideRange, height)) return;
+                next.shrinkSize = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+            }
             next.copyFolder = ToUtf8(EnteredFolder());
         }
         if (!ReadAmount(IDC_HISTORY_DAYS, IDS_HISTORY_DAYS_LABEL, kHistoryDaysRange, next.historyDays)) return;
@@ -262,7 +475,11 @@ private:
     const SettingsContext& context_;
     HWND hwnd_ = nullptr;
     Settings edited_;
+    Microsoft::WRL::ComPtr<IAccPropServices> names_; // スライダーの読み上げの名前
+    std::vector<ShrinkChoice> sizes_; // 縮小する大きさの一覧。この後に「数値で指定」が並ぶ
+    std::array<size_t, std::size(kAmounts)> positions_{}; // スライダーの、前に決めた位置
     std::shared_ptr<Check> check_; // 確かめている間だけ
+    bool clearing_ = false, cancelled_ = false, timer_ = false; // 前に見たときの様子
 };
 
 } // namespace

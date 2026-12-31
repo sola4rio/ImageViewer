@@ -80,6 +80,41 @@ TEST(LibraryRemoves)
     CHECK(library.At(2).id != id); // 番号は使い回さない
 }
 
+TEST(LibraryMovesGroups)
+{
+    const auto move = [](const std::vector<size_t>& indices, size_t before) {
+        Library library = Make({"a", "b", "c", "d", "e"});
+        for (size_t i = 0; i < 5; ++i) library.SetPages(i, Pages(std::vector<std::string>(i + 1, "x")));
+        const size_t landed = library.Move(indices, before);
+        const std::string order = Order(library);
+        for (size_t i = 0; i < 5; ++i) CHECK_EQ(library.Plans()[i].pages.size(), size_t(order[i] - 'a') + 1); // 計画用の情報も一緒に動く
+        CHECK(order[landed] == char('a' + indices.front()));
+        return order;
+    };
+    CHECK_EQ(move({0, 1}, 4), "cdabe");
+    CHECK_EQ(move({3, 4}, 0), "deabc");
+    CHECK_EQ(move({0, 2, 4}, 3), "baced"); // 離れていても、今の順のまま集まる
+    CHECK_EQ(move({0, 2}, 5), "bdeac");
+    CHECK_EQ(move({0, 2}, 99), "bdeac");
+    CHECK_EQ(move({1, 2}, 2), "abcde"); // 自分たちの間なら、動かない
+    CHECK_EQ(move({0, 1, 2, 3, 4}, 2), "abcde");
+}
+
+TEST(LibraryRemovesGroups)
+{
+    Library library = Make({"a", "b", "c", "d", "e"});
+    library.SetPages(3, Pages({"1", "2"}));
+    library.Remove(std::vector<size_t>{0, 2, 4});
+    CHECK_EQ(Order(library), "bd");
+    CHECK(library.Plans().size() == 2 && library.Plans()[1].pages.size() == 2);
+    CHECK_EQ(library.Add("f"), 2u);
+    CHECK((library.ManualOrder() == std::vector<size_t>{0, 1, 2}));
+    library.Remove(std::vector<size_t>{});
+    CHECK_EQ(library.Count(), 3u);
+    library.Remove(std::vector<size_t>{0, 1, 2});
+    CHECK_EQ(library.Count(), 0u);
+}
+
 TEST(RepresentativeFollowsLastViewed)
 {
     Library library = Make({"a"});
@@ -153,6 +188,7 @@ TEST(ManualOrderSurvivesChangesWhileArranged)
     Arrange(library, FolderOrder::Newest, "a b ");
     CHECK_EQ(Order(library), "badc");
     CHECK_EQ(library.Move(0, 4), 0u); // 手動でない間は動かさない
+    CHECK_EQ(library.Move(std::vector<size_t>{1, 2}, 4), 1u);
     CHECK_EQ(Order(library), "badc");
     library.Remove(1);
     CHECK_EQ(library.Add("e"), 3u);
@@ -163,6 +199,38 @@ TEST(ManualOrderSurvivesChangesWhileArranged)
     CHECK_EQ(Order(library), "dbce");
     library.Move(0, 4);
     CHECK_EQ(Order(library), "bced");
+    Arrange(library, FolderOrder::Newest, "d e ");
+    CHECK_EQ(Order(library), "edbc");
+    library.Remove(std::vector<size_t>{0, 2}); // 並べ替えている間にまとめて外しても、残りの手動の順は変わらない
+    Arrange(library, FolderOrder::Manual, "");
+    CHECK_EQ(Order(library), "cd");
+}
+
+TEST(HiddenFoldersFollowShownOnes)
+{
+    Library library = Make({"a", "b", "c", "d"});
+    library.SetPages(3, Pages({"1", "2"}));
+    const auto filter = [&](FolderOrder order, const std::string& shown) {
+        library.Arrange(order, [](const FolderEntry& entry) { return static_cast<uint64_t>(entry.path[0]); },
+                        [&](const FolderEntry& entry) { return shown.find(entry.path) != std::string::npos; });
+    };
+    CHECK_EQ(library.Shown(), 4u);
+    filter(FolderOrder::Newest, "bd");
+    CHECK(Order(library) == "dbca" && library.Shown() == 2 && library.Plans()[0].pages.size() == 2);
+    filter(FolderOrder::Manual, "bd");
+    CHECK(Order(library) == "bdac" && library.Shown() == 2);
+    CHECK_EQ(library.Move(0, 2), 0u); // 隠れているものがある間は動かさない
+    CHECK_EQ(Order(library), "bdac");
+    CHECK(library.Add("e") == 2 && Order(library) == "bdeac" && library.Shown() == 3); // 見えているものの末尾
+    CHECK(library.Plans().size() == 5 && library.Plans()[1].pages.size() == 2 && library.Plans()[2].pages.empty());
+    CHECK(library.Add("a") == 3 && library.Shown() == 3);
+    library.Remove(std::vector<size_t>{0, 3}); // 見えているものと、隠れているもの
+    CHECK(Order(library) == "dec" && library.Shown() == 2);
+    filter(FolderOrder::Manual, "");
+    CHECK(library.Shown() == 0 && library.Count() == 3);
+    CHECK(library.Add("f") == 0 && library.Shown() == 1);
+    Arrange(library, FolderOrder::Manual, "");
+    CHECK(Order(library) == "cdef" && library.Shown() == 4); // 手動の順は失わない
 }
 
 TEST(LibraryKeepsPagesWhenCheckFails)

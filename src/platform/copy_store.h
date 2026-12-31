@@ -25,7 +25,8 @@ public:
         bool waitForSettings = false; // 最初の Configure まで、何も読み書きしない
         uint64_t capacity = 50ull << 30;
         std::chrono::seconds keep = std::chrono::hours(24 * 14);
-        bool shrink = false; // フルHDに縮小する
+        bool shrink = false; // shrinkSize に収まる大きさへ縮小する
+        Size shrinkSize{1920, 1080};
         uint64_t lowSpace = 5ull << 30, enoughSpace = 6ull << 30;
         std::chrono::milliseconds retryInterval = std::chrono::seconds(60);  // 複製をやめた後、確かめ直すまで
         std::chrono::milliseconds roomTimeout{500}; // 書き込みを待つ分がいっぱいのとき、空くのを待つ時間
@@ -44,6 +45,16 @@ public:
         std::chrono::seconds keep{};
         bool shrink = false;
         std::vector<std::wstring> oldFolders;
+        Size shrinkSize{1920, 1080};
+    };
+    // 複製の使用量と、全削除の様子
+    struct Storage {
+        uint64_t bytes = 0;
+        size_t count = 0;
+        bool counted = false;  // 記録を読み終え、数が確かになった
+        bool clearing = false; // 削除の途中
+        size_t left = 0;       // 前の削除で、使用中などで消せなかった数
+        bool failed = false;   // 前の削除を、メモリの不足などで続けられなかった
     };
 
     // 前回の記録を裏で読む。notify は、記録を読んだとき、状態が変わったとき、前の複製先を消し終えたときに、ワーカースレッドから呼ぶ。
@@ -55,21 +66,32 @@ public:
 
     // 待たずに戻り、裏で切り替える。folder を変えたら、前の場所の複製は使わない。
     void Configure(Settings settings);
+    // 記録にある複製を、裏ですべて消す。待っている書き込みは捨てる。
+    // 今あるフォルダーは、次の Touch か次の起動まで、複製し直さない。
+    void Clear();
+    // 消した分は戻らない。残りは使い続ける
+    void CancelClear();
     // 複製を消し終えた、前の複製先
     std::vector<std::wstring> TakeCleared();
 
     // 保存場所で確かめたファイルの一覧を伝える。複製の対象でないフォルダーなら、何もしない。
     void SetListing(const std::string& path, PageList pages, bool external);
+    // 複製の記録があるフォルダーの一覧を、画像を消した後のものに替える。除いた画像の複製も消す
+    void ReplaceListing(const std::string& path, PageList pages);
     // 前回の一覧。なければ null
     PageList Listing(const std::string& path) const;
     // 新しく読んだ記録のフォルダー。PathKey の形で返す
     std::vector<std::string> TakeLoaded();
-    // 利用者がフォルダーを見た。期限と、消す順番に使う
+    // 利用者がフォルダーを開いた。最後に見た日時を、期限と、消す順番に使う
     void Touch(const std::string& path);
+    // 開いたまま見続けている。日時だけを新しくし、全削除の後の複製は再開しない
+    void KeepViewing(const std::string& path);
 
     Status State() const; // 新しい複製を作らない設定なら Ok
     uint64_t Bytes() const;
     size_t Count() const;
+    Storage Used() const;
+    bool HasCopies(const std::string& path) const;
     // 記録を読み終え、待っている書き込みもない
     bool Idle() const;
 

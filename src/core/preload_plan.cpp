@@ -1,6 +1,7 @@
 #include "core/preload_plan.h"
 
 #include <algorithm>
+#include <span>
 
 namespace iv {
 
@@ -22,7 +23,7 @@ void ForEachNearest(size_t count, size_t center, int direction, size_t maxDistan
 
 class Builder {
 public:
-    Builder(const std::vector<PlanFolder>& folders, uint64_t unknownBytes, uint64_t fileBudget)
+    Builder(std::span<const PlanFolder> folders, uint64_t unknownBytes, uint64_t fileBudget)
         : folders_(folders), unknownBytes_(unknownBytes), fileLeft_(fileBudget), positions_(folders.size()) {}
 
     uint64_t Cost(size_t folder, size_t page, bool reduced) const
@@ -118,7 +119,7 @@ private:
         fileLeft_ -= bytes;
     }
 
-    const std::vector<PlanFolder>& folders_;
+    const std::span<const PlanFolder> folders_;
     uint64_t unknownBytes_;
     uint64_t fileLeft_;
     std::vector<std::vector<size_t>> positions_; // items の番号。使うフォルダーだけ確保する
@@ -132,9 +133,10 @@ PlanBudget SplitBudget(uint64_t limit)
     return {eighth * 2, eighth * 2, eighth * 3};
 }
 
-Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& position, uint64_t unknownBytes,
-               const PlanBudget& budget, bool keepReduced)
+Plan BuildPlan(const std::vector<PlanFolder>& all, const PlanPosition& position, uint64_t unknownBytes,
+               const PlanBudget& budget, bool keepReduced, size_t shown)
 {
+    const std::span folders = std::span(all).first(std::min(shown, all.size()));
     if (position.folder >= folders.size()) return {};
     if (folders[position.folder].pages.empty()) {
         // 読み込み中かエラーのフォルダー。隣へすぐ移れるように、代表画像だけを用意する
@@ -207,8 +209,9 @@ Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& posit
     return {std::move(builder.items), true, reduced};
 }
 
-Plan BuildListPlan(const std::vector<PlanFolder>& folders, const ListPosition& position, uint64_t unknownBytes, const PlanBudget& budget)
+Plan BuildListPlan(const std::vector<PlanFolder>& all, const ListPosition& position, uint64_t unknownBytes, const PlanBudget& budget, size_t shown)
 {
+    const std::span folders = std::span(all).first(std::min(shown, all.size()));
     if (folders.empty()) return {};
     Builder builder(folders, unknownBytes, budget.file);
     uint64_t left = budget.representative + budget.current;

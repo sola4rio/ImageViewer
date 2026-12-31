@@ -67,11 +67,17 @@ void Fill(CopyStore& store, const std::string& path, const std::vector<PageInfo>
 
 std::vector<fs::path> Files(const fs::path& folder)
 {
-    std::vector<fs::path> files;
-    if (fs::exists(folder))
-        for (const auto& entry : fs::recursive_directory_iterator(folder))
-            if (entry.is_regular_file()) files.push_back(entry.path());
-    return files;
+    for (;;) {
+        std::vector<fs::path> files;
+        try {
+            if (fs::exists(folder))
+                for (const auto& entry : fs::recursive_directory_iterator(folder))
+                    if (entry.is_regular_file()) files.push_back(entry.path());
+            return files;
+        } catch (const fs::filesystem_error& e) { // 列挙の途中でフォルダーが消えたら、初めから数え直す
+            if (e.code() != std::errc::no_such_file_or_directory) throw;
+        }
+    }
 }
 
 size_t CountImages(const fs::path& folder)
@@ -160,6 +166,27 @@ TEST(ChangedSourceReplacesCopy)
     store.Connect(Preloader::Functions{}).loaded(ToWide(kNas), Page(1, 100, 5), Bytes(Page(1, 50)));
     CHECK(WaitUntil([&] { return store.Idle(); }));
     CHECK(Has(store, kNas, Page(1)));
+}
+
+TEST(CopiesOfDeletedImagesAreRemoved)
+{
+    const TempFolder temp;
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        Fill(store, kNas, {Page(1), Page(2), Page(3)});
+        store.ReplaceListing(kNas, List({Page(2)}));
+        CHECK_EQ(store.Listing(kNas)->size(), 1u);
+        store.ReplaceListing("\\\\nas\\知らない", List({Page(1)})); // 複製していないフォルダーは、記録しない
+        CHECK(!store.Listing("\\\\nas\\知らない"));
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK(!Has(store, kNas, Page(1)) && Has(store, kNas, Page(2)) && CountImages(temp.Path()) == 1);
+        store.ReplaceListing(kNas, List({})); // すべて消した
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK(store.Count() == 0 && CountImages(temp.Path()) == 0);
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore); // 次に起動したときも、元に戻らない
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(store.Count() == 0 && (!store.Listing(kNas) || store.Listing(kNas)->empty()));
 }
 
 TEST(InterruptedCopyIsDiscarded)
@@ -277,6 +304,59 @@ TEST(CopyInUseIsRemovedLater)
         CHECK(WaitUntil([&] { return store.Count() == 1 && !Has(store, kNas, Page(2)) && Has(store, kNas, Page(1)); }));
     }
     CHECK(WaitUntil([&] { return store.Count() == 0 && Files(temp.Path()).empty(); }));
+}
+
+// 期限は、利用者が最後に見た日時から数える。先読みや一覧の確認では延ばさない
+TEST(OnlyViewingExtendsRetention)
+{
+    const TempFolder temp;
+    const Clock clock;
+    const std::string viewed = "\\\\nas\\viewed", preloaded = "\\\\nas\\preloaded";
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    {
+        CopyStore store(options, kIgnore);
+        Fill(store, viewed, {Page(1)});
+        Fill(store, preloaded, {Page(1)});
+        *clock.now += 10 * kDay;
+        store.Touch(viewed);
+        Fill(store, preloaded, {Page(1), Page(2)}); // 新しいページを、先読みで複製した
+        CHECK_EQ(store.Count(), 3u);
+    }
+    *clock.now += 5 * kDay;
+    options.cleanupDelay = 0ms;
+    CopyStore store(options, kIgnore);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+    CHECK(Has(store, viewed, Page(1)));
+}
+
+// 記録を読み終える前に、一覧の確認が終わったり、フォルダーを開いたりした場合
+TEST(AccessBeforeLoadIsCountedCorrectly)
+{
+    const TempFolder temp;
+    const Clock clock;
+    const std::string viewed = "\\\\nas\\viewed", unlisted = "\\\\nas\\unlisted", checked = "\\\\nas\\checked";
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    {
+        CopyStore store(options, kIgnore);
+        for (const std::string& path : {viewed, unlisted, checked}) Fill(store, path, {Page(1)});
+    }
+    *clock.now += 10 * kDay;
+    {
+        CopyStore::Options waiting = options;
+        waiting.waitForSettings = true;
+        CopyStore store(waiting, kIgnore);
+        store.SetListing(viewed, List({Page(1)}), true);
+        store.SetListing(checked, List({Page(1)}), true);
+        store.Touch(viewed);
+        store.Touch(unlisted); // 保存場所の確認より先に開いた
+        store.Configure({options.folder, true, options.capacity, options.keep, false, {}});
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3; }));
+    }
+    *clock.now += 5 * kDay;
+    options.cleanupDelay = 0ms;
+    CopyStore store(options, kIgnore);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() <= 2; }));
+    CHECK(Has(store, viewed, Page(1)) && Has(store, unlisted, Page(1)) && !Has(store, checked, Page(1)));
 }
 
 TEST(CapacityRemovesOlderFolders)
@@ -616,6 +696,38 @@ TEST(CopyingWaitsForSettings)
     CHECK(CountImages(temp.Path() / L"選んだ") == 1 && !fs::exists(temp.Path() / L"既定"));
 }
 
+TEST(ShrinkSizeIsChangedWithoutRestart)
+{
+    const TempFolder temp;
+    const ComScope com;
+    const auto jpeg = MakeJpeg(3840, 2160);
+    const auto image = std::make_shared<const FileBytes>(jpeg.begin(), jpeg.end());
+    const PageInfo page = Page(1, image->size());
+    CopyStore::Settings settings = SettingsFor(temp.Path());
+    settings.shrink = true;
+    settings.shrinkSize = {1280, 1280};
+    const auto apply = [&](CopyStore& store, Size size) { // 大きさを変えてから、元の画像を読む
+        settings.shrinkSize = size;
+        store.Configure(settings);
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        store.SetListing(kNas, List({page}), true);
+        const auto functions = store.Connect(Preloader::Functions{});
+        functions.loaded(ToWide(kNas), page, image);
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+        return MeasureImage(functions.readCopy(ToWide(kNas), page, {}).bytes);
+    };
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        CHECK(apply(store, {1280, 1280}) == Size(1280, 720));
+        CHECK(apply(store, {2560, 1440}) == Size(2560, 1440)); // 大きくしたら、作り直す
+        CHECK(apply(store, {1920, 1080}) == Size(2560, 1440)); // 小さくしたら、前のものを使い続ける
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore); // 前の起動で作ったものも、大きさを調べて比べる
+    CHECK(apply(store, {2560, 1440}) == Size(2560, 1440) && fs::exists(IndexFile(temp.Path()).parent_path() / L"2.img"));
+    CHECK(apply(store, {3000, 3000}) == Size(3000, 1688) && CountImages(temp.Path()) == 1);
+    CHECK(apply(store, {3840, 2160}) == Size(3840, 2160) && store.Bytes() == image->size()); // 縮める必要がなければ、元のまま
+}
+
 TEST(ShrinkingIsSwitchedWithoutRestart)
 {
     const TempFolder temp;
@@ -640,4 +752,184 @@ TEST(ShrinkingIsSwitchedWithoutRestart)
     functions.loaded(ToWide(kNas), page, image); // 元の画像を読む機会があれば、置き換える
     CHECK(WaitUntil([&] { return store.Idle() && functions.readCopy(ToWide(kNas), page, {}).original == Size{}; }));
     CHECK(store.Count() == 1 && store.Bytes() == image->size() && CountImages(temp.Path()) == 1);
+}
+
+namespace {
+
+UniqueHandle Hold(const fs::path& file) { return UniqueHandle(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)); }
+
+// count 件の複製を、記録も含めて直接書く。CopyStore に任せると、低い優先度で1件ずつ書くので時間がかかる
+void WriteCopies(const fs::path& root, const std::string& path, int count)
+{
+    { CopyStore store(OptionsFor(root), kIgnore); Fill(store, path, {Page(1)}); }
+    for (const fs::path& file : Files(root)) {
+        if (file.filename() != L"index.txt") continue;
+        CopyIndex index = ParseIndex(ReadText(file)).index;
+        if (index.path != path) continue;
+        for (int i = 2; i <= count; ++i) {
+            const PageInfo page = Page(i);
+            index.pages.push_back(page);
+            index.copies.push_back({static_cast<uint64_t>(i), page.name, page.bytes, page.modified, page.bytes, {}});
+            std::ofstream(file.parent_path() / (std::to_string(i) + ".img"), std::ios::binary) << std::string(static_cast<size_t>(page.bytes), 'x');
+        }
+        std::ofstream(file, std::ios::binary) << FormatIndex(index);
+    }
+}
+
+bool Cleared(const CopyStore& store) { return store.Idle() && !store.Used().clearing; }
+
+} // namespace
+
+TEST(AllCopiesAreCleared)
+{
+    const TempFolder temp;
+    const std::string disconnected = "\\\\nas\\切断中";
+    { CopyStore store(OptionsFor(temp.Path()), kIgnore); Fill(store, disconnected, {Page(1)}); }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    Fill(store, kNas, {Page(1), Page(2, 300)});
+    Fill(store, "\\\\nas\\2", {Page(1)});
+    CopyStore::Storage used = store.Used();
+    CHECK(used.counted && !used.clearing && used.count == 4 && used.bytes == 600);
+    std::ofstream(temp.Path() / L"利用者.jpg") << "x";
+    std::ofstream(IndexFile(temp.Path()).parent_path() / L"利用者.txt") << "x";
+
+    store.Clear();
+    CHECK(WaitUntil([&] { return Cleared(store); }));
+    used = store.Used();
+    CHECK(used.counted && used.count == 0 && used.bytes == 0 && used.left == 0 && !used.failed);
+    CHECK_EQ(Files(temp.Path()).size(), 2u); // 利用者のファイルだけが残る
+    CHECK(store.Listing(kNas) && !Has(store, kNas, Page(1)));
+
+    store.Clear(); // 1件もなくても終わる
+    CHECK(WaitUntil([&] { return Cleared(store); }));
+}
+
+TEST(ClearedFoldersAreCopiedAfterReopening)
+{
+    const TempFolder temp;
+    const std::string unread = "\\\\nas\\前回の分";
+    { CopyStore store(OptionsFor(temp.Path()), kIgnore); Fill(store, unread, {Page(1)}); }
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        Fill(store, kNas, {Page(1), Page(2)});
+        store.Clear();
+        CHECK(WaitUntil([&] { return Cleared(store); }));
+        Fill(store, kNas, {Page(1), Page(2), Page(3)}); // 確かめ直しと先読みだけでは、戻らない
+        Fill(store, unread, {Page(1)});
+        CHECK(store.Used().count == 0 && Files(temp.Path()).empty());
+        Fill(store, "\\\\nas\\新しい", {Page(1)}); // 後から加えたものは、複製する
+        CHECK_EQ(store.Count(), 1u);
+        store.Touch(kNas);
+        Read(store, kNas, {Page(1), Page(2)});
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3; }));
+        Read(store, unread, {Page(1)});
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK_EQ(store.Count(), 3u);
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    Fill(store, unread, {Page(1)}); // 次の起動からは、開かなくても複製する
+    CHECK_EQ(store.Count(), 4u);
+}
+
+TEST(ClearingCanBeCancelled)
+{
+    const TempFolder temp;
+    for (int i = 0; i < 10; ++i) WriteCopies(temp.Path(), "\\\\nas\\" + std::to_string(i), 300);
+    size_t rest = 0;
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3000; }));
+        store.Clear();
+        CHECK(WaitUntil([&] { return store.Count() < 2900; }));
+        store.CancelClear();
+        CHECK(WaitUntil([&] { return Cleared(store); }, 1000ms));
+        rest = store.Count();
+        CHECK(rest > 0 && rest == CountImages(temp.Path()) && store.Used().left == 0); // 使用中とは数えない
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(store.Count() == rest && CountImages(temp.Path()) == rest); // 残りは、記録と一致していて使える
+    store.Clear(); // 中止した後も、また消せる
+    CHECK(WaitUntil([&] { return Cleared(store); }));
+    CHECK(Files(temp.Path()).empty());
+}
+
+TEST(ClosingStopsClearing)
+{
+    const TempFolder temp;
+    WriteCopies(temp.Path(), kNas, 3000);
+    size_t rest = 0;
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3000; }));
+        store.Clear();
+        CHECK(WaitUntil([&] { return store.Count() < 2990; }));
+    }
+    rest = CountImages(temp.Path());
+    CHECK(rest > 0);
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(store.Count() == rest && !store.Used().clearing); // 続きは消さない
+}
+
+TEST(CopiesInUseAreClearedLater)
+{
+    const TempFolder temp;
+    const Clock clock;
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    options.cleanupDelay = 0ms;
+    options.cleanupInterval = 500ms;
+    CopyStore store(options, kIgnore);
+    Fill(store, kNas, {Page(1), Page(2), Page(3)});
+    {
+        const UniqueHandle lock = Hold(IndexFile(temp.Path()).parent_path() / L"2.img");
+        CHECK(static_cast<bool>(lock));
+        store.Clear();
+        CHECK(WaitUntil([&] { return Cleared(store); }));
+        CHECK(store.Used().left == 1 && store.Used().count == 1 && Has(store, kNas, Page(2)));
+        store.Touch(kNas);
+        Read(store, kNas, {Page(1)});
+        CHECK(WaitUntil([&] { return Has(store, kNas, Page(1)); }));
+    }
+    CHECK(WaitUntil([&] { return !Has(store, kNas, Page(2)); })); // 期限の前でも消し直す
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(Has(store, kNas, Page(1)) && CountImages(temp.Path()) == 1); // 作り直した複製は消さない
+}
+
+TEST(ClearingDoesNotFollowLinks)
+{
+    const TempFolder temp, other;
+    CopyStore store(OptionsFor(temp.Path()), kIgnore);
+    Fill(store, kNas, {Page(1), Page(2)});
+    const fs::path folder = IndexFile(temp.Path()).parent_path(), moved = other.Path() / L"大切";
+    fs::rename(folder, moved);
+    const std::wstring command = L"cmd /c mklink /J \"" + folder.wstring() + L"\" \"" + moved.wstring() + L"\" >nul";
+    CHECK(_wsystem(command.c_str()) == 0);
+    store.Clear();
+    CHECK(WaitUntil([&] { return Cleared(store); }));
+    CHECK(store.Used().left == 2 && CountImages(moved) == 2);
+    fs::remove(folder); // リンクだけを消す
+    store.Clear(); // 外から消されていたら、使用量からも除く
+    CHECK(WaitUntil([&] { return Cleared(store); }));
+    CHECK(store.Used().left == 0 && store.Used().count == 0);
+}
+
+TEST(ClearingWorksWhileCopyingIsOff)
+{
+    const TempFolder temp;
+    const fs::path before = temp.Path() / L"前", after = temp.Path() / L"後";
+    CopyStore store(OptionsFor(before), kIgnore);
+    Fill(store, kNas, {Page(1), Page(2)});
+    CopyStore::Settings settings = SettingsFor(before);
+    settings.enabled = false;
+    store.Configure(settings);
+    store.Clear();
+    CHECK(WaitUntil([&] { return Cleared(store); }));
+    CHECK(Files(before).empty());
+
+    settings = SettingsFor(after); // 場所を変えたら、開き直さなくても複製する
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Used().counted; }));
+    Read(store, kNas, {Page(1)});
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
 }

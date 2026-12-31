@@ -15,6 +15,27 @@ TEST(SettingsAreRestored)
     CHECK(parsed.status == StateStatus::Ok && parsed.settings == changed);
 }
 
+TEST(NextOpenFolderIsParent)
+{
+    CHECK_EQ(NextOpenFolder("C:\\写真\\旅行"), "C:\\写真");
+    CHECK_EQ(NextOpenFolder("C:\\写真\\旅行\\"), "C:\\写真");
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有\\旅行\\1"), "\\\\nas\\共有\\旅行");
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有\\旅行"), "\\\\nas\\共有");
+    CHECK_EQ(NextOpenFolder("C:\\写真"), "C:\\"); // C: だけでは、別の場所を指す
+    CHECK_EQ(NextOpenFolder("D:\\"), "D:\\"); // 親がない
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有"), "\\\\nas\\共有");
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有\\"), "\\\\nas\\共有");
+    CHECK_EQ(NextOpenFolder(""), "");
+}
+
+TEST(OpenFolderIsRestored)
+{
+    Settings settings;
+    settings.openFolder = "\\\\nas\\写真\t1";
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings);
+    CHECK(ParseSettings("ImageViewer-settings 1\nend\n").settings.openFolder.empty()); // この項目がなかった版の設定
+}
+
 TEST(DamagedSettingsAreDetected)
 {
     const std::string text = FormatSettings({2048, false, "D:\\a", 100, 30, true, {"C:\\b"}});
@@ -39,6 +60,54 @@ TEST(AmountsOutsideRangeAreRejected)
     CHECK_EQ(MemoryMbRange(kGb / 2).max, 512u);
     CHECK(ParseAmount("1", kCopyGbRange) == 1u && ParseAmount(" 500 ", kCopyGbRange) == 500u);
     for (const char* text : {"0", "501", "", " ", "-1", "+1", "1.5", "1 0", "１", "99999999999999999999999"}) CHECK(!ParseAmount(text, kCopyGbRange));
+}
+
+TEST(ShrinkSizeIsRestored)
+{
+    Settings settings;
+    CHECK(ParseSettings(FormatSettings(settings)).settings.shrinkSize == Size{}); // まだ選んでいない
+    settings.shrinkSize = {2560, 1440};
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings); // オフでも、前に選んだ大きさを残す
+    settings.shrink = true;
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings);
+    const ParsedSettings old = ParseSettings("ImageViewer-settings 1\nshrink\t1\nend\n");
+    CHECK(old.settings.shrink && ShrinkArea(old.settings) == Size(1920, 1080)); // 大きさを選べなかった版の設定
+    CHECK((ParseSettings("ImageViewer-settings 1\nshrink-size\t1\t99999\nend\n").settings.shrinkSize == Size{320, 16384}));
+    for (const char* bad : {"", "1920", "1920\t", "1920\tx", "1920\t1080\t1"})
+        CHECK(ParseSettings("ImageViewer-settings 1\nshrink-size\t" + std::string(bad) + "\nend\n").status == StateStatus::Damaged);
+}
+
+TEST(ShrinkChoicesStartWithMonitors)
+{
+    using Choices = std::vector<ShrinkChoice>;
+    CHECK(ShrinkChoices({}) == (Choices{{{1920, 1080}, false}, {{2560, 1440}, false}, {{3840, 2160}, false}}));
+    // 大きい順。同じ大きさは1つにまとめる
+    CHECK(ShrinkChoices({{1920, 1080}, {3840, 2160}, {1920, 1080}, {1200, 1920}}) ==
+          (Choices{{{3840, 2160}, true}, {{1200, 1920}, true}, {{1920, 1080}, true}, {{2560, 1440}, false}}));
+}
+
+TEST(SlidersCoverWholeRange)
+{
+    const SliderScale capacity{kCopyGbRange, 10}, days{kCopyDaysRange, 1}, memory{{512, 8086}, 256};
+    CHECK(capacity.Last() == 50 && capacity.ValueAt(0) == 1 && capacity.ValueAt(1) == 10 && capacity.ValueAt(5) == 50 && capacity.ValueAt(50) == 500);
+    CHECK(days.Last() == 364 && days.ValueAt(0) == 1 && days.ValueAt(13) == 14 && days.ValueAt(364) == 365);
+    CHECK(memory.Last() == 30 && memory.ValueAt(1) == 768 && memory.ValueAt(29) == 7936 && memory.ValueAt(30) == 8086); // 端は、刻みに合わなくても選べる
+    for (const SliderScale& scale : {capacity, days, memory}) {
+        CHECK(scale.ValueAt(scale.Last() + 1) == scale.range.max);
+        for (size_t i = 0; i <= scale.Last(); ++i) CHECK(scale.PositionOf(scale.ValueAt(i)) == i && (i == 0 || scale.ValueAt(i) > scale.ValueAt(i - 1)));
+    }
+}
+
+TEST(SlidersShowNearestPosition)
+{
+    const SliderScale capacity{kCopyGbRange, 10}, memory{{512, 8086}, 256};
+    CHECK(capacity.PositionOf(0) == 0 && capacity.PositionOf(4) == 0 && capacity.PositionOf(9) == 1 && capacity.PositionOf(54) == 5 && capacity.PositionOf(56) == 6);
+    CHECK(capacity.PositionOf(498) == 50 && capacity.PositionOf(UINT64_MAX) == 50);
+    CHECK(memory.PositionOf(8000) == 29 && memory.PositionOf(8080) == 30);
+    const SliderScale fixed{{512, 512}, 256}; // メモリの少ない PC では、選ぶ余地がない
+    CHECK(fixed.Last() == 0 && fixed.ValueAt(0) == 512 && fixed.PositionOf(600) == 0);
+    const SliderScale narrow{{1, 5}, 10};
+    CHECK(narrow.Last() == 1 && narrow.ValueAt(1) == 5 && narrow.PositionOf(4) == 1);
 }
 
 TEST(OverlappingFoldersAreDetected)

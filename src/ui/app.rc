@@ -1,5 +1,6 @@
 #pragma code_page(65001)
 #include <winresrc.h>
+#include <commctrl.h>
 
 #include "resource.h"
 #include "version.h"
@@ -62,6 +63,7 @@ BEGIN
     IDS_SETTINGS "設定"
     IDS_PRELOAD_HEADING "先読み"
     IDS_MEMORY_LABEL "メモリの上限(&M)"
+    IDS_MEMORY_USAGE "使用量 {0}(今の上限 {1})"
     IDS_MEMORY_RANGE "MB({0}〜{1})"
     IDS_COPY_HEADING "複製"
     IDS_COPY_ENABLED "画像を手元に複製する(&C)"
@@ -72,8 +74,15 @@ BEGIN
     IDS_CAPACITY_RANGE "GB({0}〜{1})"
     IDS_DAYS_LABEL "保存期間(&D)"
     IDS_DAYS_RANGE "日({0}〜{1})"
-    IDS_SHRINK "複製をフルHDに縮小して容量を節約する(&R)"
-    IDS_SHRINK_NOTE "フルHDより大きい画面では、保存場所からの読み直しが増えます"
+    IDS_SHRINK "複製を縮小して容量を節約する(&R)"
+    IDS_SHRINK_NOTE "選んだ大きさより大きく表示すると、保存場所から読み直します"
+    IDS_SHRINK_SIZE_LABEL "大きさ(&Z)"
+    IDS_SHRINK_MONITOR "モニター {0}×{1}"
+    IDS_SHRINK_COMMON "{0}×{1}"
+    IDS_SHRINK_CUSTOM "数値で指定"
+    IDS_SHRINK_WIDTH "縮小する幅"
+    IDS_SHRINK_HEIGHT "縮小する高さ"
+    IDS_SHRINK_TIMES "×"
     IDS_OK "OK"
     IDS_CANCEL "キャンセル"
     IDS_AMOUNT_ERROR "{0}は、{1}〜{2} の数で入力してください"
@@ -113,10 +122,110 @@ BEGIN
     IDS_HISTORY_CONFIRM_CLEAR "すべて削除"
     IDS_HISTORY_DAYS_LABEL "保存日数(&H)"
     IDS_HISTORY_DAYS_NOTE "短くすると、日数を過ぎた履歴はすぐに消えます"
+    IDS_REMOVE_CONFIRM "{0}件のフォルダーを一覧から外しますか?"
+    IDS_REMOVE_CONFIRM_DETAIL "元のフォルダーと画像、履歴、複製は消しません。"
+    IDS_REMOVE_CONFIRM_REMOVE "一覧から外す"
+    IDS_MENU_PREVIOUS "前のページ(&P)\t←"
+    IDS_MENU_NEXT "次のページ(&N)\t→"
+    IDS_MENU_FIRST "先頭のページ(&H)\tHome"
+    IDS_MENU_LAST "末尾のページ(&E)\tEnd"
+    IDS_MENU_PREVIOUS_FOLDER "前のフォルダー(&U)\t↑"
+    IDS_MENU_NEXT_FOLDER "次のフォルダー(&D)\t↓"
+    IDS_MENU_ZOOM_IN "拡大(&I)\tCtrl+ホイール"
+    IDS_MENU_ZOOM_OUT "縮小(&O)\tCtrl+ホイール"
+    IDS_MENU_RELOAD "再読み込み(&R)\tF5"
+    IDS_MENU_FULLSCREEN "全画面(&F)\tF11"
+    IDS_MENU_EXIT_FULLSCREEN "全画面を解除(&F)\tF11"
+    IDS_MENU_LIST "一覧に戻る(&L)\tEsc"
+    IDS_MENU_SETTINGS "設定(&S)...\tCtrl+,"
+    IDS_MENU_OPEN_TILE "開く(&O)\tEnter"
+    IDS_MENU_REMOVE_TILES "一覧から外す(&D)\tDelete"
+    IDS_MENU_OPEN "フォルダーを開く(&O)..."
+    IDS_MENU_ORDER "並べ替え(&B)"
+    IDS_MENU_RELOAD_ALL "すべて再読み込み(&R)\tCtrl+F5"
+    IDS_MENU_STRETCH "小さい画像を引き伸ばす(&Z)"
+    IDS_STAR "★"
+    IDS_RATED "評価{0}"
+    IDS_MENU_RATE "評価(&A)"
+    IDS_MENU_RATE_NONE "なし\t&0"
+    IDS_MENU_RATE_1 "★\t&1"
+    IDS_MENU_RATE_2 "★★\t&2"
+    IDS_MENU_RATE_3 "★★★\t&3"
+    IDS_MENU_RATE_4 "★★★★\t&4"
+    IDS_MENU_RATE_5 "★★★★★\t&5"
+    IDS_MENU_FILTER "絞り込み(&T)..."
+    IDS_MENU_ADD_RATED "評価から追加(&A)..."
+    IDS_FILTERED "評価で絞り込み中: {0}"
+    IDS_NO_MATCH "当てはまるフォルダーがありません"
+    IDS_FILTER_LOCKED "並べ替えは、並び順が「手動」で、絞り込んでいないときに使えます"
+    IDS_CLEAR_FILTER "絞り込みを解除"
+    IDS_RATING_SHORT "★{0}"
+    IDS_RATING_NONE "なし"
+    IDS_FILTER_TITLE "絞り込み"
+    IDS_FILTER_LABEL "一覧に表示する評価を選んでください。1つも選ばなければ、すべて表示します。"
+    IDS_ADD_RATED_TITLE "評価から追加"
+    IDS_ADD_RATED_LABEL "選んだ評価のフォルダーのうち、一覧にないものをすべて追加します。"
+    IDS_RATING_CHOICE "{0}(&{1}) {2}件"
+    IDS_ADD_RATED_ADD "追加"
+    IDS_RATED_TITLE "{0} {1}"
+    IDS_MENU_EXPORT "評価をCSVに出力(&E)..."
+    IDS_EXPORT_TYPE "CSV ファイル"
+    IDS_EXPORT_NAME "フォルダーの評価.csv"
+    IDS_EXPORTING "評価を書き出し中"
+    IDS_EXPORTED "{0}件の評価を書き出しました"
+    IDS_EXPORT_FAILED "評価を書き出せません。ファイルをほかのアプリで開いていないか、保存先に書き込めるかを確認してください"
+    IDS_SAVE_DIALOG_FAILED "保存先の選択画面を開けませんでした"
+    IDS_MENU_RESET "最初のページに戻す(&H)"
+    IDS_MENU_RESET_ALL "すべて最初のページに戻す(&H)..."
+    IDS_RESET_CONFIRM "{0}件のフォルダーを、すべて最初のページに戻しますか?"
+    IDS_RESET_CONFIRM_DETAIL "最後に見た位置を消します。元に戻せません。\n画像と最終閲覧日は変わりません。"
+    IDS_RESET_CONFIRM_HIDDEN "{0}\n絞り込みで隠れている{1}件も含みます。"
+    IDS_RESET_CONFIRM_RESET "最初のページに戻す"
+    IDS_MENU_MARK "削除の印(&M)\tDelete"
+    IDS_MENU_DELETE_MARKED "印を付けた画像を削除(&X)..."
+    IDS_MARKED "削除の印"
+    IDS_MARK_COUNT "削除の印 {0}"
+    IDS_DELETE_CHECKING "削除する画像を確認中"
+    IDS_DELETING "画像を削除中({0}/{1})"
+    IDS_DELETE_STOPPING "削除を中止しています"
+    IDS_DELETED "{0}件の画像を削除しました"
+    IDS_DELETE_CHANGED "印を付けた後に変わった{0}件は、削除せずに印を外しました"
+    IDS_DELETE_FAILED "{0}件は削除できませんでした"
+    IDS_DELETE_UNREACHABLE "{0}件のフォルダーは確認できず、削除していません"
+    IDS_DELETE_STOPPED "途中で中止しました"
+    IDS_DELETE_NONE "削除する画像がありません"
+    IDS_DELETE_ABORTED "削除を続けられませんでした。もう一度お試しください"
+    IDS_MARK_LINK "リンクには削除の印を付けられません"
+    IDS_DELETE_CONFIRM "{0}件の画像を削除しますか?(合計 {1})"
+    IDS_DELETE_CONFIRM_RECYCLE "ごみ箱へ移します。"
+    IDS_DELETE_CONFIRM_PERMANENT "ごみ箱を使えない場所のため、完全に削除します。元に戻せません。"
+    IDS_DELETE_CONFIRM_MIXED "{0}件はごみ箱へ移します。\n{1}件はごみ箱を使えない場所にあるため、完全に削除します。元に戻せません。"
+    IDS_DELETE_CONFIRM_CLOUD "クラウドと同期しているフォルダーでは、ほかの機器からも消えます。"
+    IDS_DELETE_CONFIRM_CHANGED "印を付けた後に変わった{0}件は、削除せずに印を外します。"
+    IDS_DELETE_CONFIRM_UNREACHABLE "{0}件のフォルダーは確認できないため、削除しません。"
+    IDS_DELETE_CONFIRM_DELETE "削除"
+    IDS_REASON_IN_USE "ほかのアプリが使用中"
+    IDS_REASON_ACCESS_DENIED "権限なし"
+    IDS_REASON_UNREACHABLE "保存場所に接続不可"
+    IDS_REASON_NOT_RECYCLED "ごみ箱へ移動不可"
+    IDS_WITH_REASON "{0}({1})"
+    IDS_COPY_USAGE "使用量 {0}({1} ファイル)"
+    IDS_COPY_COUNTING "使用量を確認中"
+    IDS_CLEAR_COPIES "複製をすべて削除(&L)..."
+    IDS_CLEAR_STOP "中止(&L)"
+    IDS_CLEARING "削除しています(残り {0} ファイル)"
+    IDS_CLEAR_CONFIRM "複製をすべて削除しますか?"
+    IDS_CLEAR_CONFIRM_DETAIL "{0}({1} ファイル)を消します。元の画像、フォルダーの一覧、最後に見た位置、履歴、設定は消しません。\n消した後は、保存場所につながっている間だけ画像を見られます。"
+    IDS_CLEAR_CONFIRM_UNREACHABLE "見られなくなるフォルダーがあります({0}件)。今は保存場所から読めません。"
+    IDS_CLEAR_CONFIRM_CLEAR "すべて削除"
+    IDS_CLEARED "複製をすべて削除しました"
+    IDS_CLEAR_LEFT "{0}件は使用中などのため残りました。後で自動で消し直します"
+    IDS_CLEAR_STOPPED "削除を中止しました。残りの複製はそのまま使えます"
+    IDS_CLEAR_FAILED "削除を続けられませんでした。もう一度お試しください"
 END
 
 // 文字は、上の STRINGTABLE から実行時に入れる。FONT の 128 は SHIFTJIS_CHARSET
-IDD_SETTINGS DIALOGEX 0, 0, 324, 252
+IDD_SETTINGS DIALOGEX 0, 0, 324, 296
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
 FONT 9, "Yu Gothic UI", 400, 0, 128
 BEGIN
@@ -124,30 +233,42 @@ BEGIN
     CONTROL "", -1, "Static", SS_ETCHEDHORZ, 48, 13, 268, 1
     LTEXT "", IDC_MEMORY_LABEL, 16, 26, 76, 10
     EDITTEXT IDC_MEMORY, 96, 24, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
-    LTEXT "", IDC_MEMORY_RANGE, 152, 26, 164, 10
-    LTEXT "", IDC_COPY_HEADING, 8, 48, 36, 10
-    CONTROL "", -1, "Static", SS_ETCHEDHORZ, 48, 53, 268, 1
-    AUTOCHECKBOX "", IDC_COPY, 16, 64, 300, 11, BS_NOTIFY | WS_TABSTOP
-    LTEXT "", IDC_FOLDER_LABEL, 16, 84, 76, 10
-    EDITTEXT IDC_FOLDER, 96, 82, 156, 13, ES_AUTOHSCROLL
-    PUSHBUTTON "", IDC_BROWSE, 260, 81, 56, 15, BS_NOTIFY
-    LTEXT "", IDC_CAPACITY_LABEL, 16, 104, 76, 10
-    EDITTEXT IDC_CAPACITY, 96, 102, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
-    LTEXT "", IDC_CAPACITY_RANGE, 152, 104, 164, 10
-    LTEXT "", IDC_DAYS_LABEL, 16, 124, 76, 10
-    EDITTEXT IDC_DAYS, 96, 122, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
-    LTEXT "", IDC_DAYS_RANGE, 152, 124, 164, 10
-    AUTOCHECKBOX "", IDC_SHRINK, 16, 142, 300, 11, BS_NOTIFY | WS_TABSTOP
-    LTEXT "", IDC_SHRINK_NOTE, 28, 155, 288, 10
-    LTEXT "", IDC_HISTORY_HEADING, 8, 174, 36, 10
-    CONTROL "", -1, "Static", SS_ETCHEDHORZ, 48, 179, 268, 1
-    LTEXT "", IDC_HISTORY_DAYS_LABEL, 16, 192, 76, 10
-    EDITTEXT IDC_HISTORY_DAYS, 96, 190, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
-    LTEXT "", IDC_HISTORY_DAYS_RANGE, 152, 192, 164, 10
-    LTEXT "", IDC_HISTORY_DAYS_NOTE, 28, 206, 288, 10
-    LTEXT "", IDC_MESSAGE, 8, 220, 184, 28, SS_NOPREFIX
-    DEFPUSHBUTTON "", IDOK, 196, 230, 56, 15, BS_NOTIFY
-    PUSHBUTTON "", IDCANCEL, 260, 230, 56, 15, BS_NOTIFY
+    CONTROL "", IDC_MEMORY_SLIDER, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 150, 25, 102, 13
+    LTEXT "", IDC_MEMORY_RANGE, 256, 26, 64, 10
+    LTEXT "", IDC_MEMORY_USAGE, 96, 42, 220, 10
+    LTEXT "", IDC_COPY_HEADING, 8, 58, 36, 10
+    CONTROL "", -1, "Static", SS_ETCHEDHORZ, 48, 63, 268, 1
+    AUTOCHECKBOX "", IDC_COPY, 16, 74, 300, 11, BS_NOTIFY | WS_TABSTOP
+    LTEXT "", IDC_FOLDER_LABEL, 16, 94, 76, 10
+    EDITTEXT IDC_FOLDER, 96, 92, 156, 13, ES_AUTOHSCROLL
+    PUSHBUTTON "", IDC_BROWSE, 260, 91, 56, 15, BS_NOTIFY
+    LTEXT "", IDC_CAPACITY_LABEL, 16, 114, 76, 10
+    EDITTEXT IDC_CAPACITY, 96, 112, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
+    CONTROL "", IDC_CAPACITY_SLIDER, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 150, 113, 102, 13
+    LTEXT "", IDC_CAPACITY_RANGE, 256, 114, 64, 10
+    LTEXT "", IDC_DAYS_LABEL, 16, 134, 76, 10
+    EDITTEXT IDC_DAYS, 96, 132, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
+    CONTROL "", IDC_DAYS_SLIDER, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 150, 133, 102, 13
+    LTEXT "", IDC_DAYS_RANGE, 256, 134, 64, 10
+    AUTOCHECKBOX "", IDC_SHRINK, 16, 152, 300, 11, BS_NOTIFY | WS_TABSTOP
+    LTEXT "", IDC_SHRINK_SIZE_LABEL, 28, 169, 64, 10
+    COMBOBOX IDC_SHRINK_SIZE, 96, 167, 112, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    EDITTEXT IDC_SHRINK_WIDTH, 218, 167, 40, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
+    CTEXT "", IDC_SHRINK_TIMES, 260, 169, 14, 10
+    EDITTEXT IDC_SHRINK_HEIGHT, 276, 167, 40, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
+    LTEXT "", IDC_SHRINK_NOTE, 28, 184, 288, 10
+    LTEXT "", IDC_COPY_USAGE, 16, 202, 192, 10
+    PUSHBUTTON "", IDC_CLEAR_COPIES, 216, 199, 100, 15, BS_NOTIFY
+    LTEXT "", IDC_HISTORY_HEADING, 8, 218, 36, 10
+    CONTROL "", -1, "Static", SS_ETCHEDHORZ, 48, 223, 268, 1
+    LTEXT "", IDC_HISTORY_DAYS_LABEL, 16, 236, 76, 10
+    EDITTEXT IDC_HISTORY_DAYS, 96, 234, 48, 13, ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL
+    CONTROL "", IDC_HISTORY_DAYS_SLIDER, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 150, 235, 102, 13
+    LTEXT "", IDC_HISTORY_DAYS_RANGE, 256, 236, 64, 10
+    LTEXT "", IDC_HISTORY_DAYS_NOTE, 28, 250, 288, 10
+    LTEXT "", IDC_MESSAGE, 8, 264, 184, 28, SS_NOPREFIX
+    DEFPUSHBUTTON "", IDOK, 196, 274, 56, 15, BS_NOTIFY
+    PUSHBUTTON "", IDCANCEL, 260, 274, 56, 15, BS_NOTIFY
 END
 
 // 位置と大きさは、実行時に決める
@@ -164,6 +285,22 @@ BEGIN
     PUSHBUTTON "", IDC_HISTORY_CLEAR, 202, 236, 72, 15, BS_NOTIFY
     PUSHBUTTON "", IDCANCEL, 376, 236, 56, 15, BS_NOTIFY
 END
+
+IDD_RATINGS DIALOGEX 0, 0, 212, 148
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+FONT 9, "Yu Gothic UI", 400, 0, 128
+BEGIN
+    LTEXT "", IDC_RATINGS_LABEL, 8, 8, 196, 20, SS_NOPREFIX
+    AUTOCHECKBOX "", IDC_RATINGS_5, 16, 34, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_4, 16, 48, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_3, 16, 62, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_2, 16, 76, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_1, 16, 90, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_NONE, 16, 104, 180, 11, BS_NOTIFY | WS_TABSTOP
+    DEFPUSHBUTTON "", IDOK, 84, 126, 56, 15, BS_NOTIFY
+    PUSHBUTTON "", IDCANCEL, 148, 126, 56, 15, BS_NOTIFY
+END
+
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION IV_VERSION_NUMBERS
 PRODUCTVERSION IV_VERSION_NUMBERS

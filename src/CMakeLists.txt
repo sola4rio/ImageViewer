@@ -1,7 +1,9 @@
 add_library(iv_core STATIC
+    core/amount_text.cpp core/amount_text.h
     core/auto_hide.cpp core/auto_hide.h
     core/copy_index.cpp core/copy_index.h
     core/copy_plan.cpp core/copy_plan.h
+    core/deletion.cpp core/deletion.h
     core/folder_diff.cpp core/folder_diff.h
     core/folder_order.h
     core/folder_records.cpp core/folder_records.h
@@ -15,6 +17,8 @@ add_library(iv_core STATIC
     core/notice.cpp core/notice.h
     core/page_list.cpp core/page_list.h
     core/preload_plan.cpp core/preload_plan.h
+    core/rating.h
+    core/rating_csv.cpp core/rating_csv.h
     core/reload_queue.cpp core/reload_queue.h
     core/saved_state.cpp core/saved_state.h
     core/settings.cpp core/settings.h
@@ -29,11 +33,13 @@ add_library(iv_platform STATIC
     platform/copy_folder.cpp platform/copy_folder.h
     platform/copy_store.cpp platform/copy_store.h
     platform/date_time.cpp platform/date_time.h
+    platform/file_deleter.cpp platform/file_deleter.h
     platform/folder_reader.cpp platform/folder_reader.h
     platform/group_runner.cpp platform/group_runner.h
     platform/handles.h
     platform/image_decoder.cpp platform/image_decoder.h
     platform/image_shrinker.cpp platform/image_shrinker.h
+    platform/monitors.cpp platform/monitors.h
     platform/latest_runner.cpp platform/latest_runner.h
     platform/location.cpp platform/location.h
     platform/log.cpp platform/log.h
@@ -52,10 +58,12 @@ add_library(iv_ui STATIC
     ui/bottom_bar.cpp ui/bottom_bar.h
     ui/folder_picker.cpp ui/folder_picker.h
     ui/folder_tiles.cpp ui/folder_tiles.h
+    ui/confirm.h
     ui/history_dialog.cpp ui/history_dialog.h
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
     ui/notice_bar.cpp ui/notice_bar.h
+    ui/ratings_dialog.cpp ui/ratings_dialog.h
     ui/resource.h
     ui/settings_dialog.cpp ui/settings_dialog.h
     ui/theme.h

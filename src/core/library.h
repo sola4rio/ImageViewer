@@ -38,17 +38,23 @@ public:
     Library(PathKeyFunction pathKey, CompareNames compare);
 
     size_t Count() const { return entries_.size(); }
+    // 見えている件数。絞り込みで隠したものは、その後ろに並ぶ
+    size_t Shown() const { return shown_; }
     const FolderEntry& At(size_t index) const { return entries_[index]; }
     std::optional<size_t> IndexOf(uint64_t id) const;
     std::optional<size_t> Find(std::string_view path) const;
 
-    // 末尾に加える。登録済みなら、その位置を返す
+    // 見えているものの末尾に加える。登録済みなら、その位置を返す
     size_t Add(std::string path, std::string lastViewed = {});
-    // before の前に移す(Count() なら末尾)。戻り値は移した後の位置。手動の順でないときは動かさない
-    size_t Move(size_t from, size_t before);
-    void Remove(size_t index);
-    // 並べ直す。最終閲覧日の順では、見ていない(0 の)フォルダーを末尾に置く。同じ日時なら手動の順
-    void Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt);
+    // before の前に移す(Count() なら末尾)。戻り値は移した後の位置。手動の順でないか、隠したものがあるときは動かさない
+    size_t Move(size_t from, size_t before) { return Move(std::vector{from}, before); }
+    // まとめて移す。今の並びの順を保って1か所に集める。戻り値は、移した後の先頭の位置。indices は昇順で、1件以上
+    size_t Move(const std::vector<size_t>& indices, size_t before);
+    void Remove(size_t index) { Remove(std::vector{index}); }
+    void Remove(const std::vector<size_t>& indices); // 昇順
+    // 並べ直す。最終閲覧日の順では、見ていない(0 の)フォルダーを末尾に置く。同じ日時なら手動の順。shown が false のものは隠す
+    void Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt,
+                 const std::function<bool(const FolderEntry&)>& shown = [](const FolderEntry&) { return true; });
     // 手動の順に並べた、今の位置
     std::vector<size_t> ManualOrder() const;
 
@@ -76,6 +82,8 @@ public:
     const std::vector<PlanFolder>& Plans() const { return plans_; }
 
 private:
+    // order の順に並べる。order にないものは除く
+    void Reorder(const std::vector<size_t>& order);
     void Clear(size_t index);
     void UpdateRepresentative(size_t index);
 
@@ -86,6 +94,7 @@ private:
     std::vector<PlanFolder> plans_;
     std::vector<std::vector<Size>> sources_;
     Size area_;
+    size_t shown_ = 0;
     uint64_t lastId_ = 0;
     FolderOrder order_ = FolderOrder::Manual;
 };

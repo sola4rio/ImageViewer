@@ -1,16 +1,26 @@
 #include "core/layout.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace iv {
 
-Size Fit(Size image, Size area)
+namespace {
+
+Size Scale(Size image, Size area, double largest)
 {
     if (image.width == 0 || image.height == 0) return {1, 1};
-    const double scale = std::min({1.0, double(area.width) / image.width, double(area.height) / image.height});
+    const double scale = std::min({largest, double(area.width) / image.width, double(area.height) / image.height});
     return {std::max(1u, static_cast<uint32_t>(image.width * scale + 0.5)),
             std::max(1u, static_cast<uint32_t>(image.height * scale + 0.5))};
 }
+
+} // namespace
+
+Size Fit(Size image, Size area) { return Scale(image, area, 1.0); }
+
+Size Fill(Size image, Size area) { return Scale(image, area, std::numeric_limits<double>::infinity()); }
 
 Rect Center(Size image, Size area)
 {
@@ -37,5 +47,12 @@ Size DecodeTarget(Size source, Size area, bool reduced)
 }
 
 uint64_t DecodedBytes(Size size) { return uint64_t{size.width} * size.height * 4; }
+
+int PositionLength(size_t index, size_t count, int width, int least)
+{
+    if (count <= 1 || width <= 0) return 0;
+    const double part = static_cast<double>(std::min(index, count - 1) + 1) / static_cast<double>(count);
+    return std::min(width, std::max(least, static_cast<int>(std::lround(part * width))));
+}
 
 } // namespace iv

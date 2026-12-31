@@ -19,6 +19,7 @@ struct CopyRecord {
     uint64_t modified = 0;
     uint64_t stored = 0;   // 複製の大きさ
     Size original;         // 縮小版なら、元の画素数。そのままの複製なら 0
+    Size shrunk;           // 縮小版の画素数。記録には書かない。まだ調べていなければ 0
     bool operator==(const CopyRecord&) const = default;
 };
 
