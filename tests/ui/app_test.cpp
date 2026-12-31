@@ -2313,7 +2313,7 @@ TEST(StartFailureAndExitAreLogged)
     }
     CHECK_EQ(logs().size(), 2u); // 設定ファイルの個数を使う
     const std::string text = FileText(logs().back());
-    for (const char* part : {"ImageViewer 0.", "Windows 10.0.", "] started\n", "log-files=2", "folder checked: ", " images ", "failure: FindFirstFileExW: ", "\\ない\n"}) {
+    for (const char* part : {"ImageViewer " IV_VERSION_TEXT ", ", "Windows 10.0.", "] started\n", "log-files=2", "folder checked: ", " images ", "failure: FindFirstFileExW: ", "\\ない\n"}) {
         if (!CHECK(text.find(part) != std::string::npos)) std::cerr << "  " << part << "\n" << text;
     }
     CHECK(text.ends_with("] exiting: 0\n"));
