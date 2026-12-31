@@ -21,6 +21,10 @@ inline constexpr COLORREF kPositionTrack = RGB(200, 200, 200);
 inline constexpr COLORREF kMarkBackground = RGB(196, 43, 28);
 inline constexpr COLORREF kMarkText = RGB(255, 255, 255);
 
+// 終わったことの知らせ。白い文字との明暗の比は 5.4
+inline constexpr COLORREF kDoneBackground = RGB(16, 124, 16);
+inline constexpr COLORREF kDoneText = RGB(255, 255, 255);
+
 inline bool HighContrast()
 {
     HIGHCONTRASTW info{sizeof info};

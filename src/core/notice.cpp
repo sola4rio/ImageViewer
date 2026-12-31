@@ -2,12 +2,34 @@
 
 namespace iv {
 
+namespace {
+
+// フォルダーを開いているか、終わったことを知らせる。ほかの知らせに任せるなら false
+bool AnnounceOpening(const NoticeState& state, Notice& notice)
+{
+    if (!state.opening) return false;
+    notice.text = NoticeText::Opening;
+    notice.cancel = true;
+    return true;
+}
+
+bool AnnounceCompletion(const NoticeState& state, Notice& notice)
+{
+    if (state.completion == CompletionState::None) return false;
+    notice.text = NoticeText::Completed;
+    notice.done = state.completion == CompletionState::Done;
+    return true;
+}
+
+} // namespace
+
 Notice MakeNotice(const NoticeState& state)
 {
     Notice notice;
     if (!state.list && state.screen == Screen::Loading) {
         notice.cancel = state.loadingShown && (state.waitingForFolder || state.slow);
         notice.centered = notice.cancel;
+        if (!notice.cancel && !state.waitingForFolder && !AnnounceOpening(state, notice)) AnnounceCompletion(state, notice); // めくったページを待つ間に、点滅させない
         return notice;
     }
     if (state.deletion != DeletionState::None && state.deletion != DeletionState::Asking) { // 今の操作への答えなので、失敗の画面でも出す
@@ -29,11 +51,13 @@ Notice MakeNotice(const NoticeState& state)
         return notice;
     }
     notice.unfilter = state.list && state.filtered; // ほかの知らせを出している間も、解除できる
+    if (AnnounceOpening(state, notice)) return notice;
     if (state.reloading) {
         notice.text = state.progress.total > 1 ? NoticeText::Progress : NoticeText::Reloading;
         notice.cancel = true;
         return notice;
     }
+    if (AnnounceCompletion(state, notice)) return notice;
     if (state.list && state.exported != ExportState::None) {
         notice.text = state.exported == ExportState::Running ? NoticeText::Exporting : state.exported == ExportState::Done ? NoticeText::Exported : NoticeText::ExportFailed;
         notice.cancel = state.exported == ExportState::Running;

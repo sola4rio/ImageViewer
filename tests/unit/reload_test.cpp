@@ -148,6 +148,65 @@ TEST(SuccessStopsRetryOfThatFolder)
     CHECK(!retry.Pending());
 }
 
+TEST(ReloadReportsWhenAllAreDone)
+{
+    using Progress = ReloadQueue::Progress;
+    ReloadQueue queue;
+    queue.Add({1, "a"}, true, true);
+    CHECK(queue.Finish(1, LoadError::None).empty() && !queue.TakeFinished()); // 1件だけなら、知らせない
+    for (const uint64_t id : {1, 2, 3}) queue.Add({id, "a"}, true, true);
+    queue.Add({4, "b"}, true, false);
+    queue.Finish(1, LoadError::None);
+    queue.Finish(2, LoadError::NotFound);
+    CHECK(!queue.TakeFinished());
+    queue.Finish(3, LoadError::None); // 裏での確認は待たない
+    CHECK(queue.TakeFinished() == (Progress{3, 3, 1}));
+    CHECK(!queue.TakeFinished());
+    queue.Finish(4, LoadError::None);
+    CHECK(!queue.TakeFinished());
+
+    for (const uint64_t id : {1, 2, 3}) queue.Add({id, "a"}, false, true);
+    queue.TakeReady();
+    CHECK_EQ(queue.Finish(1, LoadError::Unreachable).size(), 2u); // 残りは試さない
+    CHECK(queue.TakeFinished() == (Progress{3, 3, 3}));
+
+    for (const uint64_t id : {1, 2, 3}) queue.Add({id, "a"}, true, true);
+    queue.Finish(1, LoadError::None);
+    queue.Finish(2, LoadError::None);
+    queue.CancelShown(); // 中止したら、知らせない
+    CHECK(!queue.TakeFinished());
+}
+
+TEST(NoticeForOpening)
+{
+    Notice opening{NoticeText::Opening}, completed{NoticeText::Completed}, partly{NoticeText::Completed};
+    opening.cancel = true;
+    completed.done = true;
+    NoticeState s;
+    s.registered = s.alreadyListed = true;
+    s.screen = Screen::Page;
+    s.completion = CompletionState::Done;
+    CHECK(MakeNotice(s) == completed); // 登録済みの知らせは、その後に出す
+    s.completion = CompletionState::Partly;
+    CHECK(MakeNotice(s) == partly);
+    s.opening = true;
+    CHECK(MakeNotice(s) == opening);
+    s.screen = Screen::Loading; // めくったページを待つ間も、消さない
+    CHECK(MakeNotice(s) == opening);
+    s.waitingForFolder = true;
+    CHECK(MakeNotice(s) == Notice{});
+    s.loadingShown = true; // 最初のフォルダーを待っている
+    CHECK(MakeNotice(s) == (Notice{NoticeText::None, LoadError::None, true, false, false, true}));
+    s = {};
+    s.list = s.filtered = true;
+    s.completion = CompletionState::Done;
+    completed.unfilter = true;
+    CHECK(MakeNotice(s) == completed);
+    s.reloading = true;
+    s.progress = {0, 2, 0};
+    CHECK(MakeNotice(s).text == NoticeText::Progress);
+}
+
 TEST(NoticeForViewer)
 {
     NoticeState s;

@@ -54,22 +54,27 @@ Image RenderPdf(const PageRequest& page, const PageLoader::LoadPdfFunction& load
     return document.Render(page.pdfPage, Fit(document.PageSize(page.pdfPage), page.area));
 }
 
-// 画像を含むサブフォルダーを、見つけるたびに post へ渡す。1件もなければ、その理由を返す。
+// 画像を含むサブフォルダーを、見つけるたびに、残りの数と一緒に post へ渡す。1件もなければ、その理由を返す。
+// unread は、読めなかった数。
 template <class Post>
-LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFolderFunction& read, const std::stop_token& stop, Post&& post)
+LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFolderFunction& read, const std::stop_token& stop, size_t& unread, Post&& post)
 {
     LoadError reason = LoadError::NoImages;
     bool found = false;
-    for (const std::wstring& name : ReadSubfolders(path, stop)) {
+    const std::vector<std::wstring> names = ReadSubfolders(path, stop);
+    size_t remaining = names.size();
+    for (const std::wstring& name : names) {
+        --remaining;
         if (stop.stop_requested()) return LoadError::ReadFailed;
         std::wstring folder = JoinPath(path, name);
         PageList pages;
         const LoadError error = Guard([&] { pages = std::make_shared<const std::vector<PageInfo>>(read(folder, stop)); });
         if (error == LoadError::OutOfMemory) throw std::bad_alloc();
+        if (error != LoadError::None) ++unread;
         if (error != LoadError::None && reason == LoadError::NoImages) reason = error; // 読めないものは飛ばす
         if (error != LoadError::None || pages->empty()) continue;
         found = true;
-        post(std::move(folder), std::move(pages));
+        post(std::move(folder), std::move(pages), remaining);
     }
     return found ? LoadError::None : reason;
 }
@@ -98,8 +103,8 @@ void PageLoader::OpenFolder(uint64_t id, std::wstring path, FolderOptions option
             result.readConcurrency = ReadConcurrency(path);
             result.external = IsExternalLocation(path);
             if (!options.subfolders || !result.pages->empty()) return;
-            const LoadError reason = ReadEachSubfolder(path, read, stop, [&](std::wstring folder, PageList pages) {
-                mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency, result.external}, stop);
+            const LoadError reason = ReadEachSubfolder(path, read, stop, result.unread, [&](std::wstring folder, PageList pages, size_t remaining) {
+                mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency, result.external, remaining, result.unread}, stop);
             });
             if (reason != LoadError::None) throw LoadFailure(reason, "ReadEachSubfolder");
         });

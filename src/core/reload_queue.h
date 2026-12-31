@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace iv {
@@ -41,6 +42,8 @@ public:
     };
     // 利用者が求めた分。残っていなければ、すべて 0
     Progress ShownProgress() const { return progress_; }
+    // 利用者が求めた2件以上が終わったら、その結果を1度だけ返す。中止したら返さない
+    std::optional<Progress> TakeFinished() { return std::exchange(finished_, std::nullopt); }
 
 private:
     struct Item {
@@ -54,6 +57,7 @@ private:
     std::vector<Item> items_;
     std::map<std::string, bool> usable_; // 使えると分かった接続先
     Progress progress_;
+    std::optional<Progress> finished_;
 };
 
 // 接続先のほかのフォルダーにも当てはまる失敗か

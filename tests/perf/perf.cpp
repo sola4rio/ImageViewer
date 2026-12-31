@@ -665,13 +665,18 @@ void Folders(const std::vector<std::wstring>& folders)
     };
 
     auto begin = Clock::now();
+    auto opening = std::make_unique<StallWatch>(window.Handle());
     window.OpenFolders(folders);
     wait("first image", [&] { return session.ImageShown().has_value(); });
     printf("     open %zu folders: first image %.0f ms", folders.size(), Ms(*session.ImageShown() - begin));
     wait("all folders", [&] { return window.Folders().Count() == folders.size(); });
     printf(", all listed %.0f ms", Ms(Clock::now() - begin));
+    wait("completion", [&] { return window.Notices().Shown().done; });
+    const double openingStall = opening->Longest();
     wait("preloading", [&] { return window.Settled(); });
     printf(", preloaded %.0f ms (%.0f MB)\n", Ms(Clock::now() - begin), static_cast<double>(window.Preload().UsedBytes()) / (1 << 20));
+    opening.reset();
+    Judge("longest UI stall while opening", openingStall, 50, "ms");
 
     std::vector<double> move, open, pictures, back, select, reorder, group, menu;
     const auto step = [&](WPARAM key) {

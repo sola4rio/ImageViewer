@@ -219,6 +219,27 @@ TEST(LoaderFindsSubfoldersWithImages)
     const auto none = open(3, (parent.Path() / L"empty").wstring());
     CHECK(none.size() == 1 && none[0].error == LoadError::NoImages);
 }
+
+// 進み具合を示せるように、調べていないサブフォルダーと、読めなかったものの数を伝える
+TEST(LoaderReportsRemainingSubfolders)
+{
+    const TempFolder parent;
+    for (const wchar_t* name : {L"1", L"2", L"3", L"4", L"5"}) std::filesystem::create_directory(parent.Path() / name);
+    const Signal signal;
+    PageLoader loader(signal.Notify(), LoadImageFile, [](const std::wstring& path, const std::stop_token&) -> std::vector<PageInfo> {
+        if (path.ends_with(L"\\3")) throw LoadFailure(LoadError::AccessDenied, "test");
+        if (path.ends_with(L"\\1") || path.ends_with(L"\\4")) return {{"1.jpg", 1}};
+        return {};
+    });
+    loader.OpenFolder(1, parent.Path().wstring(), {true, true});
+    std::vector<LoadedFolder> found;
+    while ((found.empty() || !found.back().last) && signal.Wait())
+        for (LoadedFolder& folder : loader.TakeFolders()) found.push_back(std::move(folder));
+    CHECK(found.size() == 3 && found[0].remaining == 4 && found[0].unread == 0);
+    CHECK(found.size() == 3 && found[1].remaining == 1 && found[1].unread == 1);
+    CHECK(found.size() == 3 && found[2].remaining == 0 && found[2].unread == 1 && found[2].error == LoadError::None);
+}
+
 TEST(LoaderUsesGivenFolderReader)
 {
     const Signal signal;
