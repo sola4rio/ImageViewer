@@ -37,6 +37,7 @@ $cert.Thumbprint
 
 ```powershell
 $version = '1.2.3'
+$env:GH_REPO = 'sola4rio/ImageViewer' # git にパスが通っていなくても、gh が使えるようにする
 $run = gh run list --workflow release.yml --branch "v$version" --status success --limit 1 --json databaseId --jq '.[0].databaseId'
 gh run download $run --name symbols --dir "<保管するフォルダー>\$version"
 ```
