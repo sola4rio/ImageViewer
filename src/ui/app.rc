@@ -113,6 +113,9 @@ BEGIN
     IDS_HISTORY_CONFIRM_CLEAR "すべて削除"
     IDS_HISTORY_DAYS_LABEL "保存日数(&H)"
     IDS_HISTORY_DAYS_NOTE "短くすると、日数を過ぎた履歴はすぐに消えます"
+    IDS_REMOVE_CONFIRM "{0}件のフォルダーを一覧から外しますか?"
+    IDS_REMOVE_CONFIRM_DETAIL "元のフォルダーと画像、履歴、複製は消しません。"
+    IDS_REMOVE_CONFIRM_REMOVE "一覧から外す"
 END
 
 // 文字は、上の STRINGTABLE から実行時に入れる。FONT の 128 は SHIFTJIS_CHARSET

@@ -4,17 +4,6 @@
 
 namespace iv {
 
-namespace {
-
-template <class T>
-void MoveItem(std::vector<T>& items, size_t from, size_t to)
-{
-    const auto at = [&](size_t i) { return items.begin() + static_cast<ptrdiff_t>(i); };
-    if (from < to) std::rotate(at(from), at(from + 1), at(to + 1));
-    else std::rotate(at(to), at(from), at(from + 1));
-}
-
-} // namespace
 
 Library::Library(PathKeyFunction pathKey, CompareNames compare) : pathKey_(std::move(pathKey)), compare_(std::move(compare)) {}
 
@@ -52,26 +41,60 @@ size_t Library::Add(std::string path, std::string lastViewed)
     return count;
 }
 
-size_t Library::Move(size_t from, size_t before)
+size_t Library::Move(const std::vector<size_t>& indices, size_t before)
 {
-    if (order_ != FolderOrder::Manual) return from;
-    const size_t to = std::min(before, Count()) - (before > from ? 1 : 0);
-    MoveItem(entries_, from, to);
-    MoveItem(plans_, from, to);
-    MoveItem(sources_, from, to);
+    if (order_ != FolderOrder::Manual) return indices.front();
+    std::vector<size_t> order;
+    order.reserve(Count());
+    const auto rest = [&](size_t from, size_t to) { // 動かさないもの
+        for (size_t i = from; i < to; ++i)
+            if (!std::ranges::binary_search(indices, i)) order.push_back(i);
+    };
+    before = std::min(before, Count());
+    rest(0, before);
+    const size_t landed = order.size();
+    order.insert(order.end(), indices.begin(), indices.end());
+    rest(before, Count());
+    Reorder(order);
     for (size_t i = 0; i < Count(); ++i) entries_[i].manual = i;
-    return to;
+    return landed;
 }
 
-void Library::Remove(size_t index)
+void Library::Remove(const std::vector<size_t>& indices)
 {
-    const auto offset = static_cast<ptrdiff_t>(index);
-    const size_t manual = entries_[index].manual;
-    entries_.erase(entries_.begin() + offset);
-    plans_.erase(plans_.begin() + offset);
-    sources_.erase(sources_.begin() + offset);
-    for (FolderEntry& entry : entries_)
-        if (entry.manual > manual) --entry.manual;
+    std::vector<size_t> kept, manual(Count(), 1); // manual は、手動の順での新しい位置
+    kept.reserve(Count());
+    for (size_t i = 0; i < Count(); ++i) {
+        if (std::ranges::binary_search(indices, i)) manual[entries_[i].manual] = 0;
+        else kept.push_back(i);
+    }
+    size_t next = 0;
+    for (size_t& place : manual) {
+        const size_t stays = place;
+        place = next;
+        next += stays;
+    }
+    Reorder(kept);
+    for (FolderEntry& entry : entries_) entry.manual = manual[entry.manual];
+}
+
+void Library::Reorder(const std::vector<size_t>& order)
+{
+    // 途中でメモリが足りなくなっても、3つの並びがずれないようにする
+    std::vector<FolderEntry> entries;
+    std::vector<PlanFolder> plans;
+    std::vector<std::vector<Size>> sources;
+    entries.reserve(order.size());
+    plans.reserve(order.size());
+    sources.reserve(order.size());
+    for (const size_t index : order) {
+        entries.push_back(std::move(entries_[index]));
+        plans.push_back(std::move(plans_[index]));
+        sources.push_back(std::move(sources_[index]));
+    }
+    entries_ = std::move(entries);
+    plans_ = std::move(plans);
+    sources_ = std::move(sources);
 }
 
 void Library::Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt)
@@ -88,21 +111,9 @@ void Library::Arrange(FolderOrder order, const std::function<uint64_t(const Fold
         if (a.viewedAt == 0 || b.viewedAt == 0) return b.viewedAt == 0;
         return order == FolderOrder::Newest ? a.viewedAt > b.viewedAt : a.viewedAt < b.viewedAt;
     });
-    // 途中でメモリが足りなくなっても、3つの並びがずれないようにする
-    std::vector<FolderEntry> entries;
-    std::vector<PlanFolder> plans;
-    std::vector<std::vector<Size>> sources;
-    entries.reserve(Count());
-    plans.reserve(Count());
-    sources.reserve(Count());
-    for (const Place& place : places) {
-        entries.push_back(std::move(entries_[place.index]));
-        plans.push_back(std::move(plans_[place.index]));
-        sources.push_back(std::move(sources_[place.index]));
-    }
-    entries_ = std::move(entries);
-    plans_ = std::move(plans);
-    sources_ = std::move(sources);
+    std::vector<size_t> indices(Count());
+    std::ranges::transform(places, indices.begin(), &Place::index);
+    Reorder(indices);
     order_ = order;
 }
 

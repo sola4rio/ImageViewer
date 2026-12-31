@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace iv {
 
@@ -27,26 +28,33 @@ public:
     struct Handler {
         std::function<Tile(size_t index)> tile;
         std::function<void(size_t index)> open;
-        std::function<void(size_t index)> remove;
+        std::function<void(const std::vector<size_t>& indices)> remove; // 選んでいるものを外す。1件以上で、昇順
         std::function<void(size_t index)> action; // タイルの中のボタンが押された
-        // before の前に移す。移した後の位置を返す
-        std::function<size_t(size_t from, size_t before)> move;
+        // before の前に、並びの順を保って集める。移した後の先頭の位置を返す。移せなければ nullopt
+        std::function<std::optional<size_t>(const std::vector<size_t>& indices, size_t before)> move;
         // 見えている範囲か選択が変わった
         std::function<void()> viewChanged;
         std::function<std::wstring(size_t index)> tip; // ツールチップの文
         std::function<bool()> canMove; // 並べ替えられるか。始めるときに尋ねる
+        std::function<uint64_t(size_t index)> id; // 並びが変わっても、同じフォルダーなら同じ値
     };
 
     FolderTiles(HWND parent, Handler handler);
 
-    // 件数と中身が変わった。selected を選び、見える位置までスクロールする
-    void Reset(size_t count, size_t selected);
+    // 件数と中身が変わった。selected を選び、見える位置までスクロールする。
+    // keep なら、複数を選んでいたときは、並びが変わっても同じものを選んだままにする
+    void Reset(size_t count, size_t selected, bool keep = false);
     void Redraw(size_t index);
     // DPI、配色、フォントが変わったときに作り直す。
     void Rebuild();
 
+    // 操作の中心になる1件。複数を選んでいたら、そのうちのフォーカスのあるもの
     size_t Selected() const;
-    // 選んでいるタイルを、左右か上下へ1つ分動かす
+    // 選んでいるものすべて。昇順
+    std::vector<size_t> SelectedAll() const;
+    // indices だけを選び、focus を操作の中心にする
+    void Select(const std::vector<size_t>& indices, size_t focus);
+    // 選んでいるタイルを、左右か上下へ1つ分動かす。離れているものは1か所に集める
     void MoveSelected(WPARAM arrowKey);
     ListPosition Visible() const;
     // 余白を含む、タイル1つ分の範囲
@@ -73,14 +81,16 @@ private:
     void Layout();
     void SetSpacing(int iconHeight);
     void FillCells();
-    void Select(size_t index);
+    void Select(size_t index) { Select(std::vector{index}, index); }
+    void SelectEverything();
+    std::vector<uint64_t> Ids() const;
     // 先頭のタイルのマスの左上
     POINT Origin() const;
     void BeginDrag(size_t index);
     void DragTo(POINT at);
     void EndDrag(bool commit);
     void AutoScroll();
-    void MoveTile(size_t from, size_t before);
+    void MoveTiles(const std::vector<size_t>& indices, size_t before);
 
     Handler handler_;
     HWND list_ = nullptr; // 子なので、一緒に破棄される
@@ -91,7 +101,10 @@ private:
     size_t count_ = 0;
     ListPosition reported_;
     bool reportPending_ = false;
-    std::optional<size_t> dragging_, insertion_;
+    bool selecting_ = false; // Select の途中
+    std::vector<uint64_t> ids_; // 今リストに出しているもの。メモリが足りずに控えられなければ空
+    std::vector<size_t> dragging_; // 並べ替えているタイル。昇順
+    std::optional<size_t> insertion_;
     std::function<void()> observer_;
 };
 
