@@ -305,6 +305,7 @@ std::optional<LRESULT> FolderTiles::OnNotify(const NMHDR& header, LPARAM lParam)
             const Tile tile = handler_.tile(static_cast<size_t>(item.iItem));
             text = tile.name; // 読み上げで、評価と状態も伝える
             if (tile.rating) text += L" (" + FormatText(IDS_RATED, {std::to_wstring(tile.rating)}) + L")";
+            if (tile.marks) text += L" (" + FormatText(IDS_MARK_COUNT, {std::to_wstring(tile.marks)}) + L")";
             if (!tile.message.empty()) text += L" (" + tile.message + L")";
         }
         wcsncpy_s(item.pszText, static_cast<size_t>(item.cchTextMax), text.c_str(), _TRUNCATE);
@@ -394,12 +395,13 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, selected ? palette.selectedText : palette.text);
     const RECT button = tile.action.empty() ? RECT{} : ButtonRect(index);
-    const auto drawBadge = [&](const std::wstring& mark, bool atLeft) {
+    const auto drawBadge = [&](const std::wstring& mark, bool atLeft, bool atBottom = false) {
         const int size = ScaleForDpi(kBadgeSize, GetDpiForWindow(hwnd_));
         SIZE text{};
         GetTextExtentPoint32W(dc, mark.c_str(), static_cast<int>(mark.size()), &text);
         const LONG width = std::max<LONG>(size, text.cx + size / 2), left = atLeft ? area.left : area.right - width;
-        RECT badge{left, area.top, left + width, area.top + size};
+        const LONG top = atBottom ? area.bottom - size : area.top;
+        RECT badge{left, top, left + width, top + size};
         Fill(dc, badge, palette.button);
         SetTextColor(dc, palette.buttonText);
         DrawTextW(dc, mark.c_str(), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -424,6 +426,7 @@ void FolderTiles::DrawTile(HDC dc, size_t index)
         for (int i = 0; i < tile.rating; ++i) stars += star;
         drawBadge(stars, true);
     }
+    if (tile.marks) drawBadge(FormatText(IDS_MARK_COUNT, {std::to_wstring(tile.marks)}), true, true);
     if (!IsRectEmpty(&button)) {
         RECT face = button;
         Fill(dc, face, palette.button);

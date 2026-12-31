@@ -1,5 +1,6 @@
 #include "ui/main_window.h"
 
+#include "core/amount_text.h"
 #include "core/rating_csv.h"
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
@@ -16,6 +17,7 @@
 #include <commctrl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <numeric>
 
 namespace iv {
@@ -29,6 +31,7 @@ constexpr UINT kThumbnailMessage = WM_APP + 4; // 同じく ThumbnailCache が�
 constexpr UINT kSignedInMessage = WM_APP + 5;  // 同じく SignInBox が持つ
 constexpr UINT kCopiesMessage = WM_APP + 6;    // 同じく CopyStore が持つ
 constexpr UINT kExportedMessage = WM_APP + 8;  // 同じく ExportBox が持つ
+constexpr UINT kDeletionMessage = WM_APP + 9;  // 同じく DeletionJob が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
@@ -57,6 +60,8 @@ constexpr UINT_PTR kOrderLockedTimer = 14; // 並べ替えられない理由を�
 constexpr UINT kOrderLockedMs = 5000;
 constexpr UINT_PTR kExportTimer = 16; // 「書き出し中」を出すまでと、終わった知らせを消すまで
 constexpr UINT kExportedMs = 5000;
+constexpr UINT_PTR kDeletionTimer = 17; // 削除の進み具合を示す間隔と、終わった知らせを消すまで
+constexpr UINT kDeletionIntervalMs = 100, kDeletedMs = 5000, kDeletionTroubleMs = 30000; // 消せなかった理由は、長めに出す
 constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
 constexpr std::chrono::minutes kLongestExpiryDelay{1}; // 先読みが落ち着かなくても、起動からこの時間で消す
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
@@ -82,8 +87,36 @@ UINT ErrorText(LoadError error, bool page)
     case LoadError::TooLarge: return IDS_ERROR_TOO_LARGE;
     case LoadError::OutOfMemory: return IDS_ERROR_OUT_OF_MEMORY;
     case LoadError::Cancelled: return IDS_ERROR_CANCELLED;
+    case LoadError::NotRecycled: return IDS_REASON_NOT_RECYCLED;
     default: return IDS_ERROR_READ_FAILED;
     }
+}
+
+// 削除できなかった理由。区別しなくてよいものは空
+std::wstring DeletionReason(LoadError error)
+{
+    if (error == LoadError::InUse) return LoadText(IDS_REASON_IN_USE);
+    if (error == LoadError::AccessDenied) return LoadText(IDS_REASON_ACCESS_DENIED);
+    if (error == LoadError::NotRecycled) return LoadText(IDS_REASON_NOT_RECYCLED);
+    return IsConnectionError(error) ? LoadText(IDS_REASON_UNREACHABLE) : std::wstring();
+}
+
+std::wstring CountText(UINT text, size_t count, LoadError error = LoadError::None)
+{
+    const std::wstring line = FormatText(text, {ToWide(FormatCount(count))}), reason = DeletionReason(error);
+    return reason.empty() ? line : FormatText(IDS_WITH_REASON, {line, reason});
+}
+
+bool AskToDelete(HWND owner, const DeletionSummary& summary)
+{
+    std::wstring detail = summary.permanent == 0  ? LoadText(IDS_DELETE_CONFIRM_RECYCLE)
+                          : summary.recycled == 0 ? LoadText(IDS_DELETE_CONFIRM_PERMANENT)
+                                                  : FormatText(IDS_DELETE_CONFIRM_MIXED, {ToWide(FormatCount(summary.recycled)), ToWide(FormatCount(summary.permanent))});
+    if (summary.cloud) detail += L"\n" + LoadText(IDS_DELETE_CONFIRM_CLOUD);
+    if (summary.changed) detail += L"\n\n" + CountText(IDS_DELETE_CONFIRM_CHANGED, summary.changed);
+    if (summary.unreachable) detail += L"\n\n" + CountText(IDS_DELETE_CONFIRM_UNREACHABLE, summary.unreachable);
+    return Confirm(owner, LoadText(IDS_APP_NAME), FormatText(IDS_DELETE_CONFIRM, {ToWide(FormatCount(summary.Count())), ToWide(FormatBytes(summary.bytes))}), detail,
+                   LoadText(IDS_DELETE_CONFIRM_DELETE));
 }
 
 constexpr uint32_t ToRgb(COLORREF color) { return uint32_t{GetRValue(color)} << 16 | uint32_t{GetGValue(color)} << 8 | GetBValue(color); }
@@ -150,10 +183,39 @@ struct MainWindow::ExportBox {
     std::optional<std::pair<uint64_t, DWORD>> result; // 番号と、エラーコード
 };
 
+// 1回の削除。ワーカーは finished を true にするまで、UI は次の仕事を渡すまで、ほかの項目に触れる
+struct MainWindow::DeletionJob {
+    std::vector<std::string> paths; // フォルダー。plans、results と同じ順
+    std::vector<std::vector<FileMark>> marks;
+    std::vector<DeletionPlan> plans;
+    std::vector<DeletionResult> results;
+    size_t total = 0;
+    bool aborted = false; // メモリの不足などで、続けられなかった
+    std::atomic<size_t> done = 0;
+    std::atomic<bool> finished = false;
+
+    // 裏で work を行い、終わったら owner に知らせる
+    static void Start(GroupRunner& runner, uint64_t serial, HWND owner, const std::shared_ptr<DeletionJob>& job, std::function<void(DeletionJob&, const std::stop_token&)> work)
+    {
+        job->finished = false;
+        // 応答しない保存場所で止まった前の仕事を待たないよう、組を分ける
+        runner.Submit({3, L"delete" + std::to_wstring(serial), true, [job, owner, work = std::move(work)](const std::stop_token& stop) {
+            try {
+                work(*job, stop);
+            } catch (const std::exception& e) {
+                LogFailure(e.what(), 0);
+                job->aborted = true;
+            }
+            job->finished = true;
+            if (!PostMessageW(owner, kDeletionMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 終了した
+        }});
+    }
+};
+
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -303,6 +365,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kThumbnailMessage: OnThumbnails(); return 0;
     case kSignedInMessage: OnSignedIn(); return 0;
     case kExportedMessage: OnExported(); return 0;
+    case kDeletionMessage: OnDeletion(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
     case WM_CLOSE:
         if (editing_ || !ConfirmExit()) return 0; // 開いている画面を、先に閉じてもらう
@@ -435,6 +498,9 @@ bool MainWindow::HandleKey(const MSG& message)
     case VK_DOWN: MoveFolder(1); return true;
     case VK_HOME: AfterMove(state_.MoveToFirst()); return true;
     case VK_END: AfterMove(state_.MoveToLast()); return true;
+    case VK_DELETE:
+        if (!repeated && GetKeyState(VK_SHIFT) >= 0) ToggleMark(); // Shift+Delete は、ほかのアプリでは完全な削除なので使わない
+        return true;
     default: return false;
     }
 }
@@ -466,6 +532,8 @@ void MainWindow::OnCommand(int command)
         if (listMode_ && library_.Shown() > 0) ResetPositions(tiles_->SelectedAll());
         break;
     case IDC_RESET_ALL: ResetAllPositions(); break;
+    case IDC_MARK: ToggleMark(); break;
+    case IDC_DELETE_MARKED: DeleteMarked(); break;
     case IDC_REMOVE_TILES:
         if (listMode_) RemoveSelected(tiles_->SelectedAll());
         break;
@@ -486,7 +554,8 @@ void MainWindow::OnCommand(int command)
     case IDC_RELOAD: Reload(); SetFocus(Content()); break;
     case IDC_SIGN_IN: StartSignIn(); SetFocus(Content()); break;
     case IDC_CANCEL_LOADING:
-        if (listMode_ && exportShown_ && !reloadShown_) EndExport(ExportState::None);
+        if (shownNotice_ == NoticeText::MarksChecking || shownNotice_ == NoticeText::Deleting) CancelDeletion();
+        else if (listMode_ && exportShown_ && !reloadShown_) EndExport(ExportState::None);
         else CancelLoading();
         SetFocus(Content());
         break;
@@ -586,7 +655,7 @@ void MainWindow::OpenNext(uint64_t batch)
             if (showing_ == batch) ShowFolder(*existing);
             continue;
         }
-        if (copies_ && copies_->Listing(ToUtf8(path))) { // 前に複製したフォルダー。先に表示し、裏で確かめる
+        if (const PageList copied = copies_ ? copies_->Listing(ToUtf8(path)) : nullptr; copied && !copied->empty()) { // 前に複製したフォルダー。先に表示し、裏で確かめる
             const size_t index = AddFolder(ToUtf8(path));
             ShowCopy(index);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
@@ -667,6 +736,10 @@ void MainWindow::OnOpened(LoadedFolder& folder)
 // 保存場所で確かめた一覧を、複製の記録に伝える。preloader_ に渡す前に呼ぶ。
 void MainWindow::RememberListing(const LoadedFolder& folder)
 {
+    if (folder.error == LoadError::None && folder.pages && records_.KeepMarks(PathKey(ToUtf8(folder.path)), *folder.pages)) { // なくなった画像の印
+        recordsChanged_ = true;
+        SaveSoon();
+    }
     if (copies_ && folder.error == LoadError::None && folder.pages && !folder.pages->empty()) copies_->SetListing(ToUtf8(folder.path), folder.pages, folder.external);
 }
 
@@ -890,9 +963,10 @@ void MainWindow::ApplyCheck(size_t index, LoadError error, const PageList& pages
 }
 
 // 前回との違いだけを反映し、変わっていない画像は使い続ける(docs/behavior.md 8.4)。
-void MainWindow::ApplyChanges(size_t index, const PageList& pages, int readConcurrency)
+void MainWindow::ApplyChanges(size_t index, const PageList& pages, int readConcurrency, const std::string& next)
 {
     RememberPosition();
+    if (!next.empty()) library_.SetLastViewed(index, next);
     const uint64_t id = library_.At(index).id;
     const FolderDiff diff = CompareFolders(*library_.At(index).pages, *pages);
     const bool copied = library_.At(index).fromCopy;
@@ -1123,6 +1197,7 @@ void MainWindow::UpdateNotice()
     state.checking = checkingShown_;
     state.orderLocked = orderLocked_;
     if (export_ != ExportState::Running || exportShown_) state.exported = export_;
+    if (deletionShown_) state.deletion = deletionState_;
     state.filtered = !filter_.Empty() && library_.Count() > 0;
     state.noMatch = state.filtered && library_.Shown() == 0;
     if (index) {
@@ -1143,6 +1218,7 @@ void MainWindow::UpdateNotice()
         state.signInNeeded = library_.At(i).error == LoadError::Authentication;
 
     const Notice notice = MakeNotice(state);
+    shownNotice_ = notice.text;
     NoticeBar::Content content;
     content.centered = notice.centered;
     content.signInEnabled = signingIn_.empty();
@@ -1170,6 +1246,11 @@ void MainWindow::UpdateNotice()
     if (notice.text == NoticeText::Exporting) content.text = LoadText(IDS_EXPORTING);
     if (notice.text == NoticeText::Exported) content.text = FormatText(IDS_EXPORTED, {std::to_wstring(exportCount_)});
     if (notice.text == NoticeText::ExportFailed) content.text = LoadText(IDS_EXPORT_FAILED);
+    if (notice.text == NoticeText::MarksChecking) content.text = LoadText(IDS_DELETE_CHECKING);
+    if (notice.text == NoticeText::Deleting && deletion_) content.text = FormatText(IDS_DELETING, {ToWide(FormatCount(deletion_->done)), ToWide(FormatCount(deletion_->total))});
+    if (notice.text == NoticeText::DeleteStopping) content.text = LoadText(IDS_DELETE_STOPPING);
+    if (notice.text == NoticeText::DeleteFinished) content.text = deletionText_;
+    if (notice.text == NoticeText::LinkRefused) content.text = LoadText(IDS_MARK_LINK);
     if (notice.text == NoticeText::Filtered) {
         std::wstring ratings;
         for (int rating = kMaxRating; rating >= 0; --rating)
@@ -1189,6 +1270,7 @@ void MainWindow::ShowFolder(size_t index, bool retry)
     EndView();
     showing_ = 0;
     if (export_ == ExportState::Failed) export_ = ExportState::None; // 失敗の知らせは、ここまで残す
+    if (!DeletionBusy()) SetDeletionState(DeletionState::None);
     if (index >= library_.Shown()) { // 絞り込みで隠れているものを開いた
         const uint64_t id = library_.At(index).id;
         ClearFilter();
@@ -1381,6 +1463,7 @@ FolderTiles::Tile MainWindow::DescribeTile(size_t index) const
     const FolderEntry& entry = library_.At(index);
     tile.name = FolderName(ToWide(entry.path));
     tile.rating = records_.Rating(entry.key);
+    tile.marks = records_.Marks(entry.key).size();
     if (entry.status == FolderStatus::Failed) {
         tile.message = LoadText(ErrorText(entry.error, false));
         tile.action = LoadText(IDS_RELOAD);
@@ -1645,15 +1728,17 @@ void MainWindow::AddRated()
     RegisterFolders(paths, false);
 }
 
+std::vector<size_t> MainWindow::Targets() const
+{
+    if (listMode_) return library_.Shown() > 0 ? tiles_->SelectedAll() : std::vector<size_t>();
+    const std::optional<size_t> index = CurrentIndex();
+    return index ? std::vector{*index} : std::vector<size_t>();
+}
+
 void MainWindow::Rate(int rating)
 {
     if (editing_ || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
-    std::vector<size_t> indices;
-    if (!listMode_) {
-        if (const std::optional<size_t> index = CurrentIndex()) indices = {*index};
-    } else if (library_.Shown() > 0) {
-        indices = tiles_->SelectedAll();
-    }
+    const std::vector<size_t> indices = Targets();
     if (indices.empty()) return;
     recordsChanged_ = true;
     SaveSoon(); // 途中で止まっても、付けた分は保存する
@@ -1726,6 +1811,205 @@ void MainWindow::EndExport(ExportState state)
     KillTimer(hwnd_, kExportTimer);
     if (state == ExportState::Running || state == ExportState::Done) SetTimer(hwnd_, kExportTimer, state == ExportState::Done ? kExportedMs : kNoticeDelayMs, nullptr);
     UpdateNotice();
+}
+
+// 読めない画像にも付けられる。読み込み中は、まだ見ていない画像に付けないよう、何もしない
+bool MainWindow::CanMark() const
+{
+    const Screen screen = state_.CurrentScreen();
+    return !listMode_ && CurrentIndex() && state_.Pages() && (screen == Screen::Page || screen == Screen::Error) && !DeletionBusy() && (!store_ || stateLoaded_);
+}
+
+bool MainWindow::CanDeleteMarked() const
+{
+    if (DeletionBusy() || (store_ && !stateLoaded_)) return false;
+    return std::ranges::any_of(Targets(), [this](size_t index) { return !records_.Marks(library_.At(index).key).empty(); });
+}
+
+// 消している間は変えない。確認画面に示した数と、消すものを一致させるため
+void MainWindow::ToggleMark()
+{
+    if (editing_ || !CanMark()) return;
+    const FolderEntry& entry = library_.At(*CurrentIndex());
+    const PageInfo& page = (*state_.Pages())[state_.Position().Index()];
+    if (page.link && !records_.Marked(entry.key, page.name)) {
+        SetDeletionState(DeletionState::LinkRefused);
+        return;
+    }
+    records_.ToggleMark(entry.path, {page.name, page.bytes, page.modified});
+    recordsChanged_ = true;
+    UpdateMark();
+    SaveSoon();
+}
+
+void MainWindow::UpdateMark()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    const Screen screen = state_.CurrentScreen();
+    const bool marked = !listMode_ && index && state_.Pages() && (screen == Screen::Page || screen == Screen::Error) && records_.Marked(library_.At(*index).key, state_.PageName());
+    view_->SetMark(marked ? LoadText(IDS_MARKED) : std::wstring());
+}
+
+// 印を付けた画像を、確認してから消す(docs/behavior.md 10章)。保存場所は応答しないことがあるので、裏で確かめ、裏で消す。
+void MainWindow::DeleteMarked()
+{
+    if (editing_ || !CanDeleteMarked()) return;
+    const auto job = std::make_shared<DeletionJob>();
+    for (const size_t index : Targets()) {
+        const FolderEntry& entry = library_.At(index);
+        const std::vector<FileMark>& marks = records_.Marks(entry.key);
+        if (marks.empty()) continue;
+        job->paths.push_back(entry.path);
+        job->marks.push_back(marks);
+    }
+    try {
+        DeletionJob::Start(background_, ++lastDeletion_, hwnd_, job, [plan = planDeletion_](DeletionJob& work, const std::stop_token& stop) {
+            for (size_t i = 0; i < work.paths.size() && !stop.stop_requested(); ++i) work.plans.push_back(plan(ToWide(work.paths[i]), work.marks[i], stop));
+        });
+        deletion_ = job;
+        SetDeletionState(DeletionState::Checking);
+    } catch (const std::system_error& e) { // スレッドが足りない
+        LogFailure(e.what(), 0);
+        deletionText_ = LoadText(IDS_DELETE_ABORTED);
+        SetDeletionState(DeletionState::Finished, true);
+    }
+}
+
+// trouble なら、知らせを長めに残す
+void MainWindow::SetDeletionState(DeletionState state, bool trouble)
+{
+    if (state == DeletionState::None && deletionState_ == DeletionState::None) return;
+    const bool running = state == DeletionState::Checking || state == DeletionState::Running;
+    deletionState_ = state;
+    deletionShown_ = !running;
+    KillTimer(hwnd_, kDeletionTimer);
+    if (running || state == DeletionState::Stopping) SetTimer(hwnd_, kDeletionTimer, kDeletionIntervalMs, nullptr);
+    else if (state == DeletionState::Finished || state == DeletionState::LinkRefused) SetTimer(hwnd_, kDeletionTimer, trouble ? kDeletionTroubleMs : kDeletedMs, nullptr);
+    UpdateNotice();
+}
+
+// 確かめ終えたか、消し終えた。
+void MainWindow::OnDeletion()
+{
+    if (!deletion_ || !deletion_->finished) return;
+    if (deletionState_ == DeletionState::Running || deletionState_ == DeletionState::Stopping) {
+        FinishDeletion();
+    } else if (deletionState_ == DeletionState::Checking) {
+        GUITHREADINFO info{sizeof info};
+        const bool busy = GetGUIThreadInfo(GetCurrentThreadId(), &info) && (info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE));
+        if (editing_ || exiting_ || busy) return; // ほかの画面かメニューを閉じるまで待つ。次のタイマーで確かめ直す
+        ConfirmDeletion();
+    }
+}
+
+void MainWindow::ConfirmDeletion()
+{
+    const std::shared_ptr<DeletionJob> job = deletion_;
+    const DeletionSummary summary = Summarize(job->plans);
+    if (summary.Count() == 0 || job->aborted) {
+        FinishDeletion();
+        return;
+    }
+    tiles_->CancelDrag();
+    SetDeletionState(DeletionState::Asking);
+    {
+        const FlagScope asking(editing_);
+        const bool agreed = confirmDelete_ ? confirmDelete_(hwnd_, summary) : AskToDelete(hwnd_, summary);
+        if (!hwnd_) return; // 画面を出している間に終了した
+        if (!agreed) {
+            deletion_.reset();
+            SetDeletionState(DeletionState::None);
+            return;
+        }
+    }
+    job->total = summary.Count();
+    try {
+        job->results.reserve(job->plans.size());
+        DeletionJob::Start(background_, ++lastDeletion_, hwnd_, job, [remove = deleteFiles_](DeletionJob& work, const std::stop_token& stop) {
+            for (size_t i = 0; i < work.plans.size() && !stop.stop_requested(); ++i)
+                work.results.push_back(remove(ToWide(work.paths[i]), work.plans[i].targets, work.plans[i].method, [&work] { ++work.done; }, stop));
+        });
+        SetDeletionState(DeletionState::Running);
+    } catch (const std::system_error& e) { // スレッドが足りない。まだ何も消していない
+        LogFailure(e.what(), 0);
+        job->aborted = true;
+        FinishDeletion();
+    }
+}
+
+// 消した画像を一覧と先読みから外し、結果を知らせる。
+void MainWindow::FinishDeletion()
+{
+    const std::shared_ptr<DeletionJob> job = std::exchange(deletion_, nullptr);
+    size_t deleted = 0, changed = 0, failed = 0;
+    LoadError reason = LoadError::None;
+    bool stopped = deletionState_ == DeletionState::Stopping && job->results.size() < job->plans.size();
+    recordsChanged_ = true;
+    for (size_t i = 0; i < job->plans.size(); ++i) {
+        const DeletionPlan& plan = job->plans[i];
+        const DeletionResult result = i < job->results.size() ? job->results[i] : DeletionResult{};
+        const std::string key = PathKey(job->paths[i]);
+        for (const std::vector<std::string>* names : {&plan.changed, &plan.missing, &result.deleted, &result.changed, &result.missing}) records_.RemoveMarks(key, *names);
+        deleted += result.deleted.size();
+        changed += plan.changed.size() + result.changed.size();
+        failed += result.failed;
+        if (reason == LoadError::None) reason = result.reason;
+        stopped |= result.stopped;
+        ApplyDeletion(job->paths[i], plan, result.deleted);
+        if (const std::optional<size_t> index = library_.Find(job->paths[i])) {
+            tiles_->Redraw(*index);
+            if (job->aborted && library_.At(*index).status == FolderStatus::Ready) Check(*index, false, false); // どこまで消したか分からない
+        }
+    }
+    UpdateMark();
+    SaveState();
+
+    const DeletionSummary summary = Summarize(job->plans);
+    std::vector<std::wstring> lines;
+    if (deleted) lines.push_back(CountText(IDS_DELETED, deleted));
+    if (changed) lines.push_back(CountText(IDS_DELETE_CHANGED, changed));
+    if (failed) lines.push_back(CountText(IDS_DELETE_FAILED, failed, reason));
+    if (summary.unreachable) lines.push_back(CountText(IDS_DELETE_UNREACHABLE, summary.unreachable, summary.error));
+    if (stopped) lines.push_back(LoadText(IDS_DELETE_STOPPED));
+    if (job->aborted) lines.push_back(LoadText(IDS_DELETE_ABORTED));
+    if (lines.empty()) lines.push_back(LoadText(IDS_DELETE_NONE)); // 印を付けた画像は、もうない
+    deletionText_.clear();
+    for (const std::wstring& line : lines) deletionText_ += (deletionText_.empty() ? L"" : L"。") + line;
+    SetDeletionState(DeletionState::Finished, changed || failed || summary.unreachable || job->aborted);
+}
+
+void MainWindow::ApplyDeletion(const std::string& path, const DeletionPlan& plan, const std::vector<std::string>& deleted)
+{
+    if (deleted.empty()) return;
+    const std::optional<size_t> index = library_.Find(path);
+    const bool ready = index && library_.At(*index).status == FolderStatus::Ready;
+    const PageList& before = ready && !library_.At(*index).fromCopy ? library_.At(*index).pages : plan.pages;
+    const auto pages = std::make_shared<const std::vector<PageInfo>>(WithoutPages(*before, deleted));
+    if (copies_) copies_->ReplaceListing(path, pages);
+    if (!index) return;
+    const uint64_t id = library_.At(*index).id;
+    if (reloads_.Active(id)) { // 消す前に読み始めた一覧で、元に戻さない
+        const bool shown = reloads_.Shown(id);
+        reloads_.Cancel(id);
+        loader_->CancelFolder(id);
+        Check(*index, false, shown);
+    }
+    if (!ready) return;
+    const bool viewing = id == current_ && !listMode_ && state_.Pages();
+    if (pages->empty()) SetFolderPages(*index, LoadError::NoImages, nullptr, 1);
+    else ApplyChanges(*index, pages, plan.readConcurrency, viewing ? PageAfterRemoval(*state_.Pages(), state_.Position().Index(), deleted) : std::string());
+}
+
+// 確かめている間なら、すぐにやめる。消している間は、消した分を反映するために、終わるのを待つ。
+void MainWindow::CancelDeletion()
+{
+    background_.Cancel(3);
+    if (deletionState_ == DeletionState::Running) {
+        SetDeletionState(DeletionState::Stopping);
+    } else if (deletionState_ == DeletionState::Checking) {
+        deletion_.reset();
+        SetDeletionState(DeletionState::None);
+    }
 }
 
 // 最後に見た位置を消し、代表画像を最初のページにする(docs/spec.md 4.4)。
@@ -1850,14 +2134,16 @@ void MainWindow::OnContextMenu(HWND from, LPARAM position)
                          {IDC_FIRST, IDS_MENU_FIRST, page.CanMoveBack()}, {IDC_LAST, IDS_MENU_LAST, page.CanMoveForward()}, {0},
                          {IDC_PREVIOUS_FOLDER, IDS_MENU_PREVIOUS_FOLDER, NextFolder(-1).has_value()}, {IDC_NEXT_FOLDER, IDS_MENU_NEXT_FOLDER, NextFolder(1).has_value()}, {0},
                          {IDC_ZOOM_IN, IDS_MENU_ZOOM_IN, image && zoom.CanZoomIn()}, {IDC_ZOOM_OUT, IDS_MENU_ZOOM_OUT, image && zoom.CanZoomOut()},
-                         {IDC_STRETCH, IDS_MENU_STRETCH, CurrentIndex().has_value() && (!store_ || stateLoaded_)}, {0},
+                         {IDC_STRETCH, IDS_MENU_STRETCH, CurrentIndex().has_value() && (!store_ || stateLoaded_)},
+                         {IDC_MARK, IDS_MENU_MARK, CanMark()}, {IDC_DELETE_MARKED, IDS_MENU_DELETE_MARKED, CanDeleteMarked()}, {0},
                          {IDC_RELOAD, IDS_MENU_RELOAD, CurrentIndex().has_value()}, fullscreen, {IDC_LIST, IDS_MENU_LIST}, settings});
         if (menu && Stretched()) CheckMenuItem(menu.Get(), IDC_STRETCH, MF_BYCOMMAND | MF_CHECKED);
         const std::optional<size_t> index = CurrentIndex();
+        if (menu && !view_->Mark().empty()) CheckMenuItem(menu.Get(), IDC_MARK, MF_BYCOMMAND | MF_CHECKED);
         InsertSubmenu(menu, 11, MakeRateMenu(index ? std::vector{*index} : std::vector<size_t>()), IDS_MENU_RATE, index && (!store_ || stateLoaded_));
     } else if (library_.Shown() > 0 && (byKey ? !tiles_->SelectedAll().empty() : tiles_->SelectAt(at).has_value())) {
         if (byKey) at = tiles_->MenuPosition();
-        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {IDC_RESET_TILES, IDS_MENU_RESET, !store_ || stateLoaded_}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
+        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {IDC_RESET_TILES, IDS_MENU_RESET, !store_ || stateLoaded_}, {IDC_DELETE_MARKED, IDS_MENU_DELETE_MARKED, CanDeleteMarked()}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
         if (menu) SetMenuDefaultItem(menu.Get(), IDC_OPEN_TILE, FALSE);
         InsertSubmenu(menu, 1, MakeRateMenu(tiles_->SelectedAll()), IDS_MENU_RATE, !store_ || stateLoaded_);
     } else {
@@ -1900,6 +2186,7 @@ void MainWindow::OnStateLoaded()
     if (!listMode_) {
         view_->SetStretch(Stretched());
         UpdateTitle();
+        UpdateMark();
     }
     const bool added = library_.Count() > 0; // 読み終える前に、利用者が追加した
     std::vector<uint64_t> restored;
@@ -2052,6 +2339,14 @@ void MainWindow::OnTimer(UINT_PTR timer)
         if (export_ == ExportState::Done) export_ = ExportState::None;
         exportShown_ = export_ == ExportState::Running;
         UpdateNotice();
+    } else if (timer == kDeletionTimer) {
+        if (!DeletionBusy()) {
+            SetDeletionState(DeletionState::None);
+            return;
+        }
+        deletionShown_ = true;
+        UpdateNotice();
+        OnDeletion(); // ほかの画面を閉じるのを待っていた分
     } else if (timer == kRecoverTimer) {
         KillTimer(hwnd_, kRecoverTimer);
         Recover();
@@ -2104,6 +2399,7 @@ void MainWindow::ShowPage()
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
         view_->ShowImage(std::move(image), ToWide(state_.PageName()));
+        UpdateMark();
         if (!viewed_ && !viewTimer_ && !forgotten_) viewTimer_ = SetTimer(hwnd_, kViewTimer, static_cast<UINT>(viewDelay_.count()), nullptr) != 0;
         ResetWaiting();
         UpdateNotice();
@@ -2236,6 +2532,7 @@ void MainWindow::ShowState()
     }
     case Screen::Page: break; // 画像は ShowPage で渡す
     }
+    UpdateMark();
     UpdateNotice();
 }
 

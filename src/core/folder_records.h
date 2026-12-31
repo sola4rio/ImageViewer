@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/library.h"
+#include "core/page_list.h"
 #include "core/rating.h"
 #include "core/saved_state.h"
 
@@ -13,6 +14,14 @@
 
 namespace iv {
 
+// 削除の印を付けた画像と、そのときの大きさと更新日時(docs/behavior.md 10章)
+struct FileMark {
+    std::string name; // UTF-8
+    uint64_t bytes = 0;
+    uint64_t modified = 0;
+    bool operator==(const FileMark&) const = default;
+};
+
 // フォルダーごとの記録。一覧から外しても残す(docs/spec.md 5章)。
 struct FolderRecord {
     std::string path;       // UTF-8
@@ -20,8 +29,9 @@ struct FolderRecord {
     std::string lastViewed; // 最後に見たファイルの名前
     bool stretch = false;   // 小さい画像を引き伸ばす
     int rating = 0;         // 評価(1〜5)。0 なら付けていない
+    std::vector<FileMark> marks; // 削除の印。名前の順
     // 利用者が決めたことがある。履歴から消しても、これは残す
-    bool HasChoices() const { return stretch || rating; }
+    bool HasChoices() const { return stretch || rating || !marks.empty(); }
     bool operator==(const FolderRecord&) const = default;
 };
 
@@ -52,6 +62,14 @@ public:
         return record ? record->rating : 0;
     }
     void SetRating(std::string_view path, int rating);
+    // 削除の印
+    const std::vector<FileMark>& Marks(const std::string& key) const;
+    bool Marked(const std::string& key, std::string_view name) const;
+    // 印を付けるか、付いていれば外す。付けたら true
+    bool ToggleMark(std::string_view path, FileMark mark);
+    void RemoveMarks(const std::string& key, const std::vector<std::string>& names);
+    // pages にないファイルの印を外し、外した数を返す
+    size_t KeepMarks(const std::string& key, const std::vector<PageInfo>& pages);
     // 評価を付けたもの。一覧になくても含む
     std::vector<FolderRecord> Rated() const;
     // 履歴。保存日数を過ぎていないものを、新しい順に返す

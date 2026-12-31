@@ -25,6 +25,7 @@ public:
         std::shared_ptr<const Image> picture; // なければ null
         std::wstring action; // タイルの中に出すボタンの文字。空なら出さない
         int rating = 0; // 評価。左上の隅に、その数の星を出す
+        size_t marks = 0; // 削除の印の数。左下の隅に出す
     };
     struct Handler {
         std::function<Tile(size_t index)> tile;

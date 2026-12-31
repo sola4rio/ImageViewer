@@ -10,7 +10,7 @@ std::vector<PageInfo> BuildPageList(std::vector<FileEntry> files, const CompareN
 {
     std::vector<PageInfo> pages;
     for (FileEntry& file : files)
-        if (!file.directory && IsSupportedImage(file.name)) pages.push_back({std::move(file.name), file.bytes, file.notDownloaded, file.modified});
+        if (!file.directory && IsSupportedImage(file.name)) pages.push_back({std::move(file.name), file.bytes, file.notDownloaded, file.modified, file.link});
 
     // 比較方法は OS が決めるため、大小関係の矛盾がないとは限らない。
     // std::sort は矛盾があると範囲外を読みうるので、マージによる stable_sort を使う。

@@ -60,6 +60,8 @@ public:
 
     // 保存場所で確かめたファイルの一覧を伝える。複製の対象でないフォルダーなら、何もしない。
     void SetListing(const std::string& path, PageList pages, bool external);
+    // 複製の記録があるフォルダーの一覧を、画像を消した後のものに替える。除いた画像の複製も消す
+    void ReplaceListing(const std::string& path, PageList pages);
     // 前回の一覧。なければ null
     PageList Listing(const std::string& path) const;
     // 新しく読んだ記録のフォルダー。PathKey の形で返す

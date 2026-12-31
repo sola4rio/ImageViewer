@@ -10,6 +10,7 @@
 #include "core/viewer_state.h"
 #include "platform/copy_store.h"
 #include "platform/date_time.h"
+#include "platform/file_deleter.h"
 #include "platform/handles.h"
 #include "platform/natural_order.h"
 #include "platform/page_loader.h"
@@ -60,6 +61,9 @@ public:
         std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
         std::function<std::optional<std::wstring>(HWND)> pickCsvFile = PickCsvFile;
         std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile = ExportTextFile;
+        std::function<bool(HWND, const DeletionSummary&)> confirmDelete; // 印を付けた画像を消すか。空なら確認画面を出す
+        std::function<DeletionPlan(const std::wstring&, const std::vector<FileMark>&, const std::stop_token&)> planDeletion = PlanDeletion;
+        std::function<DeletionResult(const std::wstring&, const std::vector<FileMark>&, DeleteMethod, const std::function<void()>&, const std::stop_token&)> deleteFiles = DeleteFiles;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -83,6 +87,10 @@ public:
     void SetOrder(FolderOrder order);
     // 表示中か、一覧で選んだすべてのフォルダーに評価を付ける。0 なら消す
     void Rate(int rating);
+    // 表示中の画像に削除の印を付けるか、外す
+    void ToggleMark();
+    // 表示中か、一覧で選んだすべてのフォルダーの、印を付けた画像を消す。確認画面を出す
+    void DeleteMarked();
     // 一覧を、評価で絞り込む。空なら解除する
     void SetFilter(RatingSet filter);
 
@@ -121,7 +129,8 @@ private:
     void OnSubfolder(const LoadedFolder& folder);
     void FinishParent(size_t index);
     void ApplyCheck(size_t index, LoadError error, const PageList& pages, int readConcurrency);
-    void ApplyChanges(size_t index, const PageList& pages, int readConcurrency);
+    // next は、表示中のページがなくなったときに、代わりに表示するページ
+    void ApplyChanges(size_t index, const PageList& pages, int readConcurrency, const std::string& next = {});
     void OnSignedIn();
     void OnDeviceChange(WPARAM event, LPARAM data);
     void OnStateLoaded();
@@ -186,6 +195,18 @@ private:
     void ExportRatings();
     void OnExported();
     void EndExport(ExportState state);
+    // 表示中のフォルダーか、一覧で選んだすべてのフォルダー
+    std::vector<size_t> Targets() const;
+    bool CanMark() const;
+    bool CanDeleteMarked() const;
+    bool DeletionBusy() const { return deletion_ != nullptr; }
+    void UpdateMark();
+    void SetDeletionState(DeletionState state, bool trouble = false);
+    void OnDeletion();
+    void ConfirmDeletion();
+    void FinishDeletion();
+    void ApplyDeletion(const std::string& path, const DeletionPlan& plan, const std::vector<std::string>& deleted);
+    void CancelDeletion();
     void ResetPositions(const std::vector<size_t>& indices);
     void ResetAllPositions();
     void ShowOrderMenu();
@@ -273,6 +294,16 @@ private:
     size_t exportCount_ = 0;
     uint64_t exportId_ = 0;
     bool exportShown_ = false; // すぐに終わる書き出しでは、「書き出し中」を出さない
+    struct DeletionJob;
+    std::shared_ptr<DeletionJob> deletion_; // 確かめているか、消している間だけある
+    std::function<bool(HWND, const DeletionSummary&)> confirmDelete_;
+    decltype(Options::planDeletion) planDeletion_;
+    decltype(Options::deleteFiles) deleteFiles_;
+    DeletionState deletionState_ = DeletionState::None;
+    bool deletionShown_ = false; // すぐに終わるときは、進捗を出さない
+    std::wstring deletionText_;  // 終わった後の知らせ
+    uint64_t lastDeletion_ = 0;
+    NoticeText shownNotice_ = NoticeText::None;
     std::string signingIn_; // サインイン中の接続先。なければ空
     GroupRunner background_{1, 1};
     std::chrono::milliseconds slowDelay_;

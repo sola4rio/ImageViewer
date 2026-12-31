@@ -1,7 +1,9 @@
 add_library(iv_core STATIC
+    core/amount_text.cpp core/amount_text.h
     core/auto_hide.cpp core/auto_hide.h
     core/copy_index.cpp core/copy_index.h
     core/copy_plan.cpp core/copy_plan.h
+    core/deletion.cpp core/deletion.h
     core/folder_diff.cpp core/folder_diff.h
     core/folder_order.h
     core/folder_records.cpp core/folder_records.h
@@ -30,6 +32,7 @@ add_library(iv_platform STATIC
     platform/copy_folder.cpp platform/copy_folder.h
     platform/copy_store.cpp platform/copy_store.h
     platform/date_time.cpp platform/date_time.h
+    platform/file_deleter.cpp platform/file_deleter.h
     platform/folder_reader.cpp platform/folder_reader.h
     platform/group_runner.cpp platform/group_runner.h
     platform/handles.h

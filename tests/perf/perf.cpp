@@ -3,6 +3,7 @@
 #include "platform/natural_order.h"
 #include "core/copy_index.h"
 #include "core/utf8.h"
+#include "platform/folder_reader.h"
 #include "sample_image.h"
 #include "temp_folder.h"
 #include "ui/main_window.h"
@@ -1347,6 +1348,72 @@ void MakeFolder(const fs::path& folder, int count)
         .write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
 }
 
+// count 枚のうち、10枚に1枚を残して印を付けておき、まとめて消す。ごみ箱は使わない(利用者のごみ箱を埋めないため)。
+void DeleteImages(int count)
+{
+    const test::TempFolder data, folder;
+    MakeFolder(folder.Path(), count);
+    FolderRecord record{ToUtf8(folder.Path().wstring())};
+    for (const PageInfo& page : ReadFolder(folder.Path().wstring(), {}))
+        if (!page.name.ends_with("0.jpg")) record.marks.push_back({page.name, page.bytes, page.modified});
+    std::ranges::sort(record.marks, {}, &FileMark::name);
+    const size_t marked = record.marks.size(), left = static_cast<size_t>(count) - marked;
+    WriteState(data, {folder.Path().wstring()}, 0, FolderOrder::Manual);
+    const std::string text = FormatRecords({record});
+    data.Write(L"records.txt", {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+
+    MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.planDeletion = [](const std::wstring& path, const std::vector<FileMark>& marks, const std::stop_token& stop) {
+        DeletionPlan plan = PlanDeletion(path, marks, stop);
+        plan.method = DeleteMethod::Permanent;
+        return plan;
+    };
+    std::optional<Clock::time_point> asked;
+    size_t targets = 0;
+    options.confirmDelete = [&](HWND, const DeletionSummary& summary) {
+        asked = Clock::now();
+        targets = summary.Count();
+        return true;
+    };
+    Session session(options);
+    MainWindow& window = session.Window();
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition)) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    const std::string key = PathKey(record.path);
+    wait("restored", [&] { return window.Folders().Count() == 1 && window.Records().Marks(key).size() == marked && window.Settled(); });
+    session.Reset();
+    window.OpenFolder(folder.Path().wstring());
+    wait("first image", [&] { return session.ImageShown().has_value() && window.Settled(); });
+    const StallWatch stall(window.Handle());
+    std::vector<double> mark;
+    for (int i = 0; i < 34; ++i) { // 偶数回なので、元に戻る
+        session.Reset();
+        const auto begin = Clock::now();
+        session.Key(VK_DELETE);
+        wait("mark drawn", [&] { return session.ImageShown().has_value(); });
+        if (i >= 4) mark.push_back(Ms(*session.ImageShown() - begin));
+    }
+    JudgeTimes("mark an image", mark, 100);
+    Expect("marks are kept", window.Records().Marks(key).size() == marked);
+
+    const auto begin = Clock::now();
+    PostMessageW(window.Handle(), WM_COMMAND, IDC_DELETE_MARKED, 0);
+    wait("deletion", [&] { return window.Records().Marks(key).empty(); });
+    printf("     asked after %.0f ms, deleted %zu images in %.0f ms\n", Ms(*asked - begin), marked, Ms(Clock::now() - *asked));
+    wait("next page", [&] { return window.State().CurrentScreen() == Screen::Page && window.Settled(); });
+    size_t files = 0;
+    bool unmarked = true;
+    for (const auto& entry : fs::directory_iterator(folder.Path())) {
+        ++files;
+        unmarked = unmarked && entry.path().filename().wstring().ends_with(L"0.jpg");
+    }
+    Expect("only marked images are deleted", targets == marked && files == left && unmarked && window.State().Position().Count() == left);
+    Judge("longest UI stall", stall.Longest(), 50, "ms");
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
+}
+
 void ManyFolders(const fs::path& work, int count)
 {
     const fs::path parent = work / (L"folders" + std::to_wstring(count));
@@ -1477,7 +1544,8 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"flip") Flip(argv[2]);
         else if (command == L"cycles") Cycles(argv[2]);
         else if (command == L"large" && argc == 4) Large(argv[2], _wtoi(argv[3]));
-        else if (command == L"huge") HugeImages(argv[2]);
+        else if (command == L"delete") DeleteImages(_wtoi(argv[2]));
+    else if (command == L"huge") HugeImages(argv[2]);
         else if (command == L"memory" && argc == 4) LowMemory(argv[2], _wtoi(argv[3]));
         else if (command == L"zoom") ZoomAndJump(argv[2], {1920, 1080});
         else if (command == L"stretch" && argc == 4) Stretch({static_cast<uint32_t>(_wtoi(argv[2])), static_cast<uint32_t>(_wtoi(argv[3]))});
@@ -1486,7 +1554,7 @@ int wmain(int argc, wchar_t** argv)
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
             fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
-                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | stretch <width> <height> | memory <folder> <process MB>\n", stderr);
+                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | delete <images> | stretch <width> <height> | memory <folder> <process MB>\n", stderr);
             return 2;
         }
     } catch (const std::exception& e) {

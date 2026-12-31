@@ -162,6 +162,27 @@ TEST(ChangedSourceReplacesCopy)
     CHECK(Has(store, kNas, Page(1)));
 }
 
+TEST(CopiesOfDeletedImagesAreRemoved)
+{
+    const TempFolder temp;
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        Fill(store, kNas, {Page(1), Page(2), Page(3)});
+        store.ReplaceListing(kNas, List({Page(2)}));
+        CHECK_EQ(store.Listing(kNas)->size(), 1u);
+        store.ReplaceListing("\\\\nas\\知らない", List({Page(1)})); // 複製していないフォルダーは、記録しない
+        CHECK(!store.Listing("\\\\nas\\知らない"));
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK(!Has(store, kNas, Page(1)) && Has(store, kNas, Page(2)) && CountImages(temp.Path()) == 1);
+        store.ReplaceListing(kNas, List({})); // すべて消した
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK(store.Count() == 0 && CountImages(temp.Path()) == 0);
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore); // 次に起動したときも、元に戻らない
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(store.Count() == 0 && (!store.Listing(kNas) || store.Listing(kNas)->empty()));
+}
+
 TEST(InterruptedCopyIsDiscarded)
 {
     // 記録した後、書いている途中で強制終了した
