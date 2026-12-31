@@ -202,6 +202,70 @@ TEST(NoticeForList)
     CHECK(MakeNotice(s) == (Notice{NoticeText::Progress, LoadError::None, false, false, false, true}));
 }
 
+TEST(NoticeForFilter)
+{
+    NoticeState s;
+    s.list = s.filtered = true;
+    const auto expected = [](NoticeText text) {
+        Notice notice{text};
+        notice.unfilter = true;
+        return notice;
+    };
+    CHECK(MakeNotice(s) == expected(NoticeText::Filtered));
+    s.storage = StorageState::LowSpace; // ほかの知らせを出している間も、解除できる
+    CHECK(MakeNotice(s) == expected(NoticeText::LowSpace));
+    s.orderLocked = true;
+    CHECK(MakeNotice(s) == expected(NoticeText::FilterLocked));
+    s.noMatch = true; // 並べ替えられない理由より、何も見えない理由を優先する
+    CHECK(MakeNotice(s) == expected(NoticeText::NoMatch));
+    s.exported = ExportState::Done;
+    CHECK(MakeNotice(s) == expected(NoticeText::Exported));
+    s.exported = ExportState::Failed;
+    CHECK(MakeNotice(s) == expected(NoticeText::ExportFailed));
+    s.exported = ExportState::Running;
+    Notice running = expected(NoticeText::Exporting);
+    running.cancel = true;
+    CHECK(MakeNotice(s) == running);
+    s = {};
+    s.filtered = true;
+    s.registered = true;
+    s.screen = Screen::Page;
+    CHECK(MakeNotice(s) == Notice{}); // 閲覧中は出さない
+}
+
+TEST(NoticeForDeletion)
+{
+    const auto expected = [](NoticeText text, bool cancel) {
+        Notice notice{text};
+        notice.cancel = cancel;
+        return notice;
+    };
+    NoticeState s;
+    s.registered = true;
+    for (const Screen screen : {Screen::Page, Screen::Error}) // すべて消すと、画像がないという画面になる
+        for (const bool list : {false, true}) {
+            s.screen = screen;
+            s.list = list;
+            s.deletion = DeletionState::Checking;
+            CHECK(MakeNotice(s) == expected(NoticeText::MarksChecking, true));
+            s.deletion = DeletionState::Running;
+            CHECK(MakeNotice(s) == expected(NoticeText::Deleting, true));
+            s.deletion = DeletionState::Stopping;
+            CHECK(MakeNotice(s) == expected(NoticeText::DeleteStopping, false));
+            s.deletion = DeletionState::Finished;
+            CHECK(MakeNotice(s) == expected(NoticeText::DeleteFinished, false));
+            s.deletion = DeletionState::LinkRefused;
+            CHECK(MakeNotice(s) == expected(NoticeText::LinkRefused, false));
+        }
+    s.list = false;
+    s.screen = Screen::Page;
+    s.deletion = DeletionState::Asking;
+    CHECK(MakeNotice(s).Empty());
+    s.screen = Screen::Loading;
+    s.deletion = DeletionState::Running;
+    CHECK(MakeNotice(s).Empty()); // 「読み込み中」の中止と間違えないようにする
+}
+
 TEST(NoticeForCopies)
 {
     NoticeState s;

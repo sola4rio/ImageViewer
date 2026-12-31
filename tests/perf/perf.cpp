@@ -3,6 +3,7 @@
 #include "platform/natural_order.h"
 #include "core/copy_index.h"
 #include "core/utf8.h"
+#include "platform/folder_reader.h"
 #include "sample_image.h"
 #include "temp_folder.h"
 #include "ui/main_window.h"
@@ -659,7 +660,7 @@ void Folders(const std::vector<std::wstring>& folders)
     wait("preloading", [&] { return window.Settled(); });
     printf(", preloaded %.0f ms (%.0f MB)\n", Ms(Clock::now() - begin), static_cast<double>(window.Preload().UsedBytes()) / (1 << 20));
 
-    std::vector<double> move, open, pictures, back, select, reorder, group;
+    std::vector<double> move, open, pictures, back, select, reorder, group, menu;
     const auto step = [&](WPARAM key) {
         const std::string before = window.State().Folder();
         session.Reset();
@@ -723,6 +724,19 @@ void Folders(const std::vector<std::wstring>& folders)
             back.push_back(Ms(*session.ImageShown() - begin));
         }
         toList();
+        static std::optional<Clock::time_point> popup; // 右クリックメニューが出た時刻。出たら閉じる
+        const HWINEVENTHOOK hook = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPSTART, nullptr, [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+            popup = Clock::now();
+            EndMenu();
+        }, GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
+        for (int i = 0; i < 30; ++i) {
+            popup.reset();
+            begin = Clock::now();
+            SendMessageW(tiles.List(), WM_CONTEXTMENU, reinterpret_cast<WPARAM>(tiles.List()), -1);
+            if (!popup) throw std::runtime_error("no menu");
+            menu.push_back(Ms(*popup - begin));
+        }
+        UnhookWinEvent(hook);
         for (int i = 0; i < 30; ++i) { // 半分のフォルダーを選んで、まとめて動かす
             std::vector<size_t> half(folders.size() / 2);
             std::iota(half.begin(), half.end(), static_cast<size_t>(i % 2));
@@ -739,6 +753,7 @@ void Folders(const std::vector<std::wstring>& folders)
         JudgeTimes("select or scroll in the list", select, 100);
         JudgeTimes("reorder", reorder, 300);
         JudgeTimes("reorder a group", group, 300);
+        JudgeTimes("open the context menu", menu, 100);
         JudgeTimes("open a folder from the list", back, 300);
         Judge("longest UI stall", stall.Longest(), 50, "ms");
     }
@@ -828,6 +843,8 @@ void Sort(const std::vector<std::wstring>& folders)
         filled.reset();
         const auto begin = Clock::now();
         action();
+        drawn.reset(); // その場で処理する操作では、終わった後の描画を数える
+        filled.reset();
         wait("list pictures", [&] { return filled.has_value(); });
         first.push_back(Ms(*drawn - begin));
         pictures.push_back(Ms(*filled - begin));
@@ -851,6 +868,32 @@ void Sort(const std::vector<std::wstring>& folders)
         ok = ok && window.Folders().At(0).key == key && sorted(FolderOrder::Newest);
     }
     Expect("the order is correct", ok);
+
+    // 評価は、選んだすべてのフォルダーに付ける。絞り込みでは、半分のフォルダーを隠して戻す。
+    std::vector<double> rate, filter, filterPictures;
+    const auto select = [&](size_t step) {
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < folders.size(); i += step) indices.push_back(i);
+        tiles.Select(indices, 0);
+    };
+    select(1);
+    for (int i = 0; i < 30; ++i) {
+        std::vector<double> unused;
+        measure(rate, unused, [&] { PostMessageW(tiles.List(), WM_KEYDOWN, i % 2 ? '1' : '2', 1); });
+    }
+    select(2);
+    window.Rate(5);
+    RatingSet five;
+    five.Add(5);
+    bool filtered = true;
+    for (int i = 0; i < 30; ++i) {
+        measure(filter, filterPictures, [&] { window.SetFilter(i % 2 ? RatingSet() : five); });
+        filtered = filtered && window.Folders().Shown() == (i % 2 ? folders.size() : (folders.size() + 1) / 2);
+    }
+    Expect("the filter shows the rated folders", filtered);
+    JudgeTimes("rate all folders, first paint", rate, 100);
+    JudgeTimes("filter, first paint", filter, 300);
+    JudgeTimes("filter, all pictures", filterPictures, 300);
     JudgeTimes("sort, first paint", sort, 300);
     JudgeTimes("sort, all pictures", sortPictures, 300);
     JudgeTimes("open the sorted list, first paint", open, 300);
@@ -1241,6 +1284,44 @@ void Hold(const fs::path& folder, Size area, uint64_t limitMb, int threads)
     Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
+// 小さい画像を引き伸ばしたときの、めくりと先読みの量
+void Stretch(Size area)
+{
+    const test::TempFolder folder;
+    constexpr int kPages = 60;
+    for (int i = 0; i < kPages; ++i) folder.Write(std::to_wstring(i) + L".jpg", test::MakeJpeg(800, 600));
+    Session session({}, area);
+    MainWindow& window = session.Window();
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition, std::chrono::seconds(10))) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    Expect("folder opens", session.Open(folder.Path()));
+    wait("preloading", [&] { return window.Settled(); });
+    const uint64_t before = window.Preload().UsedBytes();
+    for (const bool stretch : {false, true}) {
+        std::vector<double> flip;
+        if (stretch) {
+            session.Reset();
+            const auto begin = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
+            wait("stretched", [&] { return session.ImageShown() && window.View().ZoomState().Stretch(); });
+            Judge("switch stretching on", Ms(*session.ImageShown() - begin), 100, "ms");
+        }
+        const StallWatch stall(window.Handle());
+        for (int i = 1; i < 2 * kPages - 1; ++i) {
+            session.Reset();
+            const auto begin = Clock::now();
+            session.Key(i < kPages ? VK_RIGHT : VK_LEFT);
+            wait("flip", [&] { return session.ImageShown().has_value(); });
+            flip.push_back(Ms(*session.ImageShown() - begin));
+        }
+        JudgeTimes(stretch ? "flip small images, stretched" : "flip small images", flip, 100);
+        Judge("longest UI stall", stall.Longest(), 50, "ms");
+        wait("settled", [&] { return window.Settled(); });
+    }
+    Judge("extra preloading by stretching", (static_cast<double>(window.Preload().UsedBytes()) - static_cast<double>(before)) / (1 << 20), 1, "MB");
+}
+
 void ZoomAndJump(const fs::path& folder, Size area)
 {
     Session session({}, area);
@@ -1337,6 +1418,76 @@ void MakeFolder(const fs::path& folder, int count)
     threads.clear();
     std::ofstream(folder / (std::to_wstring(count) + L".jpg"), std::ios::binary)
         .write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+}
+
+// count 枚のうち、10枚に1枚を残して印を付けておき、まとめて消す。ごみ箱は使わない(利用者のごみ箱を埋めないため)。
+void DeleteImages(int count)
+{
+    const test::TempFolder data, folder;
+    MakeFolder(folder.Path(), count);
+    FolderRecord record{ToUtf8(folder.Path().wstring())};
+    for (const PageInfo& page : ReadFolder(folder.Path().wstring(), {}))
+        if (!page.name.ends_with("0.jpg")) record.marks.push_back({page.name, page.bytes, page.modified});
+    std::ranges::sort(record.marks, {}, &FileMark::name);
+    const size_t marked = record.marks.size(), left = static_cast<size_t>(count) - marked;
+    WriteState(data, {folder.Path().wstring()}, 0, FolderOrder::Manual);
+    const std::string text = FormatRecords({record});
+    data.Write(L"records.txt", {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+
+    MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.planDeletion = [](const std::wstring& path, const std::vector<FileMark>& marks, const std::stop_token& stop) {
+        DeletionPlan plan = PlanDeletion(path, marks, stop);
+        plan.method = DeleteMethod::Permanent;
+        return plan;
+    };
+    std::optional<Clock::time_point> asked;
+    size_t targets = 0;
+    options.confirmDelete = [&](HWND, const DeletionSummary& summary) {
+        asked = Clock::now();
+        targets = summary.Count();
+        return true;
+    };
+    Session session(options);
+    MainWindow& window = session.Window();
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition)) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    const std::string key = PathKey(record.path);
+    wait("restored", [&] { return window.Folders().Count() == 1 && window.Records().Marks(key).size() == marked && window.Settled(); });
+    session.Reset();
+    window.OpenFolder(folder.Path().wstring());
+    wait("first image", [&] { return session.ImageShown().has_value() && window.Settled(); });
+    const StallWatch stall(window.Handle());
+    std::vector<double> mark;
+    for (int i = 0; i < 34; ++i) { // 1枚目の印を、交互に外して付ける。偶数回なので、元に戻る
+        session.Reset();
+        const auto begin = Clock::now();
+        session.Key(VK_DELETE);
+        wait("mark drawn", [&] { return session.ImageShown().has_value(); });
+        if (i >= 4) mark.push_back(Ms(*session.ImageShown() - begin));
+        if (window.State().Position().Index() == 0) continue;
+        session.Reset(); // 付けると次の画像へ進むので、戻る
+        session.Key(VK_LEFT);
+        wait("back", [&] { return session.ImageShown().has_value() && window.Settled(); });
+    }
+    JudgeTimes("mark an image", mark, 100);
+    Expect("marks are kept", window.Records().Marks(key).size() == marked);
+
+    const auto begin = Clock::now();
+    PostMessageW(window.Handle(), WM_COMMAND, IDC_DELETE_MARKED, 0);
+    wait("deletion", [&] { return window.Records().Marks(key).empty(); });
+    printf("     asked after %.0f ms, deleted %zu images in %.0f ms\n", Ms(*asked - begin), marked, Ms(Clock::now() - *asked));
+    wait("next page", [&] { return window.State().CurrentScreen() == Screen::Page && window.Settled(); });
+    size_t files = 0;
+    bool unmarked = true;
+    for (const auto& entry : fs::directory_iterator(folder.Path())) {
+        ++files;
+        unmarked = unmarked && entry.path().filename().wstring().ends_with(L"0.jpg");
+    }
+    Expect("only marked images are deleted", targets == marked && files == left && unmarked && window.State().Position().Count() == left);
+    Judge("longest UI stall", stall.Longest(), 50, "ms");
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
 void ManyFolders(const fs::path& work, int count)
@@ -1470,15 +1621,17 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"flip") Flip(argv[2]);
         else if (command == L"cycles") Cycles(argv[2]);
         else if (command == L"large" && argc == 4) Large(argv[2], _wtoi(argv[3]));
-        else if (command == L"huge") HugeImages(argv[2]);
+        else if (command == L"delete") DeleteImages(_wtoi(argv[2]));
+    else if (command == L"huge") HugeImages(argv[2]);
         else if (command == L"memory" && argc == 4) LowMemory(argv[2], _wtoi(argv[3]));
         else if (command == L"zoom") ZoomAndJump(argv[2], {1920, 1080});
+        else if (command == L"stretch" && argc == 4) Stretch({static_cast<uint32_t>(_wtoi(argv[2])), static_cast<uint32_t>(_wtoi(argv[3]))});
         else if (command == L"hold" && argc >= 6)
             Hold(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, _wtoi(argv[5]),
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
             fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | clearcopies <count> <folder> | settings <exe> [copies] | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
-                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | memory <folder> <process MB>\n", stderr);
+                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | delete <images> | stretch <width> <height> | memory <folder> <process MB>\n", stderr);
             return 2;
         }
     } catch (const std::exception& e) {

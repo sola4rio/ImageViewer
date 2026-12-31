@@ -51,7 +51,11 @@ private:
     HWND pageLabel_ = nullptr, zoomLabel_ = nullptr; // toolbar_ の子
     UniqueFont font_;
     UniqueImageList icons_, disabledIcons_;
+    void PaintBackground(HDC dc) const;
+    RECT PositionStrip() const;
+
     std::wstring page_, zoom_ = L"100%";
+    size_t index_ = 0, count_ = 0; // 現在位置
     bool canMoveBack_ = false, canMoveForward_ = false, canZoomIn_ = false, canZoomOut_ = false;
     bool canOpenList_ = false, listButtons_ = false;
     bool fullscreen_ = false;

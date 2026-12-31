@@ -67,11 +67,17 @@ void Fill(CopyStore& store, const std::string& path, const std::vector<PageInfo>
 
 std::vector<fs::path> Files(const fs::path& folder)
 {
-    std::vector<fs::path> files;
-    if (fs::exists(folder))
-        for (const auto& entry : fs::recursive_directory_iterator(folder))
-            if (entry.is_regular_file()) files.push_back(entry.path());
-    return files;
+    for (;;) {
+        std::vector<fs::path> files;
+        try {
+            if (fs::exists(folder))
+                for (const auto& entry : fs::recursive_directory_iterator(folder))
+                    if (entry.is_regular_file()) files.push_back(entry.path());
+            return files;
+        } catch (const fs::filesystem_error& e) { // 列挙の途中でフォルダーが消えたら、初めから数え直す
+            if (e.code() != std::errc::no_such_file_or_directory) throw;
+        }
+    }
 }
 
 size_t CountImages(const fs::path& folder)
@@ -160,6 +166,27 @@ TEST(ChangedSourceReplacesCopy)
     store.Connect(Preloader::Functions{}).loaded(ToWide(kNas), Page(1, 100, 5), Bytes(Page(1, 50)));
     CHECK(WaitUntil([&] { return store.Idle(); }));
     CHECK(Has(store, kNas, Page(1)));
+}
+
+TEST(CopiesOfDeletedImagesAreRemoved)
+{
+    const TempFolder temp;
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        Fill(store, kNas, {Page(1), Page(2), Page(3)});
+        store.ReplaceListing(kNas, List({Page(2)}));
+        CHECK_EQ(store.Listing(kNas)->size(), 1u);
+        store.ReplaceListing("\\\\nas\\知らない", List({Page(1)})); // 複製していないフォルダーは、記録しない
+        CHECK(!store.Listing("\\\\nas\\知らない"));
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK(!Has(store, kNas, Page(1)) && Has(store, kNas, Page(2)) && CountImages(temp.Path()) == 1);
+        store.ReplaceListing(kNas, List({})); // すべて消した
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        CHECK(store.Count() == 0 && CountImages(temp.Path()) == 0);
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore); // 次に起動したときも、元に戻らない
+    CHECK(WaitUntil([&] { return store.Idle(); }));
+    CHECK(store.Count() == 0 && (!store.Listing(kNas) || store.Listing(kNas)->empty()));
 }
 
 TEST(InterruptedCopyIsDiscarded)
