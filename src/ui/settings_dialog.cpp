@@ -235,15 +235,24 @@ private:
         if (names_) names_->ClearHwndProps(Item(id), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &name, 1);
     }
 
+    // 1つ加えるたびに、開いたときの大きさを計算し直して画面を開くのが遅くならないよう、加える間は1行分にしておく
+    static void FillList(HWND list, const std::vector<std::wstring>& texts)
+    {
+        const LRESULT visible = SendMessageW(list, CB_GETMINVISIBLE, 0, 0);
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(list, CB_SETMINVISIBLE, 1, 0);
+        for (const std::wstring& text : texts) SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+        SendMessageW(list, CB_SETMINVISIBLE, static_cast<WPARAM>(visible), 0);
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    }
+
     // 一覧の番号が、そのまま Settings::keepRating になる
     void PrepareRatings() const
     {
         const HWND list = Item(IDC_KEEP_RATING);
-        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
-        SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(LoadText(IDS_KEEP_RATING_NONE).c_str()));
-        for (int rating = 1; rating <= 5; ++rating)
-            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(FormatText(rating < 5 ? IDS_KEEP_RATING_FROM : IDS_RATING_SHORT, {std::to_wstring(rating)}).c_str()));
-        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        std::vector<std::wstring> texts{LoadText(IDS_KEEP_RATING_NONE)};
+        for (int rating = 1; rating <= 5; ++rating) texts.push_back(FormatText(rating < 5 ? IDS_KEEP_RATING_FROM : IDS_RATING_SHORT, {std::to_wstring(rating)}));
+        FillList(list, texts);
         SendMessageW(list, CB_SETCURSEL, static_cast<WPARAM>(context_.settings.keepRating), 0);
     }
 
@@ -253,13 +262,11 @@ private:
         const HWND list = Item(IDC_SHRINK_SIZE);
         const Settings& settings = context_.settings;
         sizes_ = ShrinkChoices(context_.monitors);
-        SendMessageW(list, WM_SETREDRAW, FALSE, 0); // 1つ加えるたびに、一覧の大きさを計算し直させない
-        for (const ShrinkChoice& choice : sizes_) {
-            const std::wstring text = FormatText(choice.monitor ? IDS_SHRINK_MONITOR : IDS_SHRINK_COMMON, {std::to_wstring(choice.size.width), std::to_wstring(choice.size.height)});
-            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
-        }
-        SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(LoadText(IDS_SHRINK_CUSTOM).c_str()));
-        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        std::vector<std::wstring> texts;
+        for (const ShrinkChoice& choice : sizes_)
+            texts.push_back(FormatText(choice.monitor ? IDS_SHRINK_MONITOR : IDS_SHRINK_COMMON, {std::to_wstring(choice.size.width), std::to_wstring(choice.size.height)}));
+        texts.push_back(LoadText(IDS_SHRINK_CUSTOM));
+        FillList(list, texts);
         const Size size = settings.shrink || settings.shrinkSize.width ? ShrinkArea(settings) : sizes_.front().size;
         SendMessageW(list, CB_SETCURSEL, static_cast<WPARAM>(std::ranges::find(sizes_, size, &ShrinkChoice::size) - sizes_.begin()), 0); // なければ、最後の「数値で指定」
         for (const int id : {IDC_SHRINK_WIDTH, IDC_SHRINK_HEIGHT}) SendMessageW(Item(id), EM_LIMITTEXT, kAmountDigits, 0);

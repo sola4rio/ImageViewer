@@ -1438,6 +1438,25 @@ TEST(SettingsAreAppliedWithoutRestart)
     CHECK_EQ(app.window.CurrentSettings().copyDays, 30u);
 }
 
+TEST(SettingsListsShowEveryChoiceWhenOpened)
+{
+    Local app;
+    UseDialog(app.window, [&](HWND dialog) {
+        for (const int id : {IDC_KEEP_RATING, IDC_SHRINK_SIZE}) {
+            const HWND list = GetDlgItem(dialog, id);
+            SendMessageW(list, CB_SHOWDROPDOWN, TRUE, 0);
+            COMBOBOXINFO info{sizeof info};
+            CHECK(GetComboBoxInfo(list, &info));
+            RECT area{};
+            GetClientRect(info.hwndList, &area);
+            const LRESULT count = SendMessageW(list, CB_GETCOUNT, 0, 0), height = SendMessageW(list, CB_GETITEMHEIGHT, 0, 0);
+            CHECK(count > 1 && area.bottom >= count * height);
+            SendMessageW(list, CB_SHOWDROPDOWN, FALSE, 0);
+        }
+        Click(dialog, IDCANCEL);
+    });
+}
+
 TEST(HighRatedCopiesSurviveRestart)
 {
     const Nas nas(2);
