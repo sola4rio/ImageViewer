@@ -55,6 +55,8 @@ try {
     $config.resources.SelectNodes('packaging') | ForEach-Object { [void]$config.resources.RemoveChild($_) } # keep every size in one file
     $config.Save("$work\pri.xml")
     Invoke-Tool 'makepri.exe' @('new', '/pr', $files, '/cf', "$work\pri.xml", '/of', "$files\resources.pri", '/o')
+    # Where the installed application looks for new versions. Written after makepri, which would list it as a resource.
+    [IO.File]::WriteAllText("$files\update-source.txt", "$Location\ImageViewer.appinstaller", $utf8)
     Invoke-Tool 'makeappx.exe' @('pack', '/d', $files, '/p', "$work\$package")
     if (-not $Unsigned) { Invoke-Tool 'signtool.exe' @('sign', '/fd', 'SHA256', '/sha1', $Thumbprint, '/s', 'My', "$work\$package") }
 

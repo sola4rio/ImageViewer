@@ -29,7 +29,7 @@ namespace {
 constexpr UINT kCheckedMessage = WM_APP + 20; // 結果は Check が持つので、引数は使わない
 constexpr int kAmountDigits = 9;
 constexpr UINT_PTR kUsageTimer = 1;
-constexpr UINT kUsageIntervalMs = 1000, kClearingIntervalMs = 100;
+constexpr UINT kUsageIntervalMs = 1000, kBusyIntervalMs = 100; // 後者は、全削除か更新の確認の間
 
 struct Text {
     int control;
@@ -142,7 +142,10 @@ private:
         case WM_INITDIALOG: Fill(); return TRUE;
         case WM_COMMAND: OnCommand(LOWORD(wParam), HIWORD(wParam)); return TRUE;
         case kCheckedMessage: OnChecked(); return TRUE;
-        case WM_TIMER: UpdateUsage(); return TRUE;
+        case WM_TIMER:
+            UpdateUsage();
+            ShowUpdate();
+            return TRUE;
         case WM_HSCROLL: OnSlider(reinterpret_cast<HWND>(lParam)); return TRUE;
         case WM_DESTROY:
             for (const Amount& amount : kAmounts) ClearAccessibleName(amount.slider);
@@ -204,6 +207,7 @@ private:
         PrepareRatings();
         PrepareSizes();
         EnableControls(true);
+        ShowUpdate();
         UpdateUsage();
     }
 
@@ -330,8 +334,48 @@ private:
             if (used.left > 0) Announce(FormatText(IDS_CLEAR_LEFT, {ToWide(FormatCount(used.left))}));
             else Announce(LoadText(used.failed ? IDS_CLEAR_FAILED : cancelled_ ? IDS_CLEAR_STOPPED : IDS_CLEARED));
         }
-        if (clearing_ != used.clearing || !timer_) timer_ = SetTimer(hwnd_, kUsageTimer, used.clearing ? kClearingIntervalMs : kUsageIntervalMs, nullptr) != 0;
         clearing_ = used.clearing;
+        SetInterval();
+    }
+
+    void SetInterval()
+    {
+        const UINT interval = clearing_ || update_.status == UpdateStatus::Checking || update_.opening ? kBusyIntervalMs : kUsageIntervalMs;
+        if (interval != interval_ && SetTimer(hwnd_, kUsageTimer, interval, nullptr)) interval_ = interval;
+    }
+
+    // 版と、更新の様子を示す。
+    void ShowUpdate()
+    {
+        const UpdateState state = context_.update ? context_.update() : UpdateState{};
+        const std::wstring version = ToWide(context_.version);
+        const auto text = [&] {
+            switch (state.status) {
+            case UpdateStatus::NotInstalled: return FormatText(IDS_VERSION_NOT_INSTALLED, {version});
+            case UpdateStatus::Checking: return FormatText(IDS_VERSION_CHECKING, {version});
+            case UpdateStatus::Latest: return FormatText(IDS_VERSION_LATEST, {version});
+            case UpdateStatus::Available: return FormatText(IDS_VERSION_AVAILABLE, {version, ToWide(FormatVersion(state.latest))});
+            case UpdateStatus::Unreachable: return FormatText(IDS_VERSION_UNREACHABLE, {version});
+            default: return FormatText(IDS_VERSION, {version});
+            }
+        };
+        SetChangedText(IDC_UPDATE_STATUS, text());
+        SetChangedText(IDC_UPDATE, LoadText(state.status == UpdateStatus::Available ? IDS_UPDATE_OPEN : IDS_UPDATE_CHECK));
+        EnableWindow(Item(IDC_UPDATE), state.status != UpdateStatus::NotInstalled);
+        if (update_.status == UpdateStatus::Checking && state.status != UpdateStatus::Checking) NotifyWinEvent(EVENT_SYSTEM_ALERT, Item(IDC_UPDATE_STATUS), OBJID_CLIENT, CHILDID_SELF); // 読み上げる
+        if (update_.opening && state.openFailed && !check_) Announce(LoadText(IDS_UPDATE_NOT_OPENED));
+        update_ = state;
+        SetInterval();
+    }
+
+    // 確かめるか、見つかっていれば更新の画面を開く。
+    void Update()
+    {
+        if (!context_.checkUpdate || !context_.startUpdate) return;
+        if (!check_) SetText(IDC_MESSAGE, {});
+        if (update_.status == UpdateStatus::Available) context_.startUpdate();
+        else context_.checkUpdate();
+        ShowUpdate();
     }
 
     // 複製を消し始めるか、途中で止める。
@@ -355,7 +399,6 @@ private:
             return Announce(LoadText(IDS_CLEAR_FAILED));
         }
         clearing_ = true; // すぐに終わっても、結果を示す
-        timer_ = false;
         UpdateUsage();
     }
 
@@ -390,6 +433,7 @@ private:
             if (const auto folder = PickFolder(hwnd_)) SetText(IDC_FOLDER, *folder);
             break;
         case IDC_CLEAR_COPIES: ClearCopies(); break;
+        case IDC_UPDATE: Update(); break;
         case IDOK:
             if (!check_) Accept();
             break;
@@ -500,7 +544,9 @@ private:
     std::vector<ShrinkChoice> sizes_; // 縮小する大きさの一覧。この後に「数値で指定」が並ぶ
     std::array<size_t, std::size(kAmounts)> positions_{}; // スライダーの、前に決めた位置
     std::shared_ptr<Check> check_; // 確かめている間だけ
-    bool clearing_ = false, cancelled_ = false, timer_ = false; // 前に見たときの様子
+    bool clearing_ = false, cancelled_ = false; // 前に見たときの様子
+    UpdateState update_;
+    UINT interval_ = 0; // タイマーの間隔。0 なら、まだ動いていない
 };
 
 } // namespace
