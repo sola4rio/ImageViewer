@@ -52,6 +52,8 @@ DeletionResult Delete(const TempFolder& folder, const std::vector<FileMark>& mar
 std::map<std::string, uint64_t> TakeRecycled(const TempFolder& folder)
 {
     std::map<std::string, uint64_t> found;
+    wchar_t path[MAX_PATH]{}; // 一時フォルダーは RUNNER~1 のような短い名前のことがある。ごみ箱は長い名前で覚える
+    CHECK(GetLongPathNameW(folder.Path().c_str(), path, MAX_PATH) > 0);
     ComPtr<IShellItem> bin;
     ComPtr<IEnumShellItems> items;
     ComPtr<IFileOperation> cleanup;
@@ -67,7 +69,7 @@ std::map<std::string, uint64_t> TakeRecycled(const TempFolder& folder)
         if (FAILED(item.As(&details)) || FAILED(details->GetString(kDeletedFrom, &from))) continue;
         const std::wstring original(from);
         CoTaskMemFree(from);
-        if (_wcsicmp(original.c_str(), folder.Path().c_str()) != 0) continue;
+        if (_wcsicmp(original.c_str(), path) != 0) continue;
         wchar_t* name = nullptr;
         ULONGLONG size = 0;
         if (!CHECK(SUCCEEDED(details->GetString(PKEY_ItemNameDisplay, &name)))) continue;
