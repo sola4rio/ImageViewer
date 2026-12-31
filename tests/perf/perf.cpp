@@ -807,6 +807,45 @@ void Folders(const std::vector<std::wstring>& folders)
     Judge("remove all folders but one", Ms(Clock::now() - begin), 300, "ms");
 }
 
+// 全画面の右端の登録解除ボタンを、出してから次のフォルダーが表示されるまで。
+void UnregisterEdge(const std::vector<std::wstring>& folders)
+{
+    std::optional<POINT> cursor;
+    MainWindow::Options options;
+    options.cursor = [&cursor](HWND) { return cursor; };
+    Session session(options);
+    MainWindow& window = session.Window();
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition, std::chrono::seconds(60))) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    window.OpenFolders(folders);
+    wait("folders", [&] { return window.Folders().Count() == folders.size() && session.ImageShown() && window.Settled(); });
+    PostMessageW(window.Handle(), WM_COMMAND, IDC_FULLSCREEN, 0);
+    const HWND button = window.Unregister().Handle();
+    wait("fullscreen", [&] { return (GetWindowLongPtrW(window.Handle(), GWL_STYLE) & WS_POPUP) && window.Settled(); });
+    const StallWatch stall(window.Handle());
+    std::vector<double> show, remove;
+    for (size_t left = folders.size(); left > 1; --left) {
+        cursor.reset();
+        wait("hidden", [&] { return !IsWindowVisible(button) && window.Settled(); });
+        RECT area{};
+        GetWindowRect(window.Handle(), &area);
+        auto begin = Clock::now();
+        cursor = POINT{area.right - 1, (area.top + area.bottom) / 2};
+        wait("button", [&] { return IsWindowVisible(button) != FALSE; });
+        show.push_back(Ms(Clock::now() - begin));
+        session.Reset();
+        begin = Clock::now();
+        PostMessageW(button, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 100));
+        PostMessageW(button, WM_LBUTTONUP, 0, MAKELPARAM(5, 100));
+        wait("next folder", [&] { return window.Folders().Count() == left - 1 && session.ImageShown(); });
+        remove.push_back(Ms(*session.ImageShown() - begin));
+    }
+    JudgeTimes("show the unregister button", show, 100);
+    JudgeTimes("unregister, next folder shown", remove, 100);
+    Judge("longest UI stall", stall.Longest(), 50, "ms");
+}
+
 // 記録が1万件あるときの、並べ替えと、並べ直しを伴う一覧の表示。
 void Sort(const std::vector<std::wstring>& folders)
 {
@@ -1624,6 +1663,7 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"settings") SettingsScreen(argv[2], argc == 4 && std::wstring_view(argv[3]) == L"copies");
         else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
+        else if (command == L"edge" && argc == 4) UnregisterEdge(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"sort" && argc == 4) Sort(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"history" && argc == 5) HistoryScreen(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))), static_cast<size_t>(_wtoi(argv[4])));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));

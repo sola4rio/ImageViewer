@@ -1,6 +1,7 @@
 #include "ui/bottom_bar.h"
 
 #include "core/layout.h"
+#include "ui/icon_font.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
 
@@ -21,36 +22,6 @@ constexpr int kPositionHeight = 4; // ボタンの上の余白に収まる
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
 constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB, 0xE81C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え、履歴
 constexpr int kExitFullscreenIcon = 4;
-
-class SelectScope {
-public:
-    SelectScope(HDC dc, HGDIOBJ object) : dc_(dc), previous_(SelectObject(dc, object)) {}
-    ~SelectScope() { SelectObject(dc_, previous_); }
-    SelectScope(const SelectScope&) = delete;
-    SelectScope& operator=(const SelectScope&) = delete;
-
-private:
-    HDC dc_;
-    HGDIOBJ previous_;
-};
-
-// Windows 11 と Windows 10 の標準アイコンフォント。どちらもなければ空
-const wchar_t* IconFontName()
-{
-    const UniqueMemoryDc dc(CreateCompatibleDC(nullptr));
-    for (const wchar_t* name : {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"}) {
-        LOGFONTW font{};
-        font.lfCharSet = DEFAULT_CHARSET;
-        wcscpy_s(font.lfFaceName, name);
-        bool found = false;
-        EnumFontFamiliesExW(dc.Get(), &font, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM result) {
-            *reinterpret_cast<bool*>(result) = true;
-            return 0;
-        }, reinterpret_cast<LPARAM>(&found), 0);
-        if (found) return name;
-    }
-    return L"";
-}
 
 } // namespace
 
