@@ -10,6 +10,18 @@ Notice MakeNotice(const NoticeState& state)
         notice.centered = notice.cancel;
         return notice;
     }
+    if (state.deletion != DeletionState::None && state.deletion != DeletionState::Asking) { // 今の操作への答えなので、失敗の画面でも出す
+        notice.unfilter = state.list && state.filtered;
+        notice.cancel = state.deletion == DeletionState::Checking || state.deletion == DeletionState::Running;
+        switch (state.deletion) {
+        case DeletionState::Checking: notice.text = NoticeText::MarksChecking; break;
+        case DeletionState::Running: notice.text = NoticeText::Deleting; break;
+        case DeletionState::Stopping: notice.text = NoticeText::DeleteStopping; break;
+        case DeletionState::LinkRefused: notice.text = NoticeText::LinkRefused; break;
+        default: notice.text = NoticeText::DeleteFinished; break;
+        }
+        return notice;
+    }
     if (!state.list && state.screen == Screen::Error) {
         if (!state.registered) return notice;
         notice.centered = notice.reload = true;

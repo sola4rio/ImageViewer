@@ -43,7 +43,8 @@ TEST(MergeKeepsNewerRecord)
 TEST(RecordsRoundTrip)
 {
     const std::vector<FolderRecord> records{{"C:\\写真\\旅行", 1798675200, "10.jpg"}, {"\\\\nas\\a\tb\nc", 0, ""}, {"D:\\\\t", UINT64_MAX, "x\ty\\n"},
-                                            {"E:\\small", 5, "1.png", true}, {"F:\\", 0, "", true}, {"G:\\", 0, "", false, 1}, {"H:\\", 7, "a", true, 5}};
+                                            {"E:\\small", 5, "1.png", true}, {"F:\\", 0, "", true}, {"G:\\", 0, "", false, 1}, {"H:\\", 7, "a", true, 5},
+                                            {"I:\\", 0, "", false, 0, {{"10,5.jpg", 5, 6}, {"2\t\\.jpg", 0, UINT64_MAX}, {"写真.png", UINT64_MAX, 0}}}};
     const ParsedRecords parsed = ParseRecords(FormatRecords(records));
     CHECK(parsed.status == StateStatus::Ok);
     CHECK(parsed.records == records);
@@ -76,7 +77,7 @@ TEST(ReadableRecordsSurviveDamage)
 TEST(NewerRecordsAreNotMisread)
 {
     std::string text = FormatRecords({{"C:\\a", 1, ""}});
-    text.replace(text.find(" 3\n"), 3, " 4\n");
+    text.replace(text.find(" 4\n"), 3, " 5\n");
     const ParsedRecords parsed = ParseRecords(text);
     CHECK(parsed.status == StateStatus::Newer && parsed.records.empty());
 }
@@ -99,6 +100,56 @@ TEST(RecordsOfSecondVersionAreRead)
         const ParsedRecords damaged = ParseRecords("ImageViewer-records 3\nfolder\tC:\\\\a\t100\t1.jpg\trating=" + std::string(bad) + "\nend\t1\n");
         CHECK(damaged.status == StateStatus::Damaged && damaged.records.empty());
     }
+}
+
+TEST(RecordsOfThirdVersionAreRead)
+{
+    const ParsedRecords parsed = ParseRecords("ImageViewer-records 3\nfolder\tC:\\\\a\t100\t1.jpg\tstretch\trating=5\nend\t1\n");
+    CHECK(parsed.status == StateStatus::Ok);
+    CHECK(parsed.records == (std::vector<FolderRecord>{{"C:\\a", 100, "1.jpg", true, 5}}));
+    // 読み違えた印で、ほかのファイルを消さない
+    for (const std::string_view bad : {"mark=", "mark=1", "mark=1,2", "mark=1,2,", "mark=,2,a", "mark=1,,a", "mark=-1,2,a", "mark=1,2,\\q", "mark=1,2,b\tmark=1,2,a", "mark=1,2,a\tmark=1,2,a"}) {
+        const ParsedRecords damaged = ParseRecords("ImageViewer-records 4\nfolder\tC:\\\\a\t100\t1.jpg\t" + std::string(bad) + "\nend\t1\n");
+        CHECK(damaged.status == StateStatus::Damaged && damaged.records.empty());
+    }
+}
+
+TEST(MarksAreToggledAndOutliveHistory)
+{
+    constexpr uint64_t kDay = 86400, kNow = 1000 * kDay;
+    FolderRecords records(Lower);
+    CHECK(records.Marks("c:\\a").empty() && !records.Marked("c:\\a", "1.jpg"));
+    CHECK(records.ToggleMark("C:\\A", {"2.jpg", 20, 200}));
+    CHECK(records.ToggleMark("c:\\a", {"1.jpg", 10, 100}));
+    CHECK(records.ToggleMark("C:\\A", {"3.jpg", 30, 300}));
+    CHECK(records.Marked("c:\\a", "1.jpg") && !records.Marked("c:\\a", "1.JPG") && !records.Marked("c:\\b", "1.jpg"));
+    CHECK(!records.ToggleMark("C:\\A", {"2.jpg", 21, 201})); // 変わっていても外せる
+    CHECK(records.Marks("c:\\a") == (std::vector<FileMark>{{"1.jpg", 10, 100}, {"3.jpg", 30, 300}}));
+
+    records.SetViewed("C:\\A", kNow - 9 * kDay, "1.jpg");
+    CHECK_EQ(records.RemoveExpired(kNow, 1, [](const std::string&) { return false; }), 1u);
+    records.Remove("c:\\a");
+    records.Clear();
+    CHECK(records.Marks("c:\\a").size() == 2 && records.ViewedAt("c:\\a") == 0);
+
+    CHECK_EQ(records.KeepMarks("c:\\a", {{"0.jpg"}, {"3.jpg"}, {"1.jpg"}}), 0u);
+    CHECK_EQ(records.KeepMarks("c:\\a", {{"3.jpg"}, {"2.jpg"}}), 1u); // なくなったファイルの印だけを外す
+    CHECK_EQ(records.KeepMarks("c:\\none", {}), 0u);
+    records.RemoveMarks("c:\\a", {"x", "3.jpg"});
+    records.RemoveMarks("c:\\none", {"3.jpg"});
+    CHECK(records.Marks("c:\\a").empty() && !records.Find("c:\\none"));
+    records.Clear();
+    CHECK_EQ(records.Count(), 0u);
+}
+
+TEST(MergeKeepsMarksOfBoth)
+{
+    FolderRecords records(Lower);
+    records.SetViewed("a", 200, "new");
+    records.ToggleMark("a", {"2", 2, 2});
+    records.Merge({{"A", 100, "old", false, 0, {{"1", 1, 1}, {"2", 9, 9}, {"3", 3, 3}}}, {"b", 100, "old", false, 0, {{"1", 1, 1}}}});
+    CHECK(records.Marks("a") == (std::vector<FileMark>{{"1", 1, 1}, {"2", 2, 2}, {"3", 3, 3}}));
+    CHECK(records.Find("a")->lastViewed == "new" && records.Marked("b", "1"));
 }
 
 TEST(RatingsOutliveHistory)

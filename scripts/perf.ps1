@@ -36,5 +36,6 @@ foreach ($case in @(1920, 1080, 0), @(3840, 2160, 0), @(1920, 1080, 256), @(3840
 }
 Invoke-Step 'jump, zoom, pan' $perf @('zoom', $Images)
 Invoke-Step 'stretch small images' $perf @('stretch', 3840, 2160)
+Invoke-Step 'mark and delete 500 images' $perf @('delete', '500')
 Invoke-Step 'open, flip, close x100' $perf @('cycles', $Images)
 Complete-Report

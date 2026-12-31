@@ -17,6 +17,10 @@ inline constexpr int kFocusFrameWidth = 3; // 96 DPI 基準
 inline constexpr int kPositionLeast = 4;    // 96 DPI 基準
 inline constexpr COLORREF kPositionTrack = RGB(200, 200, 200);
 
+// 削除の印。白い文字との明暗の比は 5.6
+inline constexpr COLORREF kMarkBackground = RGB(196, 43, 28);
+inline constexpr COLORREF kMarkText = RGB(255, 255, 255);
+
 inline bool HighContrast()
 {
     HIGHCONTRASTW info{sizeof info};

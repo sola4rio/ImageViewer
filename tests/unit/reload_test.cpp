@@ -233,6 +233,39 @@ TEST(NoticeForFilter)
     CHECK(MakeNotice(s) == Notice{}); // 閲覧中は出さない
 }
 
+TEST(NoticeForDeletion)
+{
+    const auto expected = [](NoticeText text, bool cancel) {
+        Notice notice{text};
+        notice.cancel = cancel;
+        return notice;
+    };
+    NoticeState s;
+    s.registered = true;
+    for (const Screen screen : {Screen::Page, Screen::Error}) // すべて消すと、画像がないという画面になる
+        for (const bool list : {false, true}) {
+            s.screen = screen;
+            s.list = list;
+            s.deletion = DeletionState::Checking;
+            CHECK(MakeNotice(s) == expected(NoticeText::MarksChecking, true));
+            s.deletion = DeletionState::Running;
+            CHECK(MakeNotice(s) == expected(NoticeText::Deleting, true));
+            s.deletion = DeletionState::Stopping;
+            CHECK(MakeNotice(s) == expected(NoticeText::DeleteStopping, false));
+            s.deletion = DeletionState::Finished;
+            CHECK(MakeNotice(s) == expected(NoticeText::DeleteFinished, false));
+            s.deletion = DeletionState::LinkRefused;
+            CHECK(MakeNotice(s) == expected(NoticeText::LinkRefused, false));
+        }
+    s.list = false;
+    s.screen = Screen::Page;
+    s.deletion = DeletionState::Asking;
+    CHECK(MakeNotice(s).Empty());
+    s.screen = Screen::Loading;
+    s.deletion = DeletionState::Running;
+    CHECK(MakeNotice(s).Empty()); // 「読み込み中」の中止と間違えないようにする
+}
+
 TEST(NoticeForCopies)
 {
     NoticeState s;

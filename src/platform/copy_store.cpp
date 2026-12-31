@@ -849,6 +849,16 @@ void CopyStore::SetListing(const std::string& path, PageList pages, bool externa
     shared_->Push({Shared::Task::Kind::Listing, folder, std::move(pages)});
 }
 
+void CopyStore::ReplaceListing(const std::string& path, PageList pages)
+{
+    const std::string key = PathKey(path);
+    const std::scoped_lock lock(shared_->mutex);
+    const std::shared_ptr<Shared::Folder> folder = shared_->Find(key);
+    if (!folder) return;
+    folder->pages = pages;
+    shared_->Push({Shared::Task::Kind::Listing, folder, std::move(pages)});
+}
+
 PageList CopyStore::Listing(const std::string& path) const
 {
     const std::string key = PathKey(path);

@@ -19,6 +19,7 @@ enum class LoadError {
     TooLarge,       // 大きすぎる
     OutOfMemory,
     Cancelled,      // 利用者が中止した
+    NotRecycled,    // ごみ箱へ移せない
 };
 
 } // namespace iv

@@ -23,6 +23,11 @@ enum class NoticeText {
     Exporting,        // 評価を書き出している
     Exported,
     ExportFailed,
+    MarksChecking,    // 削除する画像を確かめている
+    Deleting,
+    DeleteStopping,
+    DeleteFinished,
+    LinkRefused,      // リンクに削除の印を付けようとした
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -42,6 +47,9 @@ struct Notice {
 enum class StorageState { Ok, LowSpace, CopyUnavailable, SaveFailed };
 
 enum class ExportState { None, Running, Done, Failed };
+
+// 印を付けた画像の削除。Asking は、確認画面を出している間
+enum class DeletionState { None, Checking, Asking, Running, Stopping, Finished, LinkRefused };
 
 struct NoticeState {
     bool list = false; // 一覧モード
@@ -63,6 +71,7 @@ struct NoticeState {
     bool filtered = false;     // 評価で絞り込んでいる
     bool noMatch = false;      // その結果、1件も見えていない
     ExportState exported = ExportState::None; // 評価の書き出し
+    DeletionState deletion = DeletionState::None;
 };
 
 Notice MakeNotice(const NoticeState& state);
