@@ -158,6 +158,16 @@ public:
                SUCCEEDED(invoke->Invoke());
     }
 
+    std::wstring NameOf(HWND window) const
+    {
+        Microsoft::WRL::ComPtr<IUIAutomationElement> element;
+        BSTR name = nullptr;
+        if (FAILED(automation_->ElementFromHandle(window, &element)) || FAILED(element->get_CurrentName(&name))) return {};
+        const std::wstring text(name ? name : L"");
+        SysFreeString(name);
+        return text;
+    }
+
     bool IsEnabled(HWND root, const wchar_t* name) const
     {
         BOOL enabled = FALSE;

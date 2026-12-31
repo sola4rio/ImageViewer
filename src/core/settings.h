@@ -33,6 +33,15 @@ inline constexpr Range kCopyGbRange{1, 500}, kCopyDaysRange{1, 365}, kHistoryDay
 // 512MB から、搭載メモリの半分まで
 Range MemoryMbRange(uint64_t installed);
 
+// 数値を選ぶスライダーの刻み。範囲の両端と、その間の step の倍数を選べる
+struct SliderScale {
+    Range range;
+    uint64_t step;
+    size_t Last() const; // 最後の位置。最初は 0
+    uint64_t ValueAt(size_t position) const;
+    size_t PositionOf(uint64_t value) const; // 一番近い位置
+};
+
 // 入力した文字を数にする。数でないか、範囲の外なら空
 std::optional<uint64_t> ParseAmount(std::string_view text, Range range);
 

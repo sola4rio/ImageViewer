@@ -41,6 +41,30 @@ TEST(AmountsOutsideRangeAreRejected)
     for (const char* text : {"0", "501", "", " ", "-1", "+1", "1.5", "1 0", "１", "99999999999999999999999"}) CHECK(!ParseAmount(text, kCopyGbRange));
 }
 
+TEST(SlidersCoverWholeRange)
+{
+    const SliderScale capacity{kCopyGbRange, 10}, days{kCopyDaysRange, 1}, memory{{512, 8086}, 256};
+    CHECK(capacity.Last() == 50 && capacity.ValueAt(0) == 1 && capacity.ValueAt(1) == 10 && capacity.ValueAt(5) == 50 && capacity.ValueAt(50) == 500);
+    CHECK(days.Last() == 364 && days.ValueAt(0) == 1 && days.ValueAt(13) == 14 && days.ValueAt(364) == 365);
+    CHECK(memory.Last() == 30 && memory.ValueAt(1) == 768 && memory.ValueAt(29) == 7936 && memory.ValueAt(30) == 8086); // 端は、刻みに合わなくても選べる
+    for (const SliderScale& scale : {capacity, days, memory}) {
+        CHECK(scale.ValueAt(scale.Last() + 1) == scale.range.max);
+        for (size_t i = 0; i <= scale.Last(); ++i) CHECK(scale.PositionOf(scale.ValueAt(i)) == i && (i == 0 || scale.ValueAt(i) > scale.ValueAt(i - 1)));
+    }
+}
+
+TEST(SlidersShowNearestPosition)
+{
+    const SliderScale capacity{kCopyGbRange, 10}, memory{{512, 8086}, 256};
+    CHECK(capacity.PositionOf(0) == 0 && capacity.PositionOf(4) == 0 && capacity.PositionOf(9) == 1 && capacity.PositionOf(54) == 5 && capacity.PositionOf(56) == 6);
+    CHECK(capacity.PositionOf(498) == 50 && capacity.PositionOf(UINT64_MAX) == 50);
+    CHECK(memory.PositionOf(8000) == 29 && memory.PositionOf(8080) == 30);
+    const SliderScale fixed{{512, 512}, 256}; // メモリの少ない PC では、選ぶ余地がない
+    CHECK(fixed.Last() == 0 && fixed.ValueAt(0) == 512 && fixed.PositionOf(600) == 0);
+    const SliderScale narrow{{1, 5}, 10};
+    CHECK(narrow.Last() == 1 && narrow.ValueAt(1) == 5 && narrow.PositionOf(4) == 1);
+}
+
 TEST(OverlappingFoldersAreDetected)
 {
     CHECK(FoldersOverlap("c:\\a", "c:\\a") && FoldersOverlap("c:\\a", "c:\\a\\b") && FoldersOverlap("c:\\a\\b", "c:\\a") && FoldersOverlap("c:", "c:\\a"));
