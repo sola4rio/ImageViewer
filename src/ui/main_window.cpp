@@ -1833,6 +1833,7 @@ bool MainWindow::CanDeleteMarked() const
     return std::ranges::any_of(Targets(), [this](size_t index) { return !records_.Marks(library_.At(index).key).empty(); });
 }
 
+// 印を付けたら、続けて選べるように次の画像へ進む。外したときと、最後の画像では留まる。
 // 消している間は変えない。確認画面に示した数と、消すものを一致させるため
 void MainWindow::ToggleMark()
 {
@@ -1847,6 +1848,7 @@ void MainWindow::ToggleMark()
     recordsChanged_ = true;
     UpdateMark();
     SaveSoon();
+    if (records_.Marked(entry.key, page.name) && state_.Position().CanMoveForward()) AfterMove(state_.MoveBy(1));
 }
 
 void MainWindow::UpdateMark()

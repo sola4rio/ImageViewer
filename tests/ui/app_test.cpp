@@ -3185,6 +3185,11 @@ void MarkPage(Local& app, size_t page)
     const std::string name = std::to_string(page + 1) + ".jpg";
     CHECK(app.Until([&] { return app.Shows(name); }));
     Press(app, VK_DELETE);
+    if (page + 1 < app.window.State().Position().Count()) { // 次の画像へ進むので、戻って確かめる
+        CHECK_EQ(app.window.State().Position().Index(), page + 1);
+        Press(app, VK_LEFT);
+        CHECK(app.Until([&] { return app.Shows(name); }));
+    }
     CHECK(ViewLine(app.window) == iv::ToWide(name) + L" (削除の印)");
 }
 
@@ -3208,18 +3213,21 @@ TEST(MarksAreShownAndSaved)
         CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
         CHECK(app.Until([&] { // 前の記録を読み終えるまでは、付けない
             Press(app, VK_DELETE);
-            return ViewLine(app.window) == L"1.jpg (削除の印)";
+            return MarkCount(app.window, album.Path(2)) == 1;
         }));
-        Press(app, VK_RIGHT);
-        CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+        CHECK(app.Until([&] { return app.Shows("2.jpg"); })); // 印を付けると、次の画像へ進む
         CHECK(ViewLine(app.window) == L"2.jpg");
-        Press(app, VK_DELETE);
-        Press(app, VK_DELETE); // もう一度押すと外れる
-        CHECK(ViewLine(app.window) == L"2.jpg" && MarkCount(app.window, album.Path(2)) == 1);
+        Press(app, VK_LEFT);
+        CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+        CHECK(ViewLine(app.window) == L"1.jpg (削除の印)");
+        MarkPage(app, 1);
+        Press(app, VK_DELETE); // もう一度押すと外れ、同じ画像に留まる
+        CHECK(ViewLine(app.window) == L"2.jpg" && app.Shows("2.jpg") && MarkCount(app.window, album.Path(2)) == 1);
         MarkPage(app, 2);
         app.window.ShowList();
         CHECK(TileText(app.window, 1).find(L"2 (削除の印 2)") == 0 && TileText(app.window, 0).find(L"削除の印") == std::wstring::npos);
         CHECK(app.Until([&] { return FileText(data.Path() / L"records.txt").find(",3.jpg") != std::string::npos; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 閉じるときに、最後の位置を保存する
     }
     Local app(options);
     CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.window.Settled(); }));
