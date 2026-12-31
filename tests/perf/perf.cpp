@@ -807,6 +807,78 @@ void Folders(const std::vector<std::wstring>& folders)
     Judge("remove all folders but one", Ms(Clock::now() - begin), 300, "ms");
 }
 
+// 起動してすぐに、たくさんのフォルダーをまとめて選び、一覧から外す。保存場所は、folders を繰り返して使う遅い NAS とする。
+void RemoveMany(const std::vector<std::wstring>& folders, size_t count)
+{
+    constexpr size_t kPages = 100;
+    const auto real = [&folders](const std::wstring& path) { return folders[static_cast<size_t>(std::stoi(path.substr(path.rfind(L'\\') + 1))) % folders.size()]; };
+    double select = 0, remove = 0;
+    const auto measure = [&](const char* name, const std::wstring& copies, size_t kept, int delay) { // delay は、起動してから外すまでの時間
+        std::vector<std::wstring> names;
+        for (size_t i = 0; i < count + kept; ++i) names.push_back(L"\\\\nas\\" + std::to_wstring(i));
+        const test::TempFolder data;
+        WriteState(data, names, names.size(), FolderOrder::Manual);
+        MainWindow::Options options;
+        options.stateFolder = data.Path().wstring();
+        options.copies.folder = copies;
+        options.confirmRemove = [](HWND, size_t) { return true; };
+        options.readFolder = [&](const std::wstring& path, const std::stop_token& stop) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            std::vector<PageInfo> pages = ReadFolder(real(path), stop);
+            if (pages.size() > kPages) pages.erase(pages.begin() + kPages, pages.end());
+            return pages;
+        };
+        options.pageFunctions.read = [&](const std::wstring& path, const std::stop_token& stop) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const size_t slash = path.rfind(L'\\');
+            return ReadImageFile(real(path.substr(0, slash)) + path.substr(slash), stop);
+        };
+        Session session(options);
+        MainWindow& window = session.Window();
+        const HWND list = window.Tiles().List();
+        const auto wait = [&](const char* what, auto condition) {
+            if (!session.Until(condition, std::chrono::seconds(60))) throw std::runtime_error(std::string("timed out: ") + what);
+        };
+        const auto pause = [&](int ms) { wait("pause", [&, begin = Clock::now()] { return Ms(Clock::now() - begin) >= ms; }); };
+        wait("restored", [&] { return window.Folders().Count() == names.size(); });
+        pause(delay);
+        size_t read = 0;
+        for (size_t i = 0; i < names.size(); ++i) read += window.Folders().At(i).pages != nullptr;
+        double selected = 0, removed = 0;
+        {
+            const StallWatch stall(window.Handle());
+            BYTE keys[256]{};
+            keys[VK_CONTROL] = 0x80;
+            SetKeyboardState(keys);
+            SendMessageW(list, WM_KEYDOWN, 'A', 1);
+            keys[VK_CONTROL] = 0;
+            SetKeyboardState(keys);
+            pause(300);
+            selected = stall.Longest();
+        }
+        for (size_t i = 0; i < kept; ++i) ListView_SetItemState(list, static_cast<int>(i), 0, LVIS_SELECTED);
+        if (ListView_GetSelectedCount(list) != count) throw std::runtime_error("folders were not selected");
+        const auto begin = Clock::now();
+        double finished = 0;
+        {
+            const StallWatch stall(window.Handle());
+            PostMessageW(list, WM_KEYDOWN, VK_DELETE, 1);
+            wait("removed", [&] { return window.Folders().Count() == kept && !GetUpdateRect(list, nullptr, FALSE); });
+            finished = Ms(Clock::now() - begin);
+            pause(1000); // 後から届く結果も含める
+            removed = stall.Longest();
+        }
+        printf("     %s, %d ms after startup, %zu read: select stall %.1f ms, removed in %.1f ms, stall %.1f ms\n", name, delay, read, selected, finished, removed);
+        select = std::max(select, selected);
+        remove = std::max(remove, removed);
+    };
+    const test::TempFolder copies;
+    for (const int delay : {300, 3000, 8000}) measure("no copies", {}, 1, delay);
+    measure("many left", {}, count, 3000);
+    for (const int delay : {8000, 300, 3000}) measure("copies", copies.Path().wstring(), 1, delay); // 1回目が作った複製を、次から使う
+    Judge("longest UI stall while selecting many folders", select, 50, "ms");
+    Judge("longest UI stall while removing many folders", remove, 50, "ms");
+}
 // 記録が1万件あるときの、並べ替えと、並べ直しを伴う一覧の表示。
 void Sort(const std::vector<std::wstring>& folders)
 {
@@ -1624,6 +1696,7 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"settings") SettingsScreen(argv[2], argc == 4 && std::wstring_view(argv[3]) == L"copies");
         else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
+        else if (command == L"remove" && argc == 5) RemoveMany(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))), static_cast<size_t>(_wtoi(argv[4])));
         else if (command == L"sort" && argc == 4) Sort(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"history" && argc == 5) HistoryScreen(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))), static_cast<size_t>(_wtoi(argv[4])));
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));

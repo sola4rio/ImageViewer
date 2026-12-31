@@ -51,17 +51,19 @@ struct GroupRunner::State {
         ++self->alive;
     }
 
-    static void Cancel(const std::shared_ptr<State>& self, uint64_t id)
+    static void Cancel(const std::shared_ptr<State>& self, std::span<const uint64_t> ids)
     {
         for (auto& [name, group] : self->groups) {
-            std::erase_if(group.queue, [id](const Job& job) { return job.id == id; });
+            std::erase_if(group.queue, [ids](const Job& job) { return std::ranges::binary_search(ids, job.id); });
+            size_t freed = 0;
             for (const auto& running : group.running) {
-                if (running->id != id || running->abandoned) continue;
+                if (running->abandoned || !std::ranges::binary_search(ids, running->id)) continue;
                 running->abandoned = true;
                 --group.threads;
+                ++freed;
                 running->stop.request_stop();
-                Start(self, name, group);
             }
+            for (; freed > 0; --freed) Start(self, name, group);
         }
     }
 
@@ -121,7 +123,7 @@ GroupRunner::~GroupRunner()
 void GroupRunner::Submit(Job job)
 {
     const std::scoped_lock lock(state_->mutex);
-    State::Cancel(state_, job.id);
+    State::Cancel(state_, std::span(&job.id, 1));
     const std::wstring name = job.group;
     State::Group& group = state_->groups[name];
     const uint64_t id = job.id;
@@ -135,10 +137,10 @@ void GroupRunner::Submit(Job job)
     }
 }
 
-void GroupRunner::Cancel(uint64_t id)
+void GroupRunner::Cancel(std::span<const uint64_t> ids)
 {
     const std::scoped_lock lock(state_->mutex);
-    State::Cancel(state_, id);
+    State::Cancel(state_, ids);
 }
 
 } // namespace iv
