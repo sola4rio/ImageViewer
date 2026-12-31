@@ -197,3 +197,14 @@ TEST(ListPlanEdges)
     CHECK_EQ(std::ranges::count_if(tight.items, &PlanItem::decode), 2);
     CHECK(Decodes(tight, 0, 3) && Decodes(tight, 0, 4));
 }
+
+TEST(HiddenFoldersAreNotPlanned)
+{
+    const std::vector<PlanFolder> folders{Folder(3), Folder(3), Folder(3), Folder(3)};
+    const auto within = [](const Plan& plan) {
+        return !plan.items.empty() && std::ranges::all_of(plan.items, [](const auto& item) { return item.folder < 2; });
+    };
+    CHECK(within(BuildPlan(folders, {1, 0, 1}, kPage, kPlenty, false, 2)));
+    CHECK(within(BuildListPlan(folders, {0, 4, 0}, kPage, kPlenty, 2)));
+    CHECK(BuildListPlan(folders, {0, 0, 0}, kPage, kPlenty, 0).items.empty());
+}

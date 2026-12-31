@@ -25,7 +25,7 @@ void Zoom::Reset()
 
 Size Zoom::DisplaySize(Size source, Size area) const
 {
-    const Size fitted = Fit(source, area);
+    const Size fitted = stretch_ ? Fill(source, area) : Fit(source, area);
     const auto scale = [this](uint32_t side) { return static_cast<uint32_t>(uint64_t{side} * kLevels[level_] / 100); };
     return {scale(fitted.width), scale(fitted.height)};
 }

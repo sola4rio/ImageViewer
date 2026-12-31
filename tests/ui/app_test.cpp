@@ -2213,7 +2213,7 @@ TEST(HistoryIsDeleted)
             Click(dialog, IDCANCEL);
         }, IDC_HISTORY);
         app.Key(VK_RIGHT);
-        CHECK(app.Until([&] { return app.Shows("2.jpg") && !std::filesystem::exists(damaged); }));
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && Gone(damaged); }));
         app.window.ShowList();
         CHECK_EQ(app.window.Records().Count(), 0u); // 閲覧中だったフォルダーを、離れるときに戻さない
         OpenFirst(app);
@@ -2362,6 +2362,85 @@ TEST(HistoryWorksByKeyboardAndAutomation)
     user.join();
     CHECK(handled && opened == 1);
     CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.State().Folder().ends_with("\\2"); }));
+}
+TEST(EscapeReturnsToList)
+{
+    const Album album(2);
+    Local app;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
+    const HWND window = app.window.Handle(), view = app.window.View().Handle();
+    const LONG_PTR normal = GetWindowLongPtrW(window, GWL_STYLE);
+    const auto press = [&](HWND target, WPARAM key, bool repeated = false) { app.window.PreTranslate({target, WM_KEYDOWN, key, repeated ? 1 | 1 << 30 : 1}); };
+
+    press(view, VK_ESCAPE);
+    CHECK(app.window.ListShown() && app.window.Tiles().Selected() == 0);
+    press(app.window.Tiles().List(), VK_ESCAPE); // 一覧では、何も起きない
+    CHECK(app.window.ListShown() && app.window.Folders().Count() == 2);
+    app.Key(VK_RETURN);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+
+    press(view, VK_F11);
+    CHECK((GetWindowLongPtrW(window, GWL_STYLE) & WS_POPUP) != 0);
+    press(view, VK_ESCAPE);
+    CHECK(GetWindowLongPtrW(window, GWL_STYLE) == normal && !app.window.ListShown()); // 全画面の解除だけ
+    press(view, VK_ESCAPE, true); // 押し続けている
+    CHECK(!app.window.ListShown());
+
+    press(view, VK_TAB);
+    press(view, VK_ESCAPE); // バーのボタンから、画像に戻るだけ
+    CHECK(!app.window.ListShown());
+    press(view, VK_ESCAPE);
+    CHECK(app.window.ListShown());
+}
+
+TEST(PositionIsShown)
+{
+    const TempFolder folder, single;
+    FillFolder(folder);
+    single.Write(L"1.jpg", MakeJpeg(600, 400));
+    Local app;
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const HWND bar = FindWindowExW(app.window.Handle(), nullptr, L"ImageViewerBar", nullptr), view = app.window.View().Handle();
+    // 上端の横棒で、進んだ分の割合(%)。横棒がなければ 0
+    const auto shown = [&] {
+        RECT client{};
+        GetClientRect(bar, &client);
+        const HDC screen = GetDC(nullptr);
+        const iv::UniqueMemoryDc dc(CreateCompatibleDC(screen));
+        const iv::UniqueBitmap bitmap(CreateCompatibleBitmap(screen, client.right, client.bottom));
+        ReleaseDC(nullptr, screen);
+        const HGDIOBJ previous = SelectObject(dc.Get(), bitmap.Get());
+        SendMessageW(bar, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc.Get()), 0);
+        const COLORREF background = GetPixel(dc.Get(), 0, client.bottom - 1), first = GetPixel(dc.Get(), 0, 0);
+        const int height = iv::ScaleForDpi(4, GetDpiForWindow(bar));
+        CHECK(first == background || (GetPixel(dc.Get(), 0, height - 1) == first && GetPixel(dc.Get(), 0, height) == background));
+        LONG x = 0;
+        while (first != background && x < client.right && GetPixel(dc.Get(), x, 0) == first) ++x;
+        SelectObject(dc.Get(), previous);
+        return static_cast<int>(std::lround(100.0 * x / client.right));
+    };
+    const auto press = [&](WPARAM key) { app.window.PreTranslate({view, WM_KEYDOWN, key, 1}); };
+    CHECK_EQ(shown(), 33);
+    press(VK_RIGHT);
+    CHECK_EQ(shown(), 67);
+    press(VK_END);
+    CHECK_EQ(shown(), 100);
+    const std::pair<size_t, size_t> none{0, 0}, last{2, 3}, middle{1, 3};
+    CHECK(app.window.View().ShownPosition() == none); // 全画面でなければ、画像には重ねない
+    press(VK_F11);
+    CHECK(app.window.View().ShownPosition() == last);
+    press(VK_LEFT);
+    CHECK(app.window.View().ShownPosition() == middle);
+    CHECK(app.Until([&] { return app.Shows("10.jpg") || app.Shows("2.png"); }));
+    press(VK_F11);
+    CHECK(app.window.View().ShownPosition() == none);
+    app.window.ShowList();
+    CHECK_EQ(shown(), 0);
+    app.window.OpenFolder(single.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().Position().Count() == 1 && app.Shows("1.jpg"); }));
+    CHECK_EQ(shown(), 0); // 1ページだけ
 }
 
 namespace {
@@ -2607,4 +2686,879 @@ TEST(AllocationFailureWithGroupsIsRecovered)
         CHECK(app.window.Folders().Count() == 3 && consistent());
     }
     CHECK(injected > 20);
+}
+
+namespace {
+
+HWND VisibleMenu(DWORD process)
+{
+    for (HWND menu = nullptr; (menu = FindWindowExW(nullptr, menu, L"#32768", nullptr)) != nullptr;) {
+        DWORD id = 0;
+        GetWindowThreadProcessId(menu, &id);
+        if (id == process && IsWindowVisible(menu)) return menu;
+    }
+    return nullptr;
+}
+
+// 右クリックメニューを開き、項目の文字を返して閉じる。使えない項目は括弧で囲む
+std::vector<std::wstring> MenuItems(iv::MainWindow& window, const std::function<void()>& open)
+{
+    std::vector<std::wstring> items;
+    std::atomic<bool> done = false;
+    std::thread user([&] {
+        HWND menu = nullptr;
+        if (!CHECK(WaitUntil([&] { return (menu = VisibleMenu(GetCurrentProcessId())) != nullptr; }))) {
+            done = true;
+            return;
+        }
+        const auto handle = reinterpret_cast<HMENU>(SendMessageW(menu, MN_GETHMENU, 0, 0));
+        for (int i = 0; i < GetMenuItemCount(handle); ++i) {
+            wchar_t text[100]{};
+            if (GetMenuStringW(handle, static_cast<UINT>(i), text, 100, MF_BYPOSITION) == 0) continue; // 区切り線
+            const bool gray = (GetMenuState(handle, static_cast<UINT>(i), MF_BYPOSITION) & 0xFF & MF_GRAYED) != 0; // 上位は、サブメニューの項目数
+            std::wstring name(text);
+            if (const size_t key = name.find(L"(&"); key != std::wstring::npos) name.erase(key, 4);
+            items.push_back(gray ? L"(" + name + L")" : name);
+        }
+        SendMessageW(window.Handle(), WM_CANCELMODE, 0, 0); // 届くのを待つ。残ると、次に開くメニューを閉じてしまう
+        CHECK(WaitUntil([&] { return !IsWindow(menu) || !IsWindowVisible(menu); }));
+        done = true;
+    });
+    open();
+    while (!done) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        std::this_thread::yield();
+    }
+    user.join();
+    return items;
+}
+std::vector<std::wstring> MenuItems(iv::MainWindow& window, HWND from, LPARAM position)
+{
+    return MenuItems(window, [&] { SendMessageW(from, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(from), position); });
+}
+// マウスの右ボタンで開く
+std::vector<std::wstring> MenuItemsByClick(iv::MainWindow& window, HWND target, POINT at)
+{
+    return MenuItems(window, [&] {
+        PostMessageW(target, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(at.x, at.y));
+        PostMessageW(target, WM_RBUTTONUP, 0, MAKELPARAM(at.x, at.y));
+    });
+}
+// Shift+F10 で開く
+std::vector<std::wstring> MenuItemsByKey(iv::MainWindow& window, HWND focus)
+{
+    return MenuItems(window, [&] {
+        BYTE keys[256]{}, shift[256]{};
+        GetKeyboardState(keys);
+        std::copy(std::begin(keys), std::end(keys), shift);
+        shift[VK_SHIFT] = 0x80;
+        SetKeyboardState(shift);
+        const MSG key{focus, WM_SYSKEYDOWN, VK_F10, 1};
+        if (!window.PreTranslate(key)) DispatchMessageW(&key);
+        SetKeyboardState(keys);
+    });
+}
+
+using Lines = std::vector<std::wstring>;
+
+} // namespace
+
+TEST(ViewMenuFollowsState)
+{
+    const Album album(2);
+    Local app;
+    const HWND view = app.window.View().Handle();
+    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"(絞り込み...)", L"(すべて再読み込み\tCtrl+F5)", L"(すべて最初のページに戻す...)", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
+    CHECK(MenuItemsByKey(app.window, view) ==
+          Lines({L"(前のページ\t←)", L"次のページ\t→", L"(先頭のページ\tHome)", L"末尾のページ\tEnd", L"(前のフォルダー\t↑)", L"次のフォルダー\t↓",
+                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"小さい画像を引き伸ばす", L"評価", L"削除の印\tDelete", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+    const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    command(IDC_LAST);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
+    command(IDC_NEXT_FOLDER);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+    command(IDC_NEXT_FOLDER); // 端では動かない
+    command(IDC_LAST);
+    CHECK(app.Until([&] { return app.Shows("4.jpg"); }));
+    app.window.View().ZoomBy(1);
+    command(IDC_FULLSCREEN);
+    const Lines items = MenuItemsByClick(app.window, view, {10, 10});
+    command(IDC_FULLSCREEN);
+    CHECK(items == Lines({L"前のページ\t←", L"(次のページ\t→)", L"先頭のページ\tHome", L"(末尾のページ\tEnd)", L"前のフォルダー\t↑", L"(次のフォルダー\t↓)",
+                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"小さい画像を引き伸ばす", L"評価", L"削除の印\tDelete", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+    command(IDC_FIRST);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    command(IDC_PREVIOUS_FOLDER);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\1"); }));
+}
+
+TEST(TileMenuCoversSelection)
+{
+    const Album album(6);
+    iv::MainWindow::Options options;
+    options.confirmRemove = [](HWND, size_t) { return true; };
+    Local app(options);
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 6 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    iv::FolderTiles& tiles = app.window.Tiles();
+    const auto at = [&](size_t index) {
+        const RECT cell = tiles.CellRect(index);
+        return POINT{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
+    };
+    const Lines one{L"開く\tEnter", L"評価", L"最初のページに戻す", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"最初のページに戻す", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"一覧から外す\tDelete"},
+        blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"すべて最初のページに戻す...", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"};
+    Choose(tiles, {1, 2});
+    CHECK(MenuItemsByClick(app.window, tiles.List(), at(1)) == several);
+    CHECK(tiles.SelectedAll() == Indices({1, 2})); // 選択中のタイルなら、すべてが対象
+    CHECK(MenuItemsByKey(app.window, tiles.List()) == several);
+    CHECK(MenuItemsByClick(app.window, tiles.List(), at(4)) == one);
+    CHECK(tiles.SelectedAll() == Indices({4})); // 選んでいなければ、それだけを選ぶ
+    const RECT last = tiles.CellRect(5);
+    CHECK(MenuItemsByClick(app.window, tiles.List(), {(3 * last.right - last.left) / 2, (last.top + last.bottom) / 2}) == blank); // 最後のタイルの右隣
+    Choose(tiles, {});
+    CHECK(MenuItems(app.window, tiles.List(), -1) == blank);
+
+    Choose(tiles, {1, 2});
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_REMOVE_TILES, 0);
+    CHECK(Names(app.window) == L"1 4 5 6 ");
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_OPEN_TILE, 0);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_REMOVE_TILES, 0); // 閲覧中は、一覧の選択に触れない
+    CHECK_EQ(app.window.Folders().Count(), 4u);
+}
+
+TEST(ContextMenuWorksByKeyboard)
+{
+    const TempFolder data;
+    const Album album(2);
+    const App app(IV_APP_PATH, data);
+    app.Drop(album.root.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+    PostMessageW(app.View(), WM_CONTEXTMENU, reinterpret_cast<WPARAM>(app.View()), -1);
+    HWND menu = nullptr;
+    CHECK(WaitUntil([&] { return (menu = VisibleMenu(app.ProcessId())) != nullptr; }));
+    for (const WPARAM key : {VK_UP, VK_UP, VK_RETURN}) PostMessageW(app.Main(), WM_KEYDOWN, key, 1); // 下から2番目の「一覧に戻る」
+    CHECK(WaitUntil([&] { return app.ListShown(); }));
+    CHECK_EQ(app.Close(), 0);
+}
+
+TEST(SmallImagesAreStretchedPerFolder)
+{
+    const TempFolder data;
+    const Album album(2); // 600x400
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        iv::ImageView& view = app.window.View();
+        app.window.OpenFolder(album.root.Path().wstring());
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg") && app.window.Settled(); }));
+        const uint64_t used = app.window.Preload().UsedBytes();
+        CHECK(!view.ZoomState().Stretch());
+        CHECK(app.Until([&] { // 前の記録を読み終えるまでは、変えない
+            if (!view.ZoomState().Stretch()) SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
+            return view.ZoomState().Stretch();
+        }));
+        app.images = 0;
+        CHECK(app.Until([&] { return app.images > 0 && app.window.Settled(); }));
+        CHECK_EQ(app.window.Preload().UsedBytes(), used); // 先読みは増えない
+        const iv::Rect place = view.ZoomState().Place({600, 400}, view.Area());
+        CHECK(static_cast<uint32_t>(place.right - place.left) == view.Area().width || static_cast<uint32_t>(place.bottom - place.top) == view.Area().height);
+        app.Key(VK_RIGHT);
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && view.ZoomState().Stretch(); }));
+        app.Key(VK_DOWN);
+        CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+        CHECK(!view.ZoomState().Stretch()); // フォルダーごとに決める
+        app.window.ShowList();
+        SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0); // 一覧では働かない
+        app.window.RemoveFolder(0);
+        CHECK(app.Until([&] { return FileText(data.Path() / L"records.txt").find("\tstretch\n") != std::string::npos; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 1; }));
+    app.window.OpenFolder(album.Path(1)); // 一覧から外しても、再起動しても覚えている
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    CHECK(app.window.View().ZoomState().Stretch());
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_STRETCH, 0);
+    CHECK(!app.window.View().ZoomState().Stretch());
+}
+
+namespace {
+
+// キーを押し、処理が終わるまで待つ
+void Press(Local& app, WPARAM key)
+{
+    app.Key(key);
+    app.Until([] { return true; });
+}
+
+int RatingOf(const iv::MainWindow& window, const std::wstring& path) { return window.Records().Rating(iv::PathKey(iv::ToUtf8(path))); }
+
+iv::RatingSet Ratings(std::initializer_list<int> ratings)
+{
+    iv::RatingSet set;
+    for (const int rating : ratings) set.Add(rating);
+    return set;
+}
+
+// 見えているタイルの名前。リストの件数とも合っていること
+std::wstring ShownNames(iv::MainWindow& window)
+{
+    std::wstring names;
+    CHECK_EQ(static_cast<size_t>(ListView_GetItemCount(window.Tiles().List())), window.Folders().Shown());
+    for (size_t i = 0; i < window.Folders().Shown(); ++i) {
+        const std::wstring path = iv::ToWide(window.Folders().At(i).path);
+        names += path.substr(path.rfind(L'\\') + 1) + L" ";
+    }
+    return names;
+}
+
+std::wstring TileText(iv::MainWindow& window, int index)
+{
+    wchar_t text[600]{};
+    ListView_GetItemText(window.Tiles().List(), index, 0, text, 600);
+    return text;
+}
+
+std::wstring Title(const iv::MainWindow& window)
+{
+    wchar_t text[600]{};
+    GetWindowTextW(window.Handle(), text, 600);
+    return text;
+}
+
+// 1〜count のフォルダーを開いて、一覧を出す
+void ListFolders(Local& app, const Album& album, size_t count)
+{
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == count && app.Shows("1.jpg") && app.window.Settled(); }));
+    app.window.ShowList();
+}
+
+} // namespace
+
+TEST(RatingsAreShownAndSaved)
+{
+    const TempFolder data;
+    const Album album(4);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        ListFolders(app, album, 4);
+        iv::FolderTiles& tiles = app.window.Tiles();
+        Choose(tiles, {});
+        Press(app, '5'); // 何も選んでいなければ、何もしない
+        CHECK_EQ(app.window.Records().Rated().size(), 0u);
+        Choose(tiles, {1, 2});
+        CHECK(app.Until([&] { // 前の記録を読み終えるまでは、変えない
+            Press(app, '3');
+            return RatingOf(app.window, album.Path(2)) == 3;
+        }));
+        CHECK(RatingOf(app.window, album.Path(3)) == 3 && RatingOf(app.window, album.Path(1)) == 0);
+        CHECK(tiles.SelectedAll() == Indices({1, 2}));
+        CHECK(app.Until([&] { return TileText(app.window, 1) == L"2 (評価3)" && TileText(app.window, 0) == L"1"; }));
+        Choose(tiles, {2});
+        Press(app, '0');
+        CHECK(RatingOf(app.window, album.Path(3)) == 0 && TileText(app.window, 2) == L"3");
+        Press(app, VK_RETURN);
+        CHECK(app.Until([&] { return app.Shows("1.jpg") && Title(app.window) == L"3 - ImageViewer"; }));
+        Press(app, VK_NUMPAD5);
+        CHECK(RatingOf(app.window, album.Path(3)) == 5 && Title(app.window) == L"3 ★★★★★ - ImageViewer");
+        SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RATE_NONE + 4, 0);
+        CHECK(RatingOf(app.window, album.Path(3)) == 4 && Title(app.window) == L"3 ★★★★ - ImageViewer");
+        app.window.ShowList();
+        app.window.RemoveFolder(1);
+        CHECK(app.Until([&] {
+            const std::string saved = FileText(data.Path() / L"records.txt");
+            return saved.find("\trating=3\n") != std::string::npos && saved.find("\trating=4\n") != std::string::npos;
+        }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3; }));
+    CHECK(RatingOf(app.window, album.Path(2)) == 3 && RatingOf(app.window, album.Path(3)) == 4); // 一覧から外しても、再起動しても残る
+}
+
+TEST(FilterLimitsListAndMoves)
+{
+    const Album album(6);
+    Local app;
+    ListFolders(app, album, 6);
+    iv::MainWindow& window = app.window;
+    iv::FolderTiles& tiles = window.Tiles();
+    const auto rate = [&](const std::vector<int>& indices, WPARAM key) {
+        Choose(tiles, indices);
+        Press(app, key);
+    };
+    rate({1, 3}, '5');
+    rate({4}, '2');
+    Choose(tiles, {3});
+    window.SetFilter(Ratings({5, 2}));
+    CHECK(ShownNames(window) == L"2 4 5 " && tiles.SelectedAll() == Indices({1})); // 選んでいたものが見えていれば、そのまま
+    CHECK(NoticeLine(window) == L"評価で絞り込み中: ★5、★2" && NoticeButton(window, IDC_CLEAR_FILTER));
+
+    // 並べ替えは、絞り込んでいないときだけ
+    window.PreTranslate({tiles.List(), WM_SYSKEYDOWN, VK_LEFT, 1 << 29});
+    CHECK(ShownNames(window) == L"2 4 5 ");
+    CHECK(NoticeLine(window) == L"並べ替えは、並び順が「手動」で、絞り込んでいないときに使えます");
+
+    // ↑/↓ は、見えているものだけを移る
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\5") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(window.State().Folder().ends_with("\\5"));
+    Press(app, '1'); // 閲覧中は、当てはまらなくなっても並びを変えない
+    Press(app, VK_UP);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\5") && app.Shows("1.jpg"); }));
+    window.ShowList();
+    CHECK(ShownNames(window) == L"2 4 " && tiles.SelectedAll() == Indices({0})); // 見えなくなったら、先頭
+
+    rate({0}, '0'); // 一覧では、すぐに隠して次のタイルを選ぶ
+    CHECK(ShownNames(window) == L"4 " && tiles.SelectedAll() == Indices({0}));
+    rate({0}, '0');
+    CHECK(ShownNames(window).empty() && window.Folders().Count() == 6);
+    CHECK(NoticeLine(window) == L"当てはまるフォルダーがありません" && NoticeButton(window, IDC_CLEAR_FILTER));
+    for (const WPARAM key : {WPARAM{VK_RETURN}, WPARAM{VK_DELETE}, WPARAM{VK_F5}, WPARAM{'3'}, WPARAM{VK_DOWN}}) Press(app, key); // 何も起きない
+    CHECK(window.ListShown() && window.Folders().Count() == 6 && window.Records().Rated().size() == 1);
+    SendMessageW(window.Handle(), WM_COMMAND, IDC_CLEAR_FILTER, 0);
+    CHECK(ShownNames(window) == L"1 2 3 4 5 6 " && NoticeLine(window).empty());
+
+    window.SetFilter(Ratings({0, 1}));
+    CHECK(ShownNames(window) == L"1 2 3 4 5 6 " && NoticeLine(window) == L"評価で絞り込み中: ★1、なし");
+    window.SetFilter(Ratings({1}));
+    CHECK(ShownNames(window) == L"5 ");
+    window.RemoveFolder(0);
+    CHECK(ShownNames(window).empty() && Names(window) == L"1 2 3 4 6 "); // 隠れているものは外れない
+}
+
+TEST(NewFolderEndsFilter)
+{
+    const Album album(4);
+    Local app;
+    app.window.OpenFolders({album.Path(1), album.Path(2)});
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg") && app.window.Settled(); }));
+    Press(app, '5');
+    app.window.ShowList();
+    app.window.SetFilter(Ratings({5}));
+    CHECK(ShownNames(app.window) == L"1 ");
+    app.window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK(ShownNames(app.window) == L"1 2 3 " && app.window.Tiles().Selected() == 2 && NoticeLine(app.window).empty());
+
+    app.window.SetFilter(Ratings({5}));
+    app.window.OpenFolder(album.Path(2)); // 登録済みで、隠れているもの
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\2") && app.Shows("1.jpg"); }));
+    Press(app, VK_DOWN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK(ShownNames(app.window) == L"1 2 3 ");
+
+    app.window.RemoveFolder(0); // 評価 5 の 1
+    app.window.SetFilter(Ratings({5}));
+    CHECK(ShownNames(app.window).empty());
+    app.window.OpenFolder(album.Path(1)); // 当てはまるものなら、絞り込んだまま
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.Shows("1.jpg"); }));
+    app.window.ShowList();
+    CHECK(ShownNames(app.window) == L"1 ");
+}
+
+TEST(RatedFoldersAreAddedTogether)
+{
+    const Album album(5);
+    iv::MainWindow::Options options;
+    std::optional<iv::RatingSet> answer;
+    iv::RatingsContext asked;
+    options.viewDelay = std::chrono::milliseconds(0);
+    options.confirmRemove = [](HWND, size_t) { return true; };
+    options.chooseRatings = [&](HWND, const iv::RatingsContext& context) {
+        asked = context;
+        return answer;
+    };
+    Local app(options);
+    ListFolders(app, album, 5);
+    iv::FolderTiles& tiles = app.window.Tiles();
+    Choose(tiles, {0, 2, 3});
+    Press(app, '4');
+    Choose(tiles, {4});
+    Press(app, '1');
+    Choose(tiles, {2});
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
+    Press(app, VK_RIGHT);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    CHECK(app.Until([&] {
+        const iv::FolderRecord* record = app.window.Records().Find(iv::PathKey(iv::ToUtf8(album.Path(3))));
+        return record && record->viewedAt != 0;
+    }));
+    app.window.ShowList();
+    Choose(tiles, {1, 2, 3, 4});
+    Press(app, VK_DELETE);
+    CHECK(Names(app.window) == L"1 ");
+
+    const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    command(IDC_ADD_RATED); // 取り消したら、何も変わらない
+    CHECK(asked.adding && asked.counts == (std::array<size_t, 6>{0, 1, 0, 0, 2, 0}) && Names(app.window) == L"1 "); // 登録済みの 1 は数えない
+    answer = Ratings({4});
+    command(IDC_ADD_RATED);
+    CHECK(Names(app.window) == L"1 3 4 " && tiles.Selected() == 1);
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return app.window.State().Folder().ends_with("\\3") && app.Shows("2.jpg"); })); // 最後に見た位置から
+    app.window.ShowList();
+    command(IDC_FILTER);
+    CHECK(!asked.adding && asked.counts == (std::array<size_t, 6>{0, 0, 0, 0, 3, 0}) && asked.chosen.Empty());
+    CHECK(ShownNames(app.window) == L"1 3 4 " && NoticeLine(app.window) == L"評価で絞り込み中: ★4");
+    answer = Ratings({1});
+    command(IDC_ADD_RATED); // 絞り込みに当てはまらなければ、解除して見せる
+    CHECK(ShownNames(app.window) == L"1 3 4 5 " && tiles.Selected() == 3 && NoticeLine(app.window).empty());
+}
+
+TEST(RatingsDialogWorksByKeyboard)
+{
+    const Album album(3);
+    Local app;
+    ListFolders(app, album, 3);
+    Choose(app.window.Tiles(), {1});
+    Press(app, '5');
+    UseDialog(app.window, [&](HWND dialog) {
+        const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
+        wchar_t text[100]{};
+        GetDlgItemTextW(dialog, IDC_RATINGS_5, text, 100);
+        CHECK(std::wstring(text) == L"★★★★★(&5) 1件");
+        GetDlgItemTextW(dialog, IDC_RATINGS_NONE, text, 100);
+        CHECK(std::wstring(text) == L"なし(&0) 2件");
+        for (const int id : {IDC_RATINGS_5, IDC_RATINGS_4, IDC_RATINGS_3, IDC_RATINGS_2, IDC_RATINGS_1, IDC_RATINGS_NONE, IDOK, IDCANCEL}) {
+            const HWND control = GetDlgItem(dialog, id);
+            CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; }));
+            PostMessageW(control, WM_KEYDOWN, VK_TAB, 1);
+        }
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_RATINGS_5); }));
+        PostMessageW(GetDlgItem(dialog, IDC_RATINGS_5), WM_KEYDOWN, VK_SPACE, 1);
+        PostMessageW(GetDlgItem(dialog, IDC_RATINGS_5), WM_KEYUP, VK_SPACE, 1);
+        CHECK(WaitUntil([&] { return IsDlgButtonChecked(dialog, IDC_RATINGS_5) == BST_CHECKED; }));
+        PostMessageW(GetDlgItem(dialog, IDC_RATINGS_5), WM_KEYDOWN, VK_RETURN, 1);
+    }, IDC_FILTER);
+    CHECK(ShownNames(app.window) == L"2 ");
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(IsDlgButtonChecked(dialog, IDC_RATINGS_5) == BST_CHECKED); // 今の絞り込みを示す
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    }, IDC_FILTER);
+    CHECK(ShownNames(app.window) == L"2 ");
+    app.window.RemoveFolder(0);
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(!IsWindowVisible(GetDlgItem(dialog, IDC_RATINGS_NONE)) && !Enabled(dialog, IDC_RATINGS_4) && Enabled(dialog, IDC_RATINGS_5) && !Enabled(dialog, IDOK));
+        Click(dialog, IDC_RATINGS_5);
+        CHECK(WaitUntil([&] { return Enabled(dialog, IDOK); }));
+        Click(dialog, IDOK);
+    }, IDC_ADD_RATED);
+    CHECK(Names(app.window) == L"2 1 3 " && ShownNames(app.window) == L"2 ");
+}
+
+TEST(AllocationFailureInFilterIsRecovered)
+{
+    const Album album(4);
+    Local app;
+    ListFolders(app, album, 4);
+    iv::FolderTiles& tiles = app.window.Tiles();
+    int injected = 0;
+    const auto failing = [&](int after, int command) {
+        g_allocationsUntilFailure = after;
+        SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(command), 0);
+        injected += g_allocationsUntilFailure < 0;
+        g_allocationsUntilFailure = -1;
+    };
+    for (int i = 0; i < 40; ++i) {
+        app.window.SetFilter({});
+        CHECK(app.Until([&] { return ShownNames(app.window) == L"1 2 3 4 "; }));
+        Choose(tiles, {0, 1});
+        Press(app, '0');
+        app.window.SetFilter(Ratings({0}));
+        Choose(tiles, {0, 1});
+        failing(i, IDC_RATE_5); // 評価を付けて隠す途中で止まる
+        CHECK(app.Until([&] {
+            const size_t shown = 4 - app.window.Records().Rated().size();
+            return app.window.Folders().Shown() == shown && static_cast<size_t>(ListView_GetItemCount(tiles.List())) == shown;
+        }));
+        failing(i, IDC_CLEAR_FILTER);
+        CHECK(app.Until([&] { return static_cast<size_t>(ListView_GetItemCount(tiles.List())) == app.window.Folders().Shown(); }));
+        CHECK_EQ(app.window.Folders().Count(), 4u);
+    }
+    CHECK(injected > 20);
+}
+
+TEST(RatingsAreExported)
+{
+    const Album album(3);
+    const TempFolder out;
+    const auto file = out.Path() / L"評価.csv";
+    iv::MainWindow::Options options;
+    std::optional<std::wstring> path;
+    std::atomic<bool> hang = false;
+    std::atomic<int> written = 0;
+    options.pickCsvFile = [&](HWND) { return path; };
+    options.exportFile = [&](const std::wstring& target, std::string_view text, const std::stop_token& stop) {
+        CHECK(WaitUntil([&] { return !hang || stop.stop_requested(); }));
+        const DWORD code = iv::ExportTextFile(target, text, stop);
+        ++written;
+        return code;
+    };
+    Local app(options);
+    ListFolders(app, album, 3);
+    iv::MainWindow& window = app.window;
+    const auto command = [&](int id) { SendMessageW(window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    Choose(window.Tiles(), {1});
+    Press(app, '5');
+    Choose(window.Tiles(), {0});
+    Press(app, '2');
+    window.RemoveFolder(1); // 一覧にないものも含む
+    command(IDC_EXPORT_RATINGS); // 取り消した
+    CHECK(app.Until([&] { return window.Settled(); }));
+    CHECK(written == 0 && NoticeLine(window).empty());
+    path = file.wstring();
+    command(IDC_EXPORT_RATINGS);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"2件の評価を書き出しました"; }));
+    const std::string expected = "\xEF\xBB\xBFパス,評価\r\n" + iv::ToUtf8(album.Path(1)) + ",2\r\n" + iv::ToUtf8(album.Path(2)) + ",5\r\n";
+    CHECK_EQ(FileText(file), expected);
+
+    Choose(window.Tiles(), {0});
+    Press(app, '0');
+    {
+        const iv::UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        command(IDC_EXPORT_RATINGS);
+        CHECK(app.Until([&] { return NoticeLine(window).starts_with(L"評価を書き出せません。"); }));
+    }
+    CHECK_EQ(FileText(file), expected);
+    hang = true; // 保存先が応答しない
+    command(IDC_EXPORT_RATINGS);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"評価を書き出し中" && NoticeButton(window, IDC_CANCEL_LOADING); }));
+    command(IDC_CANCEL_LOADING);
+    CHECK(NoticeLine(window).empty());
+    CHECK(app.Until([&] { return written == 3; }));
+    CHECK_EQ(FileText(file), expected);
+    hang = false;
+    command(IDC_EXPORT_RATINGS);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"1件の評価を書き出しました"; }));
+    CHECK(std::distance(std::filesystem::directory_iterator(out.Path()), std::filesystem::directory_iterator()) == 1);
+}
+
+TEST(FoldersReturnToFirstPage)
+{
+    const TempFolder data;
+    const Album album(4);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    options.viewDelay = std::chrono::milliseconds(0);
+    std::vector<std::pair<size_t, size_t>> asked;
+    bool answer = false;
+    std::function<void()> meanwhile = [] {};
+    options.confirmReset = [&](HWND, size_t count, size_t hidden) {
+        asked.emplace_back(count, hidden);
+        meanwhile();
+        return answer;
+    };
+    Local app(options);
+    iv::MainWindow& window = app.window;
+    ListFolders(app, album, 4);
+    const auto command = [&](int id) { SendMessageW(window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    const auto position = [&](int number) { return window.Folders().At(*window.Folders().Find(iv::ToUtf8(album.Path(number)))).lastViewed; };
+    const auto representative = [&](int number) { return window.Folders().Representative(*window.Folders().Find(iv::ToUtf8(album.Path(number)))); };
+    const auto view = [&] { // どのフォルダーも、2ページ目まで見る
+        for (int i = 0; i < 4; ++i) {
+            Choose(window.Tiles(), {i});
+            Press(app, VK_RETURN);
+            CHECK(app.Until([&] { return window.State().CurrentScreen() == iv::Screen::Page; }));
+            Press(app, VK_HOME);
+            Press(app, VK_RIGHT);
+            CHECK(app.Until([&] { return app.Shows("2.jpg") && ViewedAt(window, iv::ToWide(window.State().Folder())) != 0; }));
+            window.ShowList();
+        }
+    };
+    CHECK(app.Until([&] { return FileText(data.Path() / L"folders.txt").find("\\\\4") != std::string::npos; })); // 前の記録を読み終えた
+    view();
+    CHECK(position(1) == "2.jpg" && representative(4) == 1);
+    Choose(window.Tiles(), {0, 2});
+    command(IDC_RESET_TILES); // 選んだものは、尋ねずに戻す
+    CHECK(asked.empty() && position(1).empty() && position(3).empty() && position(2) == "2.jpg" && representative(1) == 0 && representative(2) == 1);
+    const uint64_t viewed = ViewedAt(window, album.Path(1));
+    CHECK(viewed != 0 && window.Tiles().SelectedAll() == Indices({0, 2}));
+
+    Choose(window.Tiles(), {1});
+    Press(app, '5');
+    window.SetFilter(Ratings({5}));
+    command(IDC_RESET_ALL);
+    CHECK((asked.back() == std::pair<size_t, size_t>(4, 3)) && position(2) == "2.jpg"); // 取り消したら、何も変わらない
+    answer = true;
+    meanwhile = [&] { window.RemoveFolder(0); }; // 尋ねている間に減っても、残りを戻す
+    command(IDC_RESET_ALL);
+    CHECK(window.Folders().Count() == 3 && position(4).empty() && representative(4) == 0); // 隠れているものも戻す
+    window.SetFilter({});
+    CHECK(app.Until([&] { return window.Settled() && window.FindThumbnail(2) != nullptr; }));
+    CHECK(app.Until([&] { return FileText(data.Path() / L"folders.txt").find("2.jpg") == std::string::npos; }));
+    Choose(window.Tiles(), {2});
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+}
+
+TEST(ResetIsConfirmedOnScreen)
+{
+    const Album album(3);
+    Local app;
+    ListFolders(app, album, 3);
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const auto position = [&] { return app.window.Folders().At(0).lastViewed; };
+    app.window.ShowList();
+    CHECK_EQ(position(), "1.jpg");
+    const auto answer = [&](WPARAM button) {
+        UseDialog(app.window, [&](HWND dialog) { PostMessageW(dialog, TDM_CLICK_BUTTON, button, 0); }, IDC_RESET_ALL);
+    };
+    answer(IDCANCEL);
+    CHECK_EQ(position(), "1.jpg");
+    answer(IDOK);
+    CHECK(position().empty());
+}
+
+namespace {
+
+// 確かめ方と消し方は本物のまま、利用者のごみ箱には入れない
+iv::DeletionPlan PlanWithoutRecycling(const std::wstring& folder, const std::vector<iv::FileMark>& marks, const std::stop_token& stop)
+{
+    iv::DeletionPlan plan = iv::PlanDeletion(folder, marks, stop);
+    plan.method = iv::DeleteMethod::Permanent;
+    return plan;
+}
+
+size_t MarkCount(const iv::MainWindow& window, const std::wstring& path) { return window.Records().Marks(iv::PathKey(iv::ToUtf8(path))).size(); }
+
+// 表示中のフォルダーの page を開き、印を付ける
+void MarkPage(Local& app, size_t page)
+{
+    for (const WPARAM key : {VK_HOME, VK_RIGHT})
+        for (size_t i = 0; i < (key == VK_HOME ? 1 : page); ++i) Press(app, key);
+    const std::string name = std::to_string(page + 1) + ".jpg";
+    CHECK(app.Until([&] { return app.Shows(name); }));
+    Press(app, VK_DELETE);
+    if (page + 1 < app.window.State().Position().Count()) { // 次の画像へ進むので、戻って確かめる
+        CHECK_EQ(app.window.State().Position().Index(), page + 1);
+        Press(app, VK_LEFT);
+        CHECK(app.Until([&] { return app.Shows(name); }));
+    }
+    CHECK(ViewLine(app.window) == iv::ToWide(name) + L" (削除の印)");
+}
+
+void DeleteMarked(Local& app) { SendMessageW(app.window.Handle(), WM_COMMAND, IDC_DELETE_MARKED, 0); }
+
+bool Exists(const Album& album, int folder, int page) { return std::filesystem::exists(std::filesystem::path(album.Path(folder)) / (std::to_wstring(page) + L".jpg")); }
+
+} // namespace
+
+TEST(MarksAreShownAndSaved)
+{
+    const TempFolder data;
+    const Album album(2);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    {
+        Local app(options);
+        ListFolders(app, album, 2);
+        app.window.OpenFolder(album.Path(2));
+        CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+        CHECK(app.Until([&] { // 前の記録を読み終えるまでは、付けない
+            Press(app, VK_DELETE);
+            return MarkCount(app.window, album.Path(2)) == 1;
+        }));
+        CHECK(app.Until([&] { return app.Shows("2.jpg"); })); // 印を付けると、次の画像へ進む
+        CHECK(ViewLine(app.window) == L"2.jpg");
+        Press(app, VK_LEFT);
+        CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+        CHECK(ViewLine(app.window) == L"1.jpg (削除の印)");
+        MarkPage(app, 1);
+        Press(app, VK_DELETE); // もう一度押すと外れ、同じ画像に留まる
+        CHECK(ViewLine(app.window) == L"2.jpg" && app.Shows("2.jpg") && MarkCount(app.window, album.Path(2)) == 1);
+        MarkPage(app, 2);
+        app.window.ShowList();
+        CHECK(TileText(app.window, 1).find(L"2 (削除の印 2)") == 0 && TileText(app.window, 0).find(L"削除の印") == std::wstring::npos);
+        CHECK(app.Until([&] { return FileText(data.Path() / L"records.txt").find(",3.jpg") != std::string::npos; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 閉じるときに、最後の位置を保存する
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.window.Settled(); }));
+    CHECK(TileText(app.window, 1).find(L"2 (削除の印 2)") == 0);
+    app.window.OpenFolder(album.Path(2));
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
+    CHECK(ViewLine(app.window) == L"3.jpg (削除の印)");
+    CHECK(Exists(album, 2, 1) && Exists(album, 2, 3)); // 印を付けるだけでは、消えない
+
+    // ほかのアプリで消した画像の印は、読み直したときに外す
+    std::filesystem::remove(std::filesystem::path(album.Path(2)) / L"1.jpg");
+    app.window.Reload();
+    CHECK(app.Until([&] { return MarkCount(app.window, album.Path(2)) == 1; }));
+}
+
+TEST(MarkedImagesAreDeletedAfterConfirmation)
+{
+    const Album album(3); // 3番目は5枚
+    iv::MainWindow::Options options;
+    std::vector<iv::DeletionSummary> asked;
+    bool agree = false;
+    options.planDeletion = PlanWithoutRecycling;
+    options.confirmDelete = [&](HWND, const iv::DeletionSummary& summary) {
+        asked.push_back(summary);
+        return agree;
+    };
+    Local app(options);
+    app.window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled(); }));
+    DeleteMarked(app); // 印がなければ、何も尋ねない
+    MarkPage(app, 1);
+    MarkPage(app, 4);
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return asked.size() == 1; }));
+    const uint64_t bytes = std::filesystem::file_size(std::filesystem::path(album.Path(3)) / L"2.jpg") + std::filesystem::file_size(std::filesystem::path(album.Path(3)) / L"5.jpg");
+    CHECK(asked[0] == (iv::DeletionSummary{0, 2, bytes}));
+    CHECK(MarkCount(app.window, album.Path(3)) == 2 && Exists(album, 3, 2) && Exists(album, 3, 5) && NoticeLine(app.window).empty()); // 断れば、何も変えない
+
+    agree = true;
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return app.Shows("4.jpg"); })); // 末尾を消したので、前のページへ移る
+    CHECK(NoticeLine(app.window) == L"2件の画像を削除しました");
+    CHECK(ViewLine(app.window) == L"4.jpg" && app.window.State().Position().Count() == 3 && MarkCount(app.window, album.Path(3)) == 0);
+    for (int page = 1; page <= 5; ++page) CHECK_EQ(Exists(album, 3, page), page != 2 && page != 5);
+
+    MarkPage(app, 0);
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return app.Shows("3.jpg"); })); // 昇順で次のページへ移る
+    CHECK_EQ(asked.size(), 3u);
+}
+
+TEST(MarkedImagesOfTilesAreDeletedTogether)
+{
+    const Album album(4); // 3、4、5、3枚
+    iv::MainWindow::Options options;
+    std::vector<iv::DeletionSummary> asked;
+    options.planDeletion = PlanWithoutRecycling;
+    options.confirmDelete = [&](HWND, const iv::DeletionSummary& summary) {
+        asked.push_back(summary);
+        std::ofstream(std::filesystem::path(album.Path(2)) / L"3.jpg", std::ios::app) << "x"; // 確認画面を出している間に変わった
+        return true;
+    };
+    Local app(options);
+    ListFolders(app, album, 4);
+    const auto mark = [&](int folder, std::initializer_list<size_t> pages) {
+        app.window.OpenFolder(album.Path(folder));
+        CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page; }));
+        for (const size_t page : pages) MarkPage(app, page);
+    };
+    mark(1, {0, 1, 2});
+    mark(2, {0, 1, 2});
+    mark(4, {0});
+    std::ofstream(std::filesystem::path(album.Path(2)) / L"1.jpg", std::ios::app) << "x";
+    app.window.ShowList();
+    Choose(app.window.Tiles(), {0, 1, 2});
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return NoticeLine(app.window).find(L"4件の画像を削除しました") == 0; }));
+    CHECK(NoticeLine(app.window) == L"4件の画像を削除しました。印を付けた後に変わった2件は、削除せずに印を外しました");
+    CHECK(asked.size() == 1 && asked[0].permanent == 5 && asked[0].changed == 1 && asked[0].unreachable == 0);
+    CHECK(app.window.Folders().At(0).error == iv::LoadError::NoImages && app.window.Folders().Count() == 4); // 空になっても、一覧とフォルダーは残る
+    CHECK(std::filesystem::is_directory(album.Path(1)) && !Exists(album, 1, 1));
+    CHECK(Exists(album, 2, 1) && !Exists(album, 2, 2) && Exists(album, 2, 3) && Exists(album, 2, 4) && app.window.Folders().At(1).pages->size() == 3);
+    CHECK(MarkCount(app.window, album.Path(1)) == 0 && MarkCount(app.window, album.Path(2)) == 0);
+    CHECK(MarkCount(app.window, album.Path(4)) == 1 && Exists(album, 4, 1)); // 選んでいないフォルダーは、そのまま
+}
+
+TEST(NothingIsDeletedWhileUnreachable)
+{
+    const Album album(1);
+    iv::MainWindow::Options options;
+    options.planDeletion = [](const std::wstring&, const std::vector<iv::FileMark>&, const std::stop_token&) {
+        iv::DeletionPlan plan;
+        plan.error = iv::LoadError::Unreachable;
+        return plan;
+    };
+    options.confirmDelete = [](HWND, const iv::DeletionSummary&) { return CHECK(false); };
+    options.deleteFiles = [](const std::wstring&, const std::vector<iv::FileMark>&, iv::DeleteMethod, const std::function<void()>&, const std::stop_token&) {
+        CHECK(false);
+        return iv::DeletionResult{};
+    };
+    Local app(options);
+    app.window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    MarkPage(app, 0);
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"1件のフォルダーは確認できず、削除していません(保存場所に接続不可)"; }));
+    CHECK(MarkCount(app.window, album.Path(1)) == 1 && Exists(album, 1, 1) && app.Shows("1.jpg"));
+}
+
+TEST(DeletionShowsProgressAndStops)
+{
+    const Album album(3);
+    iv::MainWindow::Options options;
+    std::atomic<bool> planning = true;
+    options.planDeletion = [&](const std::wstring& folder, const std::vector<iv::FileMark>& marks, const std::stop_token& stop) {
+        while (planning && !stop.stop_requested()) std::this_thread::yield();
+        return PlanWithoutRecycling(folder, marks, stop);
+    };
+    options.confirmDelete = [](HWND, const iv::DeletionSummary&) { return true; };
+    options.deleteFiles = [](const std::wstring& folder, const std::vector<iv::FileMark>& targets, iv::DeleteMethod method, const std::function<void()>& advanced, const std::stop_token& stop) {
+        iv::DeletionResult result = iv::DeleteFiles(folder, {targets[0]}, method, advanced, stop);
+        while (!stop.stop_requested()) std::this_thread::yield(); // 2件目で、保存場所が応答しない
+        result.stopped = true;
+        return result;
+    };
+    Local app(options);
+    app.window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled(); }));
+    for (const size_t page : {0, 1, 2}) MarkPage(app, page);
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"削除する画像を確認中" && NoticeButton(app.window, IDC_CANCEL_LOADING); }));
+    SendMessageW(NoticeButton(app.window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0); // 確認の途中なら、すぐにやめる
+    CHECK(NoticeLine(app.window).empty() && MarkCount(app.window, album.Path(3)) == 3);
+    planning = false;
+    DeleteMarked(app);
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"画像を削除中(1/3)" && NoticeButton(app.window, IDC_CANCEL_LOADING); }));
+    Press(app, VK_DELETE); // 消している間は、印を変えない
+    CHECK_EQ(MarkCount(app.window, album.Path(3)), 3u);
+    Press(app, VK_LEFT); // 閲覧は続けられる
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    const auto begin = std::chrono::steady_clock::now();
+    SendMessageW(NoticeButton(app.window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"1件の画像を削除しました。途中で中止しました"; }));
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(1));
+    CHECK(MarkCount(app.window, album.Path(3)) == 2 && !Exists(album, 3, 1) && Exists(album, 3, 2) && app.Shows("2.jpg") && app.window.State().Position().Count() == 4);
+}
+
+TEST(UnseenPageIsNotMarked)
+{
+    const Nas nas(1);
+    nas.state->pageError = iv::LoadError::BadImage;
+    Local app(nas.Options());
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return HasError(app.window, iv::LoadError::BadImage); }));
+    Press(app, VK_DELETE); // 壊れた画像にも付けられる
+    CHECK_EQ(app.window.Records().All().size(), 1u);
+    const auto marks = [&] { return app.window.Records().All()[0].marks.size(); };
+    CHECK_EQ(marks(), 1u);
+    PostMessageW(app.window.View().Handle(), WM_KEYDOWN, VK_RIGHT, 1); // 続けて押す。次の画像は、まだ表示していない
+    PostMessageW(app.window.View().Handle(), WM_KEYDOWN, VK_DELETE, 1);
+    MSG message;
+    bool loading = false;
+    for (int i = 0; i < 2 && GetMessageW(&message, app.window.View().Handle(), WM_KEYDOWN, WM_KEYDOWN) > 0; ++i) {
+        loading = app.window.State().CurrentScreen() == iv::Screen::Loading;
+        app.window.PreTranslate(message);
+    }
+    CHECK(!loading || marks() == 1);
 }

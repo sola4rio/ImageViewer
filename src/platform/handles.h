@@ -45,7 +45,7 @@ public:
 
     Unique() = default;
     explicit Unique(Type value) : value_(value) {}
-    Unique(Unique&& other) noexcept : value_(std::exchange(other.value_, Type{})) {}
+    Unique(Unique&& other) noexcept : value_(other.Release()) {}
     Unique& operator=(Unique&& other) noexcept
     {
         if (this != &other) Reset(std::exchange(other.value_, Type{}));
@@ -53,6 +53,8 @@ public:
     }
     ~Unique() { Reset(); }
 
+    // 解放を呼び出し側に任せる
+    [[nodiscard]] Type Release() { return std::exchange(value_, Type{}); }
     Type Get() const { return value_; }
     explicit operator bool() const { return Traits::Valid(value_); }
     void Reset(Type value = Type{})

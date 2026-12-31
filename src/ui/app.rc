@@ -117,6 +117,90 @@ BEGIN
     IDS_REMOVE_CONFIRM "{0}件のフォルダーを一覧から外しますか?"
     IDS_REMOVE_CONFIRM_DETAIL "元のフォルダーと画像、履歴、複製は消しません。"
     IDS_REMOVE_CONFIRM_REMOVE "一覧から外す"
+    IDS_MENU_PREVIOUS "前のページ(&P)\t←"
+    IDS_MENU_NEXT "次のページ(&N)\t→"
+    IDS_MENU_FIRST "先頭のページ(&H)\tHome"
+    IDS_MENU_LAST "末尾のページ(&E)\tEnd"
+    IDS_MENU_PREVIOUS_FOLDER "前のフォルダー(&U)\t↑"
+    IDS_MENU_NEXT_FOLDER "次のフォルダー(&D)\t↓"
+    IDS_MENU_ZOOM_IN "拡大(&I)\tCtrl+ホイール"
+    IDS_MENU_ZOOM_OUT "縮小(&O)\tCtrl+ホイール"
+    IDS_MENU_RELOAD "再読み込み(&R)\tF5"
+    IDS_MENU_FULLSCREEN "全画面(&F)\tF11"
+    IDS_MENU_EXIT_FULLSCREEN "全画面を解除(&F)\tF11"
+    IDS_MENU_LIST "一覧に戻る(&L)\tEsc"
+    IDS_MENU_SETTINGS "設定(&S)...\tCtrl+,"
+    IDS_MENU_OPEN_TILE "開く(&O)\tEnter"
+    IDS_MENU_REMOVE_TILES "一覧から外す(&D)\tDelete"
+    IDS_MENU_OPEN "フォルダーを開く(&O)..."
+    IDS_MENU_ORDER "並べ替え(&B)"
+    IDS_MENU_RELOAD_ALL "すべて再読み込み(&R)\tCtrl+F5"
+    IDS_MENU_STRETCH "小さい画像を引き伸ばす(&Z)"
+    IDS_STAR "★"
+    IDS_RATED "評価{0}"
+    IDS_MENU_RATE "評価(&A)"
+    IDS_MENU_RATE_NONE "なし\t&0"
+    IDS_MENU_RATE_1 "★\t&1"
+    IDS_MENU_RATE_2 "★★\t&2"
+    IDS_MENU_RATE_3 "★★★\t&3"
+    IDS_MENU_RATE_4 "★★★★\t&4"
+    IDS_MENU_RATE_5 "★★★★★\t&5"
+    IDS_MENU_FILTER "絞り込み(&T)..."
+    IDS_MENU_ADD_RATED "評価から追加(&A)..."
+    IDS_FILTERED "評価で絞り込み中: {0}"
+    IDS_NO_MATCH "当てはまるフォルダーがありません"
+    IDS_FILTER_LOCKED "並べ替えは、並び順が「手動」で、絞り込んでいないときに使えます"
+    IDS_CLEAR_FILTER "絞り込みを解除"
+    IDS_RATING_SHORT "★{0}"
+    IDS_RATING_NONE "なし"
+    IDS_FILTER_TITLE "絞り込み"
+    IDS_FILTER_LABEL "一覧に表示する評価を選んでください。1つも選ばなければ、すべて表示します。"
+    IDS_ADD_RATED_TITLE "評価から追加"
+    IDS_ADD_RATED_LABEL "選んだ評価のフォルダーのうち、一覧にないものをすべて追加します。"
+    IDS_RATING_CHOICE "{0}(&{1}) {2}件"
+    IDS_ADD_RATED_ADD "追加"
+    IDS_RATED_TITLE "{0} {1}"
+    IDS_MENU_EXPORT "評価をCSVに出力(&E)..."
+    IDS_EXPORT_TYPE "CSV ファイル"
+    IDS_EXPORT_NAME "フォルダーの評価.csv"
+    IDS_EXPORTING "評価を書き出し中"
+    IDS_EXPORTED "{0}件の評価を書き出しました"
+    IDS_EXPORT_FAILED "評価を書き出せません。ファイルをほかのアプリで開いていないか、保存先に書き込めるかを確認してください"
+    IDS_SAVE_DIALOG_FAILED "保存先の選択画面を開けませんでした"
+    IDS_MENU_RESET "最初のページに戻す(&H)"
+    IDS_MENU_RESET_ALL "すべて最初のページに戻す(&H)..."
+    IDS_RESET_CONFIRM "{0}件のフォルダーを、すべて最初のページに戻しますか?"
+    IDS_RESET_CONFIRM_DETAIL "最後に見た位置を消します。元に戻せません。\n画像と最終閲覧日は変わりません。"
+    IDS_RESET_CONFIRM_HIDDEN "{0}\n絞り込みで隠れている{1}件も含みます。"
+    IDS_RESET_CONFIRM_RESET "最初のページに戻す"
+    IDS_MENU_MARK "削除の印(&M)\tDelete"
+    IDS_MENU_DELETE_MARKED "印を付けた画像を削除(&X)..."
+    IDS_MARKED "削除の印"
+    IDS_MARK_COUNT "削除の印 {0}"
+    IDS_DELETE_CHECKING "削除する画像を確認中"
+    IDS_DELETING "画像を削除中({0}/{1})"
+    IDS_DELETE_STOPPING "削除を中止しています"
+    IDS_DELETED "{0}件の画像を削除しました"
+    IDS_DELETE_CHANGED "印を付けた後に変わった{0}件は、削除せずに印を外しました"
+    IDS_DELETE_FAILED "{0}件は削除できませんでした"
+    IDS_DELETE_UNREACHABLE "{0}件のフォルダーは確認できず、削除していません"
+    IDS_DELETE_STOPPED "途中で中止しました"
+    IDS_DELETE_NONE "削除する画像がありません"
+    IDS_DELETE_ABORTED "削除を続けられませんでした。もう一度お試しください"
+    IDS_MARK_LINK "リンクには削除の印を付けられません"
+    IDS_DELETE_CONFIRM "{0}件の画像を削除しますか?(合計 {1})"
+    IDS_DELETE_CONFIRM_RECYCLE "ごみ箱へ移します。"
+    IDS_DELETE_CONFIRM_PERMANENT "ごみ箱を使えない場所のため、完全に削除します。元に戻せません。"
+    IDS_DELETE_CONFIRM_MIXED "{0}件はごみ箱へ移します。\n{1}件はごみ箱を使えない場所にあるため、完全に削除します。元に戻せません。"
+    IDS_DELETE_CONFIRM_CLOUD "クラウドと同期しているフォルダーでは、ほかの機器からも消えます。"
+    IDS_DELETE_CONFIRM_CHANGED "印を付けた後に変わった{0}件は、削除せずに印を外します。"
+    IDS_DELETE_CONFIRM_UNREACHABLE "{0}件のフォルダーは確認できないため、削除しません。"
+    IDS_DELETE_CONFIRM_DELETE "削除"
+    IDS_REASON_IN_USE "ほかのアプリが使用中"
+    IDS_REASON_ACCESS_DENIED "権限なし"
+    IDS_REASON_UNREACHABLE "保存場所に接続不可"
+    IDS_REASON_NOT_RECYCLED "ごみ箱へ移動不可"
+    IDS_WITH_REASON "{0}({1})"
     IDS_COPY_USAGE "使用量 {0}({1} ファイル)"
     IDS_COPY_COUNTING "使用量を確認中"
     IDS_CLEAR_COPIES "複製をすべて削除(&L)..."
@@ -184,6 +268,22 @@ BEGIN
     PUSHBUTTON "", IDC_HISTORY_CLEAR, 202, 236, 72, 15, BS_NOTIFY
     PUSHBUTTON "", IDCANCEL, 376, 236, 56, 15, BS_NOTIFY
 END
+
+IDD_RATINGS DIALOGEX 0, 0, 212, 148
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+FONT 9, "Yu Gothic UI", 400, 0, 128
+BEGIN
+    LTEXT "", IDC_RATINGS_LABEL, 8, 8, 196, 20, SS_NOPREFIX
+    AUTOCHECKBOX "", IDC_RATINGS_5, 16, 34, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_4, 16, 48, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_3, 16, 62, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_2, 16, 76, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_1, 16, 90, 180, 11, BS_NOTIFY | WS_TABSTOP
+    AUTOCHECKBOX "", IDC_RATINGS_NONE, 16, 104, 180, 11, BS_NOTIFY | WS_TABSTOP
+    DEFPUSHBUTTON "", IDOK, 84, 126, 56, 15, BS_NOTIFY
+    PUSHBUTTON "", IDCANCEL, 148, 126, 56, 15, BS_NOTIFY
+END
+
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION IV_VERSION_NUMBERS
 PRODUCTVERSION IV_VERSION_NUMBERS
