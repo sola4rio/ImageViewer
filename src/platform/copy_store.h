@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace iv {
@@ -25,6 +26,7 @@ public:
         bool waitForSettings = false; // 最初の Configure まで、何も読み書きしない
         uint64_t capacity = 50ull << 30;
         std::chrono::seconds keep = std::chrono::hours(24 * 14);
+        int keepRating = 0; // 評価がこれ以上なら、keep を過ぎても残す。0 なら残さない
         bool shrink = false; // shrinkSize に収まる大きさへ縮小する
         Size shrinkSize{1920, 1080};
         uint64_t lowSpace = 5ull << 30, enoughSpace = 6ull << 30;
@@ -46,6 +48,7 @@ public:
         bool shrink = false;
         std::vector<std::wstring> oldFolders;
         Size shrinkSize{1920, 1080};
+        int keepRating = 0;
     };
     // 複製の使用量と、全削除の様子
     struct Storage {
@@ -86,6 +89,10 @@ public:
     void Touch(const std::string& path);
     // 開いたまま見続けている。日時だけを新しくし、全削除の後の複製は再開しない
     void KeepViewing(const std::string& path);
+
+    // 変わった評価を伝える。フォルダーは PathKey の形。次に消すときから、順番に使う。
+    // waitForSettings なら、最初の Configure より前に、保存していた評価を渡す
+    void SetRatings(const std::vector<std::pair<std::string, int>>& ratings);
 
     Status State() const; // 新しい複製を作らない設定なら Ok
     uint64_t Bytes() const;

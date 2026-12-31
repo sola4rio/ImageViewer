@@ -704,7 +704,7 @@ void MainWindow::UseSettings()
     const Range range = MemoryMbRange(GetMemoryStatus().installed);
     budget_.SetLimit(settings_.memoryMb ? std::clamp(settings_.memoryMb, range.min, range.max) << 20 : defaultMemory_);
     if (!copies_) return;
-    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}, ShrinkArea(settings_)};
+    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}, ShrinkArea(settings_), settings_.keepRating};
     for (const std::string& folder : settings_.oldFolders) copies.oldFolders.push_back(ToWide(folder));
     copies_->Configure(std::move(copies));
 }
@@ -1857,7 +1857,12 @@ void MainWindow::Rate(int rating)
     const bool changed = records_.Rating(library_.At(indices.front()).key) != rating;
     recordsChanged_ = true;
     SaveSoon(); // 途中で止まっても、付けた分は保存する
-    for (const size_t index : indices) records_.SetRating(library_.At(index).path, rating);
+    std::vector<std::pair<std::string, int>> ratings;
+    for (const size_t index : indices) {
+        records_.SetRating(library_.At(index).path, rating);
+        ratings.emplace_back(library_.At(index).key, rating);
+    }
+    if (copies_) copies_->SetRatings(ratings);
     if (!listMode_) {
         UpdateTitle();
         if (changed) { // 全画面では、タイトルが見えない
@@ -2304,6 +2309,12 @@ std::wstring MainWindow::TileTip(size_t index) const
 
 void MainWindow::OnStateLoaded()
 {
+    if (std::optional<std::vector<FolderRecord>> records = store_ ? store_->TakeRecords() : std::nullopt) {
+        records_.Merge(std::move(*records));
+        std::vector<std::pair<std::string, int>> ratings;
+        for (const FolderRecord& record : records_.Rated()) ratings.emplace_back(PathKey(record.path), record.rating);
+        if (copies_) copies_->SetRatings(ratings); // 設定を渡すと複製を消し始めるので、その前に伝える
+    }
     if (std::optional<Settings> settings = store_ ? store_->TakeSettings() : std::nullopt) {
         settings_ = std::move(*settings);
         LogEvent("settings: " + OneLine(FormatSettings(settings_)));
@@ -2311,7 +2322,6 @@ void MainWindow::OnStateLoaded()
     }
     const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
     if (!saved) return;
-    if (std::optional<std::vector<FolderRecord>> records = store_->TakeRecords()) records_.Merge(std::move(*records));
     if (!listMode_) {
         view_->SetStretch(Stretched());
         UpdateTitle();
