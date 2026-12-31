@@ -4342,6 +4342,7 @@ TEST(PdfIsShownFromCopyWhileDisconnected)
     options.stateFolder = data.Path().wstring();
     options.copies.folder = (data.Path() / L"copies").wstring();
     options.copies.freeSpace = [](const std::wstring&) { return std::optional<uint64_t>(100ull << 30); };
+    options.copies.roomTimeout = std::chrono::seconds(20);
     options.readFolder = [connected](const std::wstring& path, const std::stop_token& stop) {
         if (!*connected) throw iv::LoadFailure(iv::LoadError::Unreachable, "test");
         auto pages = iv::ReadFolder(path, stop);

@@ -1043,6 +1043,13 @@ struct CopyStore::Shared {
         return bytes;
     }
 
+    // PDF の表示が待つもの。PDF のあるフォルダーは、一覧の記録を終えないと、書く場所を用意できない
+    static bool IsUrgent(const Task& task)
+    {
+        return task.kind == Task::Kind::Reserve || task.kind == Task::Kind::Finish ||
+               (task.kind == Task::Kind::Listing && std::ranges::any_of(*task.pages, [](const PageInfo& page) { return page.pdfPage != 0; }));
+    }
+
     void Execute(Task& task)
     {
         Folder& folder = *task.folder;
@@ -1112,7 +1119,7 @@ struct CopyStore::Shared {
                 Task task = std::move(tasks.front());
                 tasks.pop_front();
                 busy = true;
-                const bool hurry = queuedBytes > kHurryBytes || task.kind == Task::Kind::Reserve || task.kind == Task::Kind::Finish;
+                const bool hurry = queuedBytes > kHurryBytes || IsUrgent(task);
                 lock.unlock();
                 background.Set(!hurry);
                 Guard([&] { Execute(task); });

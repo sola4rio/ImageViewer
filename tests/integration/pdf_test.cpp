@@ -87,6 +87,7 @@ struct Copied {
         source.Write(L"a.pdf", data);
         options.folder = copies.Path().wstring();
         options.cleanupDelay = std::chrono::hours(1);
+        options.roomTimeout = std::chrono::seconds(20); // 遅いPCでも、待つのをやめてメモリに読まないように
     }
     std::string Path() const { return ToUtf8(source.Path().wstring()); }
     Preloader::Functions Functions(const CopyStore& store) const
@@ -355,6 +356,28 @@ TEST(PdfCopyIsDiscardedWhenNoLongerWanted)
         CHECK(store.Count() == 0 && WaitUntil([&] { return c.Files().empty(); }));
         if (reason == 0) CHECK(std::filesystem::is_empty(c.copies.Path())); // 記録とフォルダーも消えた
     }
+}
+
+// 書く場所の用意が遅ければ、待たずにメモリに読む。遅れて用意できた分は残さない
+TEST(SlowCopyFolderDoesNotDelayPdf)
+{
+    Copied c;
+    std::atomic<bool> stuck = true;
+    c.options.roomTimeout = std::chrono::milliseconds(50);
+    c.options.freeSpace = [&stuck](const std::wstring&) {
+        WaitUntil([&] { return !stuck; });
+        return std::optional<uint64_t>(100ull << 30);
+    };
+    CopyStore store(c.options, kIgnore);
+    store.SetListing(c.Path(), c.pages, true);
+    Preloader p(kIgnore, c.Functions(store));
+    CHECK(c.Show(p));
+    CHECK_EQ(c.reads->load(), 1);
+    stuck = false;
+    CHECK(Settled(store) && store.Count() == 0 && c.Files().empty());
+    std::atomic<uint64_t> done = 0;
+    CHECK(WaitUntil([&] { return c.Functions(store).copyPdf(c.source.Path().wstring(), (*c.pages)[0], {}, done).has_value(); })); // 次に読んだときに複製する
+    CHECK(Settled(store) && store.Count() == 1);
 }
 
 TEST(InterruptedPdfCopyLeavesNothing)
