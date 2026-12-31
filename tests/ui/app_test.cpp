@@ -163,6 +163,7 @@ TEST(FullscreenCoversTaskbar)
         CHECK_EQ(app.Close(), 0);
     }
 }
+
 TEST(FailuresAreShownAndRecoverable)
 {
     const TempFolder folder, empty;
@@ -224,6 +225,24 @@ TEST(PreloadedPagesNeverShowLoading)
     }
     CHECK_EQ(app.texts, 0);
     CHECK(app.window.Preload().PeakBytes() <= app.window.MemoryLimit());
+}
+
+TEST(TaskbarIsToldAboutFullscreen)
+{
+    std::vector<bool> told;
+    iv::MainWindow::Options options;
+    options.markFullscreen = [&told](HWND, bool fullscreen) { told.push_back(fullscreen); };
+    Local app(options);
+    const HWND window = app.window.Handle();
+    const UINT created = RegisterWindowMessageW(L"TaskbarCreated");
+    SendMessageW(window, created, 0, 0);
+    CHECK(told.empty()); // 全画面でなければ、伝えることがない
+    SendMessageW(window, WM_COMMAND, IDC_FULLSCREEN, 0);
+    CHECK(told == std::vector{true});
+    SendMessageW(window, created, 0, 0); // タスクバーが作り直されたら、伝え直す
+    CHECK(told == (std::vector{true, true}));
+    SendMessageW(window, WM_COMMAND, IDC_FULLSCREEN, 0);
+    CHECK(told == (std::vector{true, true, false}));
 }
 
 TEST(ZoomShowsDetailAndResets)
