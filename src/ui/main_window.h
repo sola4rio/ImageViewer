@@ -52,6 +52,8 @@ public:
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
         CopyStore::Options copies; // folder が空なら複製しない
         std::function<std::vector<Size>()> monitorSizes = MonitorSizes;
+        std::function<std::vector<std::wstring>(HWND, const std::wstring&)> pickFolders = PickFolders;
+        std::function<bool(const std::wstring&)> folderExists = FolderExists; // ワーカーから呼ぶ
         std::function<bool(HWND)> confirmExit; // 保存できないまま終了するか。空なら確認画面を出す
         std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings = EditSettings;
         std::chrono::milliseconds viewDelay = std::chrono::seconds(1); // 画像を表示してから、「見た」と数えるまで
@@ -146,6 +148,9 @@ private:
     void OnThumbnails();
     void OnDpiChanged(const RECT& suggested);
     void ChooseFolder();
+    void FinishStartCheck(bool timedOut);
+    void PickAndOpen(const std::wstring& start);
+    void OpenTogether(std::vector<std::wstring> paths);
 
     void OnPreloaded();
     void WatchMemory();
@@ -281,6 +286,10 @@ private:
     uint64_t defaultMemory_ = 0;
     std::wstring defaultCopyFolder_; // 複製しないときは空
     std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
+    std::function<std::vector<std::wstring>(HWND, const std::wstring&)> pickFolders_;
+    std::function<bool(const std::wstring&)> folderExists_;
+    struct StartCheck;
+    std::shared_ptr<StartCheck> startCheck_; // 選択画面を開く場所を確かめている間だけ
     std::function<bool(HWND)> confirmExit_;
     std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory_;
     std::function<bool(HWND, size_t)> confirmClear_, confirmRemove_;

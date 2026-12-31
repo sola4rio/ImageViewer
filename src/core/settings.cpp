@@ -80,6 +80,7 @@ std::string FormatSettings(const Settings& settings)
     AppendLine(out, "order", settings.order == FolderOrder::Newest ? "newest" : settings.order == FolderOrder::Oldest ? "oldest" : "manual");
     AppendLine(out, "history-days", std::to_string(settings.historyDays));
     if (settings.shrinkSize.width) out += "shrink-size\t" + std::to_string(settings.shrinkSize.width) + '\t' + std::to_string(settings.shrinkSize.height) + '\n';
+    if (!settings.openFolder.empty()) AppendLine(out, "open-folder", settings.openFolder);
     out += "end\n";
     return out;
 }
@@ -125,6 +126,7 @@ ParsedSettings ParseSettings(std::string_view text)
         else if (TakePrefix(*line, "order\t")) settings.order = *line == "newest" ? FolderOrder::Newest : *line == "oldest" ? FolderOrder::Oldest : FolderOrder::Manual;
         else if (TakePrefix(*line, "history-days\t")) settings.historyDays = std::clamp(number(*line), kHistoryDaysRange.min, kHistoryDaysRange.max);
         else if (TakePrefix(*line, "old-folder\t")) settings.oldFolders.push_back(string(*line));
+        else if (TakePrefix(*line, "open-folder\t")) settings.openFolder = string(*line);
     }
     return {};
 }
@@ -133,6 +135,18 @@ bool FoldersOverlap(std::string_view a, std::string_view b)
 {
     if (a.size() > b.size()) std::swap(a, b);
     return !a.empty() && b.starts_with(a) && (a.size() == b.size() || a.ends_with('\\') || b[a.size()] == '\\');
+}
+
+std::string NextOpenFolder(std::string_view picked)
+{
+    while (picked.ends_with('\\')) picked.remove_suffix(1);
+    const size_t last = picked.rfind('\\');
+    if (picked.starts_with("\\\\")) { // \\サーバー\共有 より上には、開ける場所がない
+        const size_t share = picked.find('\\', 2);
+        return std::string(share == std::string_view::npos || share == last ? picked : picked.substr(0, last));
+    }
+    const std::string_view parent = last == std::string_view::npos ? picked : picked.substr(0, last);
+    return parent.ends_with(':') ? std::string(parent) + '\\' : std::string(parent); // C: だけでは、別の場所を指す
 }
 
 } // namespace iv

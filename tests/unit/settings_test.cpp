@@ -15,6 +15,27 @@ TEST(SettingsAreRestored)
     CHECK(parsed.status == StateStatus::Ok && parsed.settings == changed);
 }
 
+TEST(NextOpenFolderIsParent)
+{
+    CHECK_EQ(NextOpenFolder("C:\\写真\\旅行"), "C:\\写真");
+    CHECK_EQ(NextOpenFolder("C:\\写真\\旅行\\"), "C:\\写真");
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有\\旅行\\1"), "\\\\nas\\共有\\旅行");
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有\\旅行"), "\\\\nas\\共有");
+    CHECK_EQ(NextOpenFolder("C:\\写真"), "C:\\"); // C: だけでは、別の場所を指す
+    CHECK_EQ(NextOpenFolder("D:\\"), "D:\\"); // 親がない
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有"), "\\\\nas\\共有");
+    CHECK_EQ(NextOpenFolder("\\\\nas\\共有\\"), "\\\\nas\\共有");
+    CHECK_EQ(NextOpenFolder(""), "");
+}
+
+TEST(OpenFolderIsRestored)
+{
+    Settings settings;
+    settings.openFolder = "\\\\nas\\写真\t1";
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings);
+    CHECK(ParseSettings("ImageViewer-settings 1\nend\n").settings.openFolder.empty()); // この項目がなかった版の設定
+}
+
 TEST(DamagedSettingsAreDetected)
 {
     const std::string text = FormatSettings({2048, false, "D:\\a", 100, 30, true, {"C:\\b"}});

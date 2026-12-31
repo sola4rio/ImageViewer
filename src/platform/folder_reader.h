@@ -19,6 +19,9 @@ std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token
 // 直下のサブフォルダーの名前を自然順で返す。隠しフォルダーは除く。
 std::vector<std::wstring> ReadSubfolders(const std::wstring& path, const std::stop_token& stop);
 
+// 今、開けるか。保存場所の応答を待つので、UI スレッドで呼ばない
+bool FolderExists(const std::wstring& path);
+
 // 同じフォルダーかを比べるために、大文字と小文字、末尾の \ の違いをそろえる。UTF-8
 std::string PathKey(std::string_view path);
 // 表示に使う、パスの最後の部分。ドライブの直下なら C:\ のまま
