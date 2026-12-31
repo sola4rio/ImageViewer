@@ -16,6 +16,7 @@ constexpr int kHeight = 44;
 constexpr int kIconSize = 20;
 constexpr int kButtonSize = 36;
 constexpr int kLabelPadding = 8;
+constexpr int kPositionHeight = 4; // ボタンの上の余白に収まる
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
 constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB, 0xE81C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え、履歴
@@ -243,11 +244,44 @@ void BottomBar::SetPage(size_t index, size_t count)
         page_ = page;
         SetWindowTextW(pageLabel_, page_.c_str());
     }
+    if (index != index_ || count != count_) {
+        index_ = index;
+        count_ = count;
+        const RECT strip = PositionStrip();
+        InvalidateRect(hwnd_, &strip, TRUE);
+    }
     const bool back = index > 0, forward = index + 1 < count;
     if (back != canMoveBack_) Enable(IDC_PREVIOUS, back);
     if (forward != canMoveForward_) Enable(IDC_NEXT, forward);
     canMoveBack_ = back;
     canMoveForward_ = forward;
+}
+
+RECT BottomBar::PositionStrip() const
+{
+    RECT strip{};
+    GetClientRect(hwnd_, &strip);
+    strip.bottom = std::min<LONG>(strip.bottom, ScaleForDpi(kPositionHeight, GetDpiForWindow(hwnd_)));
+    return strip;
+}
+
+// 背景と、上端の現在位置。同じ画素を2度塗らないので、ちらつかない。
+void BottomBar::PaintBackground(HDC dc) const
+{
+    RECT rest{};
+    GetClientRect(hwnd_, &rest);
+    RECT done = PositionStrip(), track = done;
+    done.right = PositionLength(index_, count_, done.right, ScaleForDpi(kPositionLeast, GetDpiForWindow(hwnd_)));
+    if (done.right > 0) {
+        const bool highContrast = HighContrast();
+        track.left = done.right;
+        rest.top = done.bottom;
+        SetDCBrushColor(dc, highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kFocusOnLight);
+        FillRect(dc, &done, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetDCBrushColor(dc, highContrast ? GetSysColor(COLOR_BTNFACE) : kPositionTrack);
+        FillRect(dc, &track, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    }
+    FillRect(dc, &rest, GetSysColorBrush(COLOR_BTNFACE));
 }
 
 void BottomBar::SetList(bool canOpen)
@@ -293,14 +327,14 @@ void BottomBar::TakeFocus()
 std::optional<LRESULT> BottomBar::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) {
-    case WM_SIZE: Center(); return 0;
+    case WM_SIZE:
+        Center();
+        InvalidateRect(hwnd_, nullptr, TRUE); // 横棒の長さは、幅で変わる
+        return 0;
     case WM_ERASEBKGND:
-    case WM_PRINTCLIENT: { // 後者は、ツールバーが背景を描くときに来る
-        RECT client{};
-        GetClientRect(hwnd_, &client);
-        FillRect(reinterpret_cast<HDC>(wParam), &client, GetSysColorBrush(COLOR_BTNFACE));
+    case WM_PRINTCLIENT: // 後者は、ツールバーが背景を描くときに来る
+        PaintBackground(reinterpret_cast<HDC>(wParam));
         return 1;
-    }
     case WM_NOTIFY: {
         const auto& header = *reinterpret_cast<const NMHDR*>(lParam);
         if (header.hwndFrom != toolbar_ || header.code != NM_CUSTOMDRAW) return std::nullopt;

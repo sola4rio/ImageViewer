@@ -358,8 +358,15 @@ bool MainWindow::HandleKey(const MSG& message)
         return true;
     case VK_ESCAPE:
         if (tiles_->CancelDrag()) return true;
-        SetFocus(Content());
-        if (beforeFullscreen_ && !repeated) SetFullscreen(false);
+        if (repeated) return true; // 押し続けても、1つずつしか戻らない
+        if (beforeFullscreen_) {
+            SetFocus(Content());
+            SetFullscreen(false);
+        } else if (bar_->HasFocus() || notice_->HasFocus()) {
+            SetFocus(Content());
+        } else {
+            ShowList();
+        }
         return true;
     case VK_TAB:
         if (bar_->HasFocus()) {
@@ -1845,7 +1852,15 @@ void MainWindow::UpdateBar()
     if (listMode_) bar_->SetZoom(100, false, false);
     bar_->SetList(!listMode_);
     bar_->SetListButtons(listMode_);
+    UpdatePosition();
     UpdateNotice();
+}
+
+// 全画面では下部バーが隠れるので、現在位置を画像に重ねる。
+void MainWindow::UpdatePosition()
+{
+    if (beforeFullscreen_ && !listMode_) view_->SetPosition(state_.Position().Index(), state_.Position().Count());
+    else view_->SetPosition(0, 0);
 }
 
 void MainWindow::SetFullscreen(bool fullscreen)
@@ -1873,6 +1888,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
     bar_->SetFullscreen(fullscreen);
+    UpdatePosition();
     UpdateNotice();
     Layout();
     OnAreaChanged();
