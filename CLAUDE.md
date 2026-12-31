@@ -5,7 +5,7 @@
 フォルダー内の画像と PDF を、先読みによって待ち時間なくめくって閲覧するビューワ。フォルダーの場所は NAS、内蔵ドライブ、USB などを問わない。
 C++20 / 純粋な Win32 API(MFC・ATL は使わない)。例外として、PDF の描画だけは OS 標準の WinRT API `Windows.Data.Pdf` を使う。対象は Windows 10 22H2 以降と Windows 11、x64。
 
-機能の仕様は `docs/spec.md`、動作の詳細は `docs/behavior.md`、状況ごとの表示速度は `docs/performance-scenarios.md` を正とする。仕様を変えるときは、合意を得てから同じ変更で更新する。
+機能の仕様は `docs/spec.md`、動作の詳細は `docs/behavior.md`、状況ごとの表示速度は `docs/performance-scenarios.md` を正とする。開発PCの環境、手順の詳細、既知の問題は `docs/development.md` にある。**作業を始める前に読む。** 仕様を変えるときは、合意を得てから同じ変更で更新する。
 
 ## コマンド
 
@@ -14,20 +14,25 @@ C++20 / 純粋な Win32 API(MFC・ATL は使わない)。例外として、PDF �
 | 構成+ビルド+テスト(Debug) | `cmake --workflow --preset debug` |
 | 構成+ビルド+テスト(Release) | `cmake --workflow --preset release` |
 | メモリ破壊の検査(AddressSanitizer) | `cmake --workflow --preset asan` |
+| 上の3つを同時に実行 | `powershell -File prototype/build-all.ps1` |
+| UIテスト(ビルドの後、ログイン中のデスクトップで) | `ctest --preset ui-debug`、`ctest --preset ui-asan` |
 | テストを1件だけ実行 | `ctest --preset debug -R <テスト名>` |
-| 性能計測(応答・メモリ) | `pwsh scripts/perf.ps1` |
-| 大量データの負荷試験 | `pwsh scripts/stress.ps1` |
+| 性能計測(応答・メモリ) | `powershell -File scripts/perf.ps1` |
+| 大量データの負荷試験 | `powershell -File scripts/stress.ps1` |
 
 ## 開発の手順
 
 1. 仕様があいまいなら、実装前に質問する。複数ファイルにまたがる変更は、先に計画を示して合意を得る。
-2. `main` では作業せず、`feature/…` か `fix/…` ブランチを切る。
+2. 機能や不具合ごとに、Issue、`main` から切ったブランチ(`feature/…`、`fix/…`、文書だけなら `docs/…`)、PR を1組ずつ作る。`main` では作業せず、複数の機能を1つにまとめない。
 3. ロジックの変更は、先に失敗するテストを書く。不具合修正には再現テストを必ず付ける。
-4. 実装後に `debug` ワークフローを実行し、警告0・全テスト成功まで直す。
+4. 実装後に `debug` ワークフローを実行し、警告0・全テスト成功まで直す。`src/ui` に触れたら UIテストも実行する。
 5. ポインター、バッファー、ハンドルの所有権に触れたら `asan` も実行する。
 6. 操作の処理、描画、メモリに触れたら性能計測で変更前後を比べる。データの読込、処理、保存に触れたら負荷試験も実行する。
 7. UIを変えたら「目視確認」の項目を挙げ、人に確認を依頼する。
 8. 利用者に影響する変更は `CHANGELOG.md` の `Unreleased` に追記する。
+9. `Closes #番号` を付けた PR を作り、CI の成功を確かめて報告する。マージは、PR ごとに許可を得てから行う。
+
+利用者とのやり取りは日本語で行い、応答の回数を減らす。質問は推奨案を付けてまとめ、合意済みの範囲は確認を待たずに PR の作成まで進める。
 
 **完了の報告には、実行したコマンドと結果、確認できていないことを書く。** 実行していない検証を「確認済み」と書かない。
 
@@ -164,7 +169,7 @@ Private Bytes、先読みの使用量(アプリが集計した値)、GDI / USER 
 
 ## 承認なしに行わないこと
 
-- タグの push、リリースの公開、NAS への配置、`main` への直接 push、force push
+- PR のマージ、タグの push、リリースの公開、NAS への配置、`main` への直接 push、force push
 - 署名鍵、トークン、パスワードの表示、コミット、ログ出力
 - 警告の抑止(`#pragma warning(disable)` など)や、CI の検査の無効化
 - 依頼範囲外のリファクタリング、一括整形、ファイル削除
