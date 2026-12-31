@@ -28,6 +28,7 @@ enum class NoticeText {
     DeleteStopping,
     DeleteFinished,
     LinkRefused,      // リンクに削除の印を付けようとした
+    AlreadyListed,    // 追加しようとしたフォルダーが、すでに一覧にある
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -39,8 +40,9 @@ struct Notice {
     bool copy = false; // text が Reason のとき、手元の複製を表示している
     bool settings = false; // 設定画面を開くボタンを出す
     bool unfilter = false; // 絞り込みを解除するボタンを出す
+    bool dismiss = false; // 登録済みのフォルダーを読み直すボタンと、知らせを閉じるボタンを出す
     bool operator==(const Notice&) const = default;
-    bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel && !settings && !unfilter; }
+    bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel && !settings && !unfilter && !dismiss; }
 };
 
 // 複製と保存の状態
@@ -72,6 +74,7 @@ struct NoticeState {
     bool noMatch = false;      // その結果、1件も見えていない
     ExportState exported = ExportState::None; // 評価の書き出し
     DeletionState deletion = DeletionState::None;
+    bool alreadyListed = false; // 登録済みのフォルダーを追加しようとした。閉じるまで続く
 };
 
 Notice MakeNotice(const NoticeState& state);

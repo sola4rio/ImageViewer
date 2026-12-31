@@ -1300,6 +1300,24 @@ void Reload(const fs::path& parent, size_t count)
             Judge("USER growth", growth(&Sample::user), 0, "objects");
             Judge("handle growth", growth(&Sample::handles), 3, "handles");
         }
+
+        // 登録済みのフォルダーをすべて渡し、出た知らせを閉じる
+        std::vector<double> again, dismiss;
+        const StallWatch adding(window.Handle());
+        for (int i = 0; i < 30; ++i) {
+            const auto begin = Clock::now();
+            window.OpenFolders(paths);
+            wait("notice", [&] { return window.Notices().Visible() && !GetUpdateRect(window.Notices().Handle(), nullptr, FALSE); });
+            again.push_back(Ms(Clock::now() - begin));
+            wait("idle", [&] { return window.Settled(); });
+            const auto close = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_DISMISS, 0);
+            wait("closed", [&] { return !window.Notices().Visible() && !GetUpdateRect(window.View().Handle(), nullptr, FALSE); });
+            dismiss.push_back(Ms(Clock::now() - close));
+        }
+        JudgeTimes("announce the folders already listed", again, 100);
+        JudgeTimes("close the notice", dismiss, 100);
+        Judge("longest UI stall while adding listed folders", adding.Longest(), 50, "ms");
     }
     {
         MainWindow& window = session->Window();

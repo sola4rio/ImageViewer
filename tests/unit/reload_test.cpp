@@ -233,6 +233,39 @@ TEST(NoticeForFilter)
     CHECK(MakeNotice(s) == Notice{}); // 閲覧中は出さない
 }
 
+TEST(NoticeForAlreadyListed)
+{
+    NoticeState s;
+    s.registered = s.alreadyListed = true;
+    s.screen = Screen::Page;
+    Notice expected{NoticeText::AlreadyListed};
+    expected.dismiss = true;
+    CHECK(!expected.Empty());
+    for (const StorageState storage : {StorageState::Ok, StorageState::LowSpace}) { // 長く続く容量不足では、隠さない
+        s.storage = storage;
+        CHECK(MakeNotice(s) == expected);
+    }
+    s.list = s.filtered = true;
+    expected.unfilter = true;
+    CHECK(MakeNotice(s) == expected);
+    s.list = false;
+
+    // 対処が必要な知らせと、すぐに終わる知らせを先に出す
+    for (const StorageState storage : {StorageState::SaveFailed, StorageState::CopyUnavailable}) {
+        s.storage = storage;
+        CHECK(!MakeNotice(s).dismiss);
+    }
+    s.storage = StorageState::Ok;
+    s.folderError = LoadError::Unreachable;
+    CHECK(MakeNotice(s).text == NoticeText::Reason && !MakeNotice(s).dismiss);
+    s.folderError = LoadError::None;
+    s.reloading = true;
+    CHECK(MakeNotice(s).text == NoticeText::Reloading && !MakeNotice(s).dismiss);
+    s.reloading = false;
+    s.screen = Screen::Error;
+    CHECK(!MakeNotice(s).dismiss);
+}
+
 TEST(NoticeForDeletion)
 {
     const auto expected = [](NoticeText text, bool cancel) {

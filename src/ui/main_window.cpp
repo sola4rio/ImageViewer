@@ -597,6 +597,12 @@ void MainWindow::OnCommand(int command)
     // 帯のボタンは押すと消えることがあるので、操作の対象に戻す
     case IDC_RELOAD: Reload(); SetFocus(Content()); break;
     case IDC_SIGN_IN: StartSignIn(); SetFocus(Content()); break;
+    case IDC_RELOAD_LISTED: ReloadListed(); SetFocus(Content()); break;
+    case IDC_DISMISS:
+        listed_.clear();
+        UpdateNotice();
+        SetFocus(Content());
+        break;
     case IDC_CANCEL_LOADING:
         if (shownNotice_ == NoticeText::MarksChecking || shownNotice_ == NoticeText::Deleting) CancelDeletion();
         else if (listMode_ && exportShown_ && !reloadShown_) EndExport(ExportState::None);
@@ -764,11 +770,14 @@ void MainWindow::OpenNext(uint64_t batch)
         const std::wstring path = std::move(it->rest.front());
         it->rest.pop_front();
         if (const std::optional<size_t> existing = library_.Find(ToUtf8(path))) {
+            // 失敗していたものを表示するときは、自動で読み直すか、再読み込みのボタンが別に出る
+            if (showing_ != batch || library_.At(*existing).error == LoadError::None) it->listed.push_back(library_.At(*existing).id);
             if (showing_ == batch) ShowFolder(*existing);
             continue;
         }
         if (const PageList copied = copies_ ? copies_->Listing(ToUtf8(path)) : nullptr; copied && !copied->empty()) { // 前に複製したフォルダー。先に表示し、裏で確かめる
             const size_t index = AddFolder(ToUtf8(path));
+            it->added.push_back(library_.At(index).id);
             ShowCopy(index);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
             if (showing_ == batch) ShowFolder(index, false);
@@ -786,11 +795,56 @@ void MainWindow::OpenNext(uint64_t batch)
         }
     }
     const LoadError error = it->error;
+    AnnounceListed(*it);
     batches_.erase(it);
     if (showing_ != batch) return;
     showing_ = 0;
     state_.FinishOpen(openRequest_, error, nullptr);
     ShowState();
+}
+
+// 追加し終えたら、すでに一覧にあったフォルダーをまとめて知らせる(docs/behavior.md 5.7)。前の知らせとは置き換える
+void MainWindow::AnnounceListed(Batch& batch)
+{
+    std::ranges::sort(batch.listed);
+    std::ranges::sort(batch.added);
+    const auto repeated = std::ranges::unique(batch.listed);
+    batch.listed.erase(repeated.begin(), repeated.end());
+    // 同じ操作で2度渡したものと、追加している間に一覧から外したものは除く
+    std::erase_if(batch.listed, [&](uint64_t id) { return std::ranges::binary_search(batch.added, id) || !library_.IndexOf(id); });
+    if (batch.listed.empty()) return;
+    listed_ = std::move(batch.listed);
+    UpdateNotice();
+}
+
+// 読み直すか一覧から外したフォルダーを、知らせから除く
+void MainWindow::ForgetListed(std::vector<uint64_t> ids)
+{
+    if (listed_.empty()) return;
+    std::ranges::sort(ids);
+    std::erase_if(listed_, [&](uint64_t id) { return std::ranges::binary_search(ids, id); });
+}
+
+void MainWindow::ReloadListed()
+{
+    std::vector<size_t> indices;
+    for (const uint64_t id : listed_)
+        if (const std::optional<size_t> index = library_.IndexOf(id)) indices.push_back(*index);
+    std::ranges::sort(indices);
+    ReloadFolders(indices, true);
+}
+
+std::wstring MainWindow::ListedText() const
+{
+    constexpr size_t kLongest = 20; // 長い名前で、続きの文が隠れないようにする
+    const std::optional<size_t> index = listed_.size() == 1 ? library_.IndexOf(listed_.front()) : std::nullopt;
+    if (!index) return FormatText(IDS_ALREADY_LISTED_MANY, {std::to_wstring(listed_.size())});
+    std::wstring name = FolderName(ToWide(library_.At(*index).path));
+    if (name.size() > kLongest) {
+        name.resize(IS_HIGH_SURROGATE(name[kLongest - 2]) ? kLongest - 2 : kLongest - 1);
+        name += L'…';
+    }
+    return FormatText(IDS_ALREADY_LISTED, {name});
 }
 
 void MainWindow::OnLoaded()
@@ -832,6 +886,7 @@ void MainWindow::OnOpened(LoadedFolder& folder)
     const bool keep = error != LoadError::None && error != LoadError::NoImages && error != LoadError::NotFolder && error != LoadError::OutOfMemory;
     if (folder.pages || keep) {
         const size_t count = library_.Count(), index = AddFolder(ToUtf8(folder.path));
+        (library_.Count() != count ? batch->added : batch->listed).push_back(library_.At(index).id);
         if (library_.Count() != count) {
             SetFolderPages(index, error, std::move(folder.pages), folder.readConcurrency);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
@@ -1060,6 +1115,7 @@ void MainWindow::FinishParent(size_t index)
         break;
     }
     library_.Remove(index);
+    ForgetListed({id});
     preloader_->RemoveFolder(id);
     if (listMode_) RefreshTiles(tiles_->Selected() - (tiles_->Selected() > index ? 1 : 0), true);
     SaveState();
@@ -1150,7 +1206,10 @@ void MainWindow::Reload()
         ReloadFolders(selected, true);
         return;
     }
-    if (const std::optional<size_t> index = CurrentIndex()) Check(*index, true, true);
+    if (const std::optional<size_t> index = CurrentIndex()) {
+        ForgetListed({current_});
+        Check(*index, true, true);
+    }
     UpdateNotice();
 }
 
@@ -1163,6 +1222,10 @@ void MainWindow::ReloadAll()
 
 void MainWindow::ReloadFolders(const std::vector<size_t>& indices, bool urgent)
 {
+    std::vector<uint64_t> ids;
+    ids.reserve(indices.size());
+    for (const size_t i : indices) ids.push_back(library_.At(i).id);
+    ForgetListed(std::move(ids));
     for (const size_t i : indices) {
         ReloadFolder folder = Describe(i);
         retries_.Reset(folder.connection);
@@ -1319,6 +1382,7 @@ void MainWindow::UpdateNotice()
     state.reloading = reloadShown_;
     state.checking = checkingShown_;
     state.orderLocked = orderLocked_;
+    state.alreadyListed = !listed_.empty();
     if (export_ != ExportState::Running || exportShown_) state.exported = export_;
     if (deletionShown_) state.deletion = deletionState_;
     state.filtered = !filter_.Empty() && library_.Count() > 0;
@@ -1350,6 +1414,8 @@ void MainWindow::UpdateNotice()
     if (notice.cancel) content.commands.push_back(IDC_CANCEL_LOADING);
     if (notice.settings) content.commands.push_back(IDC_SETTINGS);
     if (notice.unfilter) content.commands.push_back(IDC_CLEAR_FILTER);
+    if (notice.dismiss) content.commands.insert(content.commands.end(), {IDC_RELOAD_LISTED, IDC_DISMISS});
+    if (notice.text == NoticeText::AlreadyListed) content.text = ListedText();
     if (notice.text == NoticeText::Reloading) content.text = LoadText(IDS_RELOADING);
     if (notice.text == NoticeText::Progress)
         content.text = FormatText(IDS_RELOAD_PROGRESS, {std::to_wstring(state.progress.done), std::to_wstring(state.progress.total),
@@ -1517,6 +1583,7 @@ void MainWindow::RemoveFolders(const std::vector<size_t>& indices)
     for (const size_t index : indices) ids.push_back(library_.At(index).id);
     std::ranges::sort(ids);
     library_.Remove(indices);
+    ForgetListed(ids);
     for (const uint64_t id : ids) reloads_.Cancel(id);
     loader_->CancelFolders(ids);
     preloader_->RemoveFolders(ids);

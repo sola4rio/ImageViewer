@@ -1030,6 +1030,104 @@ TEST(ReturnedDriveIsReadAgain)
     CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
 }
 
+TEST(AlreadyListedFolderIsAnnounced)
+{
+    const Album album(4);
+    Local app;
+    iv::MainWindow& window = app.window;
+    const auto open = [&](const std::vector<std::wstring>& paths, const char* shown) {
+        window.OpenFolders(paths);
+        CHECK(app.Until([&] { return window.Settled() && window.State().Folder().ends_with(shown) && app.Shows("1.jpg"); }));
+    };
+    const auto press = [&](int command) {
+        CHECK(NoticeButton(window, command) != nullptr);
+        SendMessageW(NoticeButton(window, command), BM_CLICK, 0, 0);
+    };
+    const std::wstring one = L"「1」はすでに一覧にあります";
+    open({album.Path(1), album.Path(1)}, "\\1"); // 新しいものを2度渡しただけ
+    CHECK(window.Folders().Count() == 1 && NoticeLine(window).empty());
+
+    open({album.Path(1)}, "\\1");
+    CHECK(NoticeLine(window) == one && NoticeButton(window, IDC_RELOAD_LISTED) && NoticeButton(window, IDC_DISMISS) && !NoticeButton(window, IDC_RELOAD));
+    window.ShowList(); // 閉じるまで残る
+    CHECK(NoticeLine(window) == one);
+    open({album.Path(2)}, "\\2");
+    CHECK(NoticeLine(window) == one);
+    press(IDC_DISMISS);
+    CHECK(NoticeLine(window).empty() && window.Folders().Count() == 2);
+
+    // 「再読み込み」で、知らせたものだけを読み直す
+    open({album.Path(2), album.Path(1), album.Path(3), album.Path(1)}, "\\2");
+    CHECK(NoticeLine(window) == L"2件のフォルダーは、すでに一覧にあります" && window.Folders().Count() == 3);
+    for (const wchar_t* name : {L"1\\9.jpg", L"2\\9.jpg", L"3\\9.jpg"}) album.root.Write(name, MakeJpeg(600, 400));
+    press(IDC_RELOAD_LISTED);
+    CHECK(app.Until([&] { return window.Settled() && window.State().Position().Count() == 5; }));
+    const auto pages = [&](size_t index) { return window.Folders().At(index).pages->size(); };
+    CHECK(pages(0) == 4 && pages(1) == 5 && pages(2) == 5 && NoticeLine(window).empty()); // 3 は、もともと5枚
+
+    // 親を渡しても、すでにあるサブフォルダーを数える。新しい知らせに置き換わる
+    open({album.Path(3)}, "\\3");
+    CHECK(NoticeLine(window) == L"「3」はすでに一覧にあります");
+    window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return window.Settled() && window.Folders().Count() == 4; }));
+    CHECK(NoticeLine(window) == L"3件のフォルダーは、すでに一覧にあります");
+
+    // 外したものと、別に読み直したものは、知らせから除く
+    window.ShowList();
+    window.RemoveFolder(2);
+    CHECK(NoticeLine(window) == L"2件のフォルダーは、すでに一覧にあります");
+    window.Tiles().Select({0}, 0);
+    window.Reload();
+    CHECK(app.Until([&] { return window.Settled(); }));
+    CHECK(app.Until([&] { return NoticeLine(window) == L"「2」はすでに一覧にあります"; }));
+    window.ReloadAll();
+    CHECK(app.Until([&] { return window.Settled() && NoticeLine(window).empty(); }));
+}
+
+TEST(FailedListedFolderIsNotAnnounced)
+{
+    const Nas nas(2);
+    nas.state->folderError = iv::LoadError::Unreachable;
+    Local app(nas.Options());
+    iv::MainWindow& window = app.window;
+    window.OpenFolders(nas.Paths(2));
+    CHECK(app.Until([&] { return window.Folders().Count() == 2 && HasError(window, iv::LoadError::Unreachable); }));
+    window.OpenFolder(nas.Paths(2)[0]); // 自動で読み直している
+    CHECK(app.Until([&] { return window.Settled() && HasError(window, iv::LoadError::Unreachable); }));
+    CHECK(!NoticeButton(window, IDC_DISMISS));
+    nas.state->folderError = iv::LoadError::None;
+    window.OpenFolders(nas.Paths(2)); // 表示しない 2 は読み直さないので、知らせる
+    CHECK(app.Until([&] { return window.Settled() && NoticeLine(window) == L"「2」はすでに一覧にあります"; }));
+    SendMessageW(NoticeButton(window, IDC_RELOAD_LISTED), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return window.Settled() && window.Folders().At(1).status == iv::FolderStatus::Ready && NoticeLine(window).empty(); }));
+}
+
+TEST(AlreadyListedNoticeWorksByKeyboard)
+{
+    const Album album(1);
+    const std::wstring name = L"とても長い名前の付いた写真のフォルダー2026年";
+    std::filesystem::rename(album.Path(1), album.root.Path() / name);
+    Local app;
+    iv::MainWindow& window = app.window;
+    for (int i = 0; i < 2; ++i) {
+        window.OpenFolder((album.root.Path() / name).wstring());
+        CHECK(app.Until([&] { return window.Settled() && app.Shows("1.jpg"); }));
+    }
+    CHECK(NoticeLine(window) == L"「とても長い名前の付いた写真のフォルダー…」はすでに一覧にあります");
+    const HWND bar = FindWindowExW(window.Handle(), nullptr, L"ImageViewerBar", nullptr);
+    const int thick = iv::ScaleForDpi(3, GetDpiForWindow(bar));
+    for (int i = 0; i < 6 && GetFocus() != NoticeButton(window, IDC_RELOAD_LISTED); ++i) {
+        PostMessageW(GetFocus(), WM_KEYDOWN, VK_TAB, 1);
+        app.Until([] { return true; });
+    }
+    CHECK(GetFocus() == NoticeButton(window, IDC_RELOAD_LISTED) && FocusRing(window, GetFocus()) >= thick);
+    PostMessageW(GetFocus(), WM_KEYDOWN, VK_TAB, 1);
+    CHECK(app.Until([&] { return GetFocus() == NoticeButton(window, IDC_DISMISS); }));
+    CHECK(FocusRing(window, GetFocus()) >= thick);
+    PostMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 1);
+    CHECK(app.Until([&] { return NoticeLine(window).empty() && GetFocus() == window.View().Handle(); }));
+}
+
 TEST(FailedParentExpandsOnReload)
 {
     const Nas nas(3);
