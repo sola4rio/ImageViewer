@@ -33,6 +33,10 @@ iv_add_tests(integration
 target_compile_definitions(integration PRIVATE IV_APP_PATH=L"$<TARGET_FILE:ImageViewer>" IV_PROJECT_VERSION="${PROJECT_VERSION}")
 add_dependencies(integration ImageViewer)
 
+# 配布用のパッケージを、署名なしで作って中身を確かめる
+add_test(NAME package.Contents COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+    -File ${CMAKE_CURRENT_SOURCE_DIR}/package/package_test.ps1 -Binary $<TARGET_FILE:ImageViewer> -Version ${PROJECT_VERSION})
+
 # ログイン中のデスクトップが必要なので、通常のワークフローから外す。`ctest --preset ui-debug` で実行する。
 iv_add_tests(ui LABEL ui
     SOURCES ui/main.cpp ui/app_test.cpp
