@@ -10,6 +10,7 @@
 #include "core/viewer_state.h"
 #include "platform/copy_store.h"
 #include "platform/date_time.h"
+#include "platform/handles.h"
 #include "platform/natural_order.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
@@ -130,6 +131,8 @@ private:
     void ShowFolder(size_t index, bool retry = true);
     void ApplyFolder();
     void MoveFolder(int delta);
+    // 前か次のフォルダーの位置。なければ nullopt
+    std::optional<size_t> NextFolder(int delta) const;
     void OpenNext(uint64_t batch);
     void SetFolderPages(size_t index, LoadError error, PageList pages, int readConcurrency);
     ReloadFolder Describe(size_t index) const;
@@ -160,6 +163,8 @@ private:
     void ExpireHistory();
     void ArrangeFolders();
     void ShowOrderMenu();
+    UniqueMenu MakeOrderMenu() const;
+    void OnContextMenu(HWND from, LPARAM position);
     bool CanMoveTiles();
     std::wstring TileTip(size_t index) const;
     void SaveState();

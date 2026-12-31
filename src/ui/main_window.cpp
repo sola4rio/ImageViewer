@@ -96,6 +96,26 @@ private:
     bool& flag_;
 };
 
+struct MenuItem {
+    int command; // 0 なら区切り線
+    UINT text = 0;
+    bool enabled = true;
+};
+
+UniqueMenu MakeMenu(std::initializer_list<MenuItem> items)
+{
+    UniqueMenu menu(CreatePopupMenu());
+    for (const MenuItem& item : items) {
+        const BOOL added = item.command ? AppendMenuW(menu.Get(), item.enabled ? MF_STRING : MF_STRING | MF_GRAYED, static_cast<UINT_PTR>(item.command), LoadText(item.text).c_str())
+                                        : AppendMenuW(menu.Get(), MF_SEPARATOR, 0, nullptr);
+        if (!added) {
+            LogFailure("AppendMenuW", GetLastError());
+            return {};
+        }
+    }
+    return menu;
+}
+
 // ワーカースレッドから、結果があることだけを知らせる。
 std::function<void()> Notifier(HWND window, UINT message)
 {
@@ -269,6 +289,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
         return std::nullopt;
     case WM_DEVICECHANGE: OnDeviceChange(wParam, lParam); return TRUE;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
+    case WM_CONTEXTMENU: OnContextMenu(reinterpret_cast<HWND>(wParam), lParam); return 0;
     case WM_TIMER: OnTimer(wParam); return 0;
     case WM_DROPFILES: OnDrop(wParam); return 0;
     case WM_SIZE:
@@ -407,6 +428,16 @@ void MainWindow::OnCommand(int command)
     case IDC_LIST: ShowList(); break;
     case IDC_PREVIOUS: AfterMove(state_.MoveBy(-1)); break;
     case IDC_NEXT: AfterMove(state_.MoveBy(1)); break;
+    case IDC_FIRST: AfterMove(state_.MoveToFirst()); break;
+    case IDC_LAST: AfterMove(state_.MoveToLast()); break;
+    case IDC_PREVIOUS_FOLDER: MoveFolder(-1); break;
+    case IDC_NEXT_FOLDER: MoveFolder(1); break;
+    case IDC_OPEN_TILE:
+        if (listMode_ && library_.Count() > 0) ShowFolder(tiles_->Selected());
+        break;
+    case IDC_REMOVE_TILES:
+        if (listMode_) RemoveSelected(tiles_->SelectedAll());
+        break;
     case IDC_FULLSCREEN: SetFullscreen(!beforeFullscreen_); break;
     case IDC_ZOOM_IN: view_->ZoomBy(1); break;
     case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
@@ -1141,13 +1172,16 @@ void MainWindow::ApplyFolder()
 
 void MainWindow::MoveFolder(int delta)
 {
+    if (const std::optional<size_t> next = NextFolder(delta)) ShowFolder(*next);
+}
+
+std::optional<size_t> MainWindow::NextFolder(int delta) const
+{
     const size_t count = library_.Count();
-    if (count == 0) return;
-    const std::optional<size_t> index = CurrentIndex();
     // 開けなかったフォルダーの表示中は、一覧の末尾の次にいるものとして扱う。
-    const size_t here = index.value_or(count);
-    if (delta < 0 ? here == 0 : here + 1 >= count) return;
-    ShowFolder(delta < 0 ? here - 1 : here + 1);
+    const size_t here = CurrentIndex().value_or(count);
+    if (delta < 0 ? here == 0 : here + 1 >= count) return std::nullopt;
+    return delta < 0 ? here - 1 : here + 1;
 }
 
 // 一覧で選んだフォルダーを外す。2件以上なら、件数を示して確認する(docs/spec.md 4.1)。
@@ -1473,18 +1507,60 @@ void MainWindow::SetOrder(FolderOrder order)
     UpdateNotice();
 }
 
+UniqueMenu MainWindow::MakeOrderMenu() const
+{
+    UniqueMenu menu = MakeMenu({{IDC_ORDER_MANUAL, IDS_ORDER_MANUAL}, {IDC_ORDER_NEWEST, IDS_ORDER_NEWEST}, {IDC_ORDER_OLDEST, IDS_ORDER_OLDEST}});
+    if (menu) CheckMenuRadioItem(menu.Get(), IDC_ORDER_MANUAL, IDC_ORDER_OLDEST, IDC_ORDER_MANUAL + static_cast<UINT>(settings_.order), MF_BYCOMMAND);
+    return menu;
+}
+
 void MainWindow::ShowOrderMenu()
 {
     if (!listMode_) return;
-    const UniqueMenu menu(CreatePopupMenu());
-    bool ok = static_cast<bool>(menu);
-    const std::pair<UINT, UINT> items[] = {{IDC_ORDER_MANUAL, IDS_ORDER_MANUAL}, {IDC_ORDER_NEWEST, IDS_ORDER_NEWEST}, {IDC_ORDER_OLDEST, IDS_ORDER_OLDEST}};
-    for (const auto& [command, text] : items) ok = ok && AppendMenuW(menu.Get(), MF_STRING, command, LoadText(text).c_str());
-    ok = ok && CheckMenuRadioItem(menu.Get(), IDC_ORDER_MANUAL, IDC_ORDER_OLDEST, IDC_ORDER_MANUAL + static_cast<UINT>(settings_.order), MF_BYCOMMAND);
+    const UniqueMenu menu = MakeOrderMenu();
     TPMPARAMS around{sizeof around, bar_->ButtonRect(IDC_ORDER)};
     // 選ぶと、WM_COMMAND が届く
-    if (!ok || !TrackPopupMenuEx(menu.Get(), TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL, around.rcExclude.left, around.rcExclude.top, hwnd_, &around))
+    if (menu && !TrackPopupMenuEx(menu.Get(), TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL, around.rcExclude.left, around.rcExclude.top, hwnd_, &around))
         LogFailure("TrackPopupMenuEx", GetLastError());
+}
+
+// 画像、タイル、一覧の余白のメニュー(docs/spec.md 2.4)。キーボードで開くと、position は -1
+void MainWindow::OnContextMenu(HWND from, LPARAM position)
+{
+    const bool byKey = position == -1;
+    if (!byKey && from != view_->Handle() && from != tiles_->Handle()) return; // 下部バーと帯にはない。from は、直接の子ウィンドウになる
+    tiles_->CancelDrag();
+    const MenuItem fullscreen{IDC_FULLSCREEN, beforeFullscreen_ ? UINT{IDS_MENU_EXIT_FULLSCREEN} : UINT{IDS_MENU_FULLSCREEN}},
+        settings{IDC_SETTINGS, IDS_MENU_SETTINGS, !store_ || stateLoaded_};
+    POINT at{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+    if (byKey) {
+        RECT client{};
+        GetClientRect(Content(), &client);
+        at = {client.right / 2, client.bottom / 2};
+        ClientToScreen(Content(), &at);
+    }
+    UniqueMenu menu;
+    if (!listMode_) {
+        const Navigator& page = state_.Position();
+        const Zoom& zoom = view_->ZoomState();
+        const bool image = state_.CurrentScreen() == Screen::Page;
+        menu = MakeMenu({{IDC_PREVIOUS, IDS_MENU_PREVIOUS, page.CanMoveBack()}, {IDC_NEXT, IDS_MENU_NEXT, page.CanMoveForward()},
+                         {IDC_FIRST, IDS_MENU_FIRST, page.CanMoveBack()}, {IDC_LAST, IDS_MENU_LAST, page.CanMoveForward()}, {0},
+                         {IDC_PREVIOUS_FOLDER, IDS_MENU_PREVIOUS_FOLDER, NextFolder(-1).has_value()}, {IDC_NEXT_FOLDER, IDS_MENU_NEXT_FOLDER, NextFolder(1).has_value()}, {0},
+                         {IDC_ZOOM_IN, IDS_MENU_ZOOM_IN, image && zoom.CanZoomIn()}, {IDC_ZOOM_OUT, IDS_MENU_ZOOM_OUT, image && zoom.CanZoomOut()}, {0},
+                         {IDC_RELOAD, IDS_MENU_RELOAD, CurrentIndex().has_value()}, fullscreen, {IDC_LIST, IDS_MENU_LIST}, settings});
+    } else if (library_.Count() > 0 && (byKey ? !tiles_->SelectedAll().empty() : tiles_->SelectAt(at).has_value())) {
+        if (byKey) at = tiles_->MenuPosition();
+        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
+        if (menu) SetMenuDefaultItem(menu.Get(), IDC_OPEN_TILE, FALSE);
+    } else {
+        menu = MakeMenu({{IDC_OPEN, IDS_MENU_OPEN}, {0}, {IDC_RELOAD_ALL, IDS_MENU_RELOAD_ALL, library_.Count() > 0}, {0}, fullscreen, settings});
+        UniqueMenu order = MakeOrderMenu();
+        if (menu && order && InsertMenuW(menu.Get(), 2, MF_BYPOSITION | MF_POPUP, reinterpret_cast<UINT_PTR>(order.Get()), LoadText(IDS_MENU_ORDER).c_str()))
+            static_cast<void>(order.Release()); // 親のメニューと一緒に破棄される
+    }
+    // 選ぶと、WM_COMMAND が届く
+    if (menu && !TrackPopupMenuEx(menu.Get(), TPM_RIGHTBUTTON, at.x, at.y, hwnd_, nullptr)) LogFailure("TrackPopupMenuEx", GetLastError());
 }
 
 // 手動の順でなければ、理由を帯に出す。
