@@ -86,6 +86,11 @@ std::vector<FolderRecord> FolderRecords::Rated() const
     return rated;
 }
 
+void FolderRecords::ResetPosition(const std::string& key)
+{
+    if (const auto it = records_.find(key); it != records_.end()) it->second.lastViewed.clear();
+}
+
 void FolderRecords::Remove(const std::string& key)
 {
     const auto it = records_.find(key);

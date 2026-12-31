@@ -56,6 +56,7 @@ public:
         std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory = ShowHistory;
         std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
         std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
+        std::function<bool(HWND, size_t count, size_t hidden)> confirmReset; // すべてのフォルダーを最初のページに戻すか。空なら確認画面を出す
         std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
         std::function<std::optional<std::wstring>(HWND)> pickCsvFile = PickCsvFile;
         std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile = ExportTextFile;
@@ -185,6 +186,8 @@ private:
     void ExportRatings();
     void OnExported();
     void EndExport(ExportState state);
+    void ResetPositions(const std::vector<size_t>& indices);
+    void ResetAllPositions();
     void ShowOrderMenu();
     UniqueMenu MakeOrderMenu() const;
     void OnContextMenu(HWND from, LPARAM position);
@@ -256,6 +259,7 @@ private:
     std::function<bool(HWND)> confirmExit_;
     std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory_;
     std::function<bool(HWND, size_t)> confirmClear_, confirmRemove_;
+    std::function<bool(HWND, size_t, size_t)> confirmReset_;
     std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings_;
     RatingSet filter_; // 空なら絞り込んでいない。保存しない
     std::unique_ptr<StateStore> store_; // 保存しないときは null
