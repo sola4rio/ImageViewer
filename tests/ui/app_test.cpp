@@ -134,6 +134,35 @@ TEST(FullscreenKeys)
     CHECK_EQ(app.Close(), 0);
 }
 
+// タスクバーが手前に出て、画像の一部を隠さない
+TEST(FullscreenCoversTaskbar)
+{
+    const HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!taskbar || !IsWindowVisible(taskbar)) return; // タスクバーのない環境
+    const TempFolder folder;
+    FillFolder(folder);
+    for (const bool maximized : {false, true}) {
+        const TempFolder data;
+        const App app(IV_APP_PATH, data);
+        app.Drop(folder.Path().wstring());
+        CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+        SetForegroundWindow(app.Main());
+        if (maximized) {
+            ShowWindow(app.Main(), SW_MAXIMIZE);
+            CHECK(WaitUntil([&] { return IsZoomed(app.Main()); }));
+        }
+        const RECT bar = WindowRect(taskbar);
+        const POINT middle{(bar.left + bar.right) / 2, (bar.top + bar.bottom) / 2};
+        const auto covered = [&] { return GetAncestor(WindowFromPoint(middle), GA_ROOT) == app.Main(); };
+        app.Key(VK_F11);
+        CHECK(WaitUntil(covered));
+        const auto begin = std::chrono::steady_clock::now(); // タスクバーは、少し後から出てくることがある
+        CHECK(!WaitUntil([&] { return !covered() || std::chrono::steady_clock::now() - begin > std::chrono::seconds(2); }) || covered());
+        app.Key(VK_F11);
+        CHECK(WaitUntil([&] { return !covered(); })); // 解除したら、タスクバーを使える
+        CHECK_EQ(app.Close(), 0);
+    }
+}
 TEST(FailuresAreShownAndRecoverable)
 {
     const TempFolder folder, empty;
