@@ -56,6 +56,7 @@ target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC
     ui/bottom_bar.cpp ui/bottom_bar.h
+    ui/edge_button.cpp ui/edge_button.h ui/icon_font.h
     ui/folder_picker.cpp ui/folder_picker.h
     ui/folder_tiles.cpp ui/folder_tiles.h
     ui/confirm.h

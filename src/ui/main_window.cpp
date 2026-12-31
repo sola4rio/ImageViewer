@@ -37,8 +37,8 @@ constexpr UINT kExportedMessage = WM_APP + 8;  // 同じく ExportBox が持つ
 constexpr UINT kDeletionMessage = WM_APP + 9;  // 同じく DeletionJob が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
-constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
-constexpr UINT kFullscreenIntervalMs = 100;
+constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーと登録解除ボタンを出すか確かめる
+constexpr UINT kFullscreenIntervalMs = 50; // 描く時間を足しても、100 ms 以内に出す
 constexpr UINT_PTR kSettleTimer = 3; // めくりが止まったことを知る
 constexpr UINT kSettleDelayMs = 200;
 constexpr UINT_PTR kReplanTimer = 4; // 計画の作り直しを、100ms 分まとめる
@@ -67,6 +67,8 @@ constexpr UINT_PTR kExportTimer = 16; // 「書き出し中」を出すまでと
 constexpr UINT kExportedMs = 5000;
 constexpr UINT_PTR kDeletionTimer = 17; // 削除の進み具合を示す間隔と、終わった知らせを消すまで
 constexpr UINT kDeletionIntervalMs = 100, kDeletedMs = 5000, kDeletionTroubleMs = 30000; // 消せなかった理由は、長めに出す
+constexpr UINT_PTR kRatingTimer = 18; // 変えた評価を、画像の上に示しておく間
+constexpr UINT kRatingShownMs = 1000;
 constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
 constexpr std::chrono::minutes kLongestExpiryDelay{1}; // 先読みが落ち着かなくても、起動からこの時間で消す
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
@@ -229,16 +231,24 @@ struct MainWindow::StartCheck {
     std::atomic<bool> done = false, exists = false; // done を最後に書く
 };
 
+std::optional<POINT> CursorOver(HWND window)
+{
+    POINT cursor{};
+    if (!GetCursorPos(&cursor) || GetAncestor(WindowFromPoint(cursor), GA_ROOT) != window) return std::nullopt;
+    return cursor;
+}
+
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
     Create(L"ImageViewerMain", LoadText(IDS_APP_NAME).c_str(), kStyle, WS_EX_CONTROLPARENT, nullptr,
            ScaleForDpi(kInitialSize.cx, dpi), ScaleForDpi(kInitialSize.cy, dpi));
     view_ = std::make_unique<ImageView>(hwnd_);
+    edge_ = std::make_unique<EdgeButton>(hwnd_, IDC_UNREGISTER);
     bar_ = std::make_unique<BottomBar>(hwnd_);
     notice_ = std::make_unique<NoticeBar>(hwnd_);
     if (!options.copies.folder.empty()) {
@@ -426,6 +436,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case WM_THEMECHANGED:
         if (bar_) bar_->Rebuild();
         if (notice_) notice_->Rebuild();
+        if (edge_) edge_->Rebuild();
         if (tiles_) tiles_->Rebuild();
         if (view_) InvalidateRect(view_->Handle(), nullptr, FALSE);
         return 0;
@@ -524,6 +535,11 @@ bool MainWindow::HandleKey(const MSG& message)
     case VK_DOWN: MoveFolder(1); return true;
     case VK_HOME: AfterMove(state_.MoveToFirst()); return true;
     case VK_END: AfterMove(state_.MoveToLast()); return true;
+    case VK_PRIOR:
+    case VK_NEXT:
+        if (const std::optional<size_t> index = CurrentIndex(); index && !repeated && GetKeyState(VK_SHIFT) >= 0) // 押し続けて、何周もしないようにする
+            Rate(StepRating(records_.Rating(library_.At(*index).key), message.wParam == VK_PRIOR ? 1 : -1));
+        return true;
     case VK_DELETE:
         if (!repeated && GetKeyState(VK_SHIFT) >= 0) ToggleMark(); // Shift+Delete は、ほかのアプリでは完全な削除なので使わない
         return true;
@@ -563,6 +579,7 @@ void MainWindow::OnCommand(int command)
     case IDC_REMOVE_TILES:
         if (listMode_) RemoveSelected(tiles_->SelectedAll());
         break;
+    case IDC_UNREGISTER: RemoveViewing(); break;
     case IDC_FULLSCREEN: SetFullscreen(!beforeFullscreen_); break;
     case IDC_ZOOM_IN: view_->ZoomBy(1); break;
     case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
@@ -697,7 +714,7 @@ void MainWindow::UseSettings()
     const Range range = MemoryMbRange(GetMemoryStatus().installed);
     budget_.SetLimit(settings_.memoryMb ? std::clamp(settings_.memoryMb, range.min, range.max) << 20 : defaultMemory_);
     if (!copies_) return;
-    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}, ShrinkArea(settings_)};
+    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}, ShrinkArea(settings_), settings_.keepRating};
     for (const std::string& folder : settings_.oldFolders) copies.oldFolders.push_back(ToWide(folder));
     copies_->Configure(std::move(copies));
 }
@@ -1397,6 +1414,7 @@ void MainWindow::ApplyFolder()
 {
     const std::optional<size_t> index = CurrentIndex();
     if (!index) return;
+    HideRating(); // 前のフォルダーの評価
     const FolderEntry& entry = library_.At(*index);
     pageRequest_ = detailRequest_ = 0;
     openRequest_ = state_.BeginOpen(entry.path);
@@ -1473,6 +1491,22 @@ void MainWindow::RemoveSelected(const std::vector<size_t>& indices)
     RemoveFolders(now);
 }
 
+// 全画面で表示中のフォルダーを一覧から外し、次のフォルダーを表示する。最後なら前、残りがなければ一覧に戻る(docs/behavior.md 3.4)。
+void MainWindow::RemoveViewing()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    if (editing_ || !beforeFullscreen_ || listMode_ || !index) return;
+    const uint64_t id = current_;
+    const std::optional<size_t> next = NextFolder(1);
+    if (const std::optional<size_t> shown = next ? next : NextFolder(-1)) {
+        ShowFolder(*shown);
+    } else {
+        SetFullscreen(false);
+        ShowList();
+    }
+    if (const std::optional<size_t> left = library_.IndexOf(id)) RemoveFolders({*left});
+}
+
 // indices は昇順
 void MainWindow::RemoveFolders(const std::vector<size_t>& indices)
 {
@@ -1542,6 +1576,7 @@ void MainWindow::SetListMode(bool list)
     ShowWindow(shown, SW_SHOWNA);
     ShowWindow(hidden, SW_HIDE);
     if (focused && GetActiveWindow() == hwnd_) SetFocus(shown);
+    if (list && std::exchange(edgeVisible_, false)) Layout();
     UpdateNotice();
 }
 
@@ -1845,11 +1880,21 @@ void MainWindow::Rate(int rating)
     if (editing_ || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
     const std::vector<size_t> indices = Targets();
     if (indices.empty()) return;
+    const bool changed = records_.Rating(library_.At(indices.front()).key) != rating;
     recordsChanged_ = true;
     SaveSoon(); // 途中で止まっても、付けた分は保存する
-    for (const size_t index : indices) records_.SetRating(library_.At(index).path, rating);
+    std::vector<std::pair<std::string, int>> ratings;
+    for (const size_t index : indices) {
+        records_.SetRating(library_.At(index).path, rating);
+        ratings.emplace_back(library_.At(index).key, rating);
+    }
+    if (copies_) copies_->SetRatings(ratings);
     if (!listMode_) {
         UpdateTitle();
+        if (changed) { // 全画面では、タイトルが見えない
+            view_->SetNote(rating ? FormatText(IDS_RATING_SHORT, {std::to_wstring(rating)}) : LoadText(IDS_NOT_RATED));
+            SetTimer(hwnd_, kRatingTimer, kRatingShownMs, nullptr);
+        }
     } else if (filter_.Empty()) {
         for (const size_t index : indices) tiles_->Redraw(index);
     } else { // 当てはまらなくなったものは隠し、一覧から外したときと同じ位置を選ぶ
@@ -1857,6 +1902,12 @@ void MainWindow::Rate(int rating)
         RefreshTiles(indices.back() + 1 - indices.size(), true);
         Replan();
     }
+}
+
+void MainWindow::HideRating()
+{
+    KillTimer(hwnd_, kRatingTimer);
+    view_->SetNote({});
 }
 
 // 評価を付けたすべてのフォルダーを、CSV に書き出す(docs/behavior.md 5.6)。保存先は応答しないことがあるので、裏で書く。
@@ -2284,6 +2335,12 @@ std::wstring MainWindow::TileTip(size_t index) const
 
 void MainWindow::OnStateLoaded()
 {
+    if (std::optional<std::vector<FolderRecord>> records = store_ ? store_->TakeRecords() : std::nullopt) {
+        records_.Merge(std::move(*records));
+        std::vector<std::pair<std::string, int>> ratings;
+        for (const FolderRecord& record : records_.Rated()) ratings.emplace_back(PathKey(record.path), record.rating);
+        if (copies_) copies_->SetRatings(ratings); // 設定を渡すと複製を消し始めるので、その前に伝える
+    }
     if (std::optional<Settings> settings = store_ ? store_->TakeSettings() : std::nullopt) {
         settings_ = std::move(*settings);
         LogEvent("settings: " + OneLine(FormatSettings(settings_)));
@@ -2291,7 +2348,6 @@ void MainWindow::OnStateLoaded()
     }
     const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
     if (!saved) return;
-    if (std::optional<std::vector<FolderRecord>> records = store_->TakeRecords()) records_.Merge(std::move(*records));
     if (!listMode_) {
         view_->SetStretch(Stretched());
         UpdateTitle();
@@ -2446,6 +2502,8 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kOrderLockedTimer);
         orderLocked_ = false;
         UpdateNotice();
+    } else if (timer == kRatingTimer) {
+        HideRating();
     } else if (timer == kExportTimer) {
         KillTimer(hwnd_, kExportTimer);
         if (export_ == ExportState::Done) export_ = ExportState::None;
@@ -2463,19 +2521,25 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kRecoverTimer);
         Recover();
     } else if (timer == kFullscreenTimer && beforeFullscreen_) {
-        POINT cursor{};
-        RECT window{};
-        GetCursorPos(&cursor);
-        GetWindowRect(hwnd_, &window);
-        const bool nearBottom = cursor.x >= window.left && cursor.x < window.right && cursor.y < window.bottom &&
-                                cursor.y >= window.bottom - bar_->Height() &&
-                                GetAncestor(WindowFromPoint(cursor), GA_ROOT) == hwnd_;
-        const bool visible = autoHide_.Update(nearBottom || bar_->HasFocus(), std::chrono::steady_clock::now());
-        if (visible != barVisible_) {
-            barVisible_ = visible;
-            Layout();
-        }
+        ShowEdges();
     }
+}
+
+// 全画面で、マウスを寄せた端に、下部バーか登録解除ボタンを出す。
+void MainWindow::ShowEdges()
+{
+    RECT window{};
+    GetWindowRect(hwnd_, &window);
+    const std::optional<POINT> cursor = cursor_(hwnd_);
+    const Size area{static_cast<uint32_t>(window.right - window.left), static_cast<uint32_t>(window.bottom - window.top)};
+    const ScreenEdge edge = cursor ? EdgeAt(cursor->x - window.left, cursor->y - window.top, area, bar_->Height(), edge_->Width()) : ScreenEdge::None;
+    const auto now = std::chrono::steady_clock::now();
+    const bool bar = autoHide_.Update(edge == ScreenEdge::Bottom || bar_->HasFocus(), now);
+    const bool button = edgeHide_.Update(edge == ScreenEdge::Right || edge_->Pressed(), now) && !listMode_ && CurrentIndex();
+    if (bar == barVisible_ && button == edgeVisible_) return;
+    barVisible_ = bar;
+    edgeVisible_ = button;
+    Layout();
 }
 
 void MainWindow::AfterMove(bool moved)
@@ -2677,6 +2741,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
         }
         beforeFullscreen_ = placement;
         autoHide_.Reset();
+        edgeHide_.Reset();
         barVisible_ = false;
         SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE);
         CoverMonitor();
@@ -2686,6 +2751,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
         const WINDOWPLACEMENT placement = *beforeFullscreen_;
         beforeFullscreen_.reset();
         barVisible_ = true;
+        edgeVisible_ = false;
         SetWindowLongPtrW(hwnd_, GWL_STYLE, kStyle | WS_VISIBLE);
         SetWindowPlacement(hwnd_, &placement);
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -2737,6 +2803,7 @@ void MainWindow::Layout()
         const int below = viewHeight / 2 + ScaleForDpi(kCenteredNoticeOffset, GetDpiForWindow(hwnd_));
         place = {(client.right - width) / 2, std::max(0, std::min(below, viewHeight - static_cast<int>(notice.cy))), (client.right - width) / 2 + width, 0};
     }
+    edge_->Place(client.right, client.bottom - (barVisible_ ? barHeight : 0), edgeVisible_); // 帯とバーは、この上に重ねる
     SetWindowPos(notice_->Handle(), HWND_TOP, place.left, place.top, place.right - place.left, notice.cy,
                  SWP_NOACTIVATE | (notice_->Visible() ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     // 全画面では画像の上に重ねる。画像の大きさは変えない。

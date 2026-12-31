@@ -135,11 +135,11 @@ struct ImageView::Graphics {
         return format;
     }
 
-    // 左上の隅に、地の色を付けて描く
-    void DrawMark(const std::wstring& text, COLORREF background, COLORREF color)
+    // 左上の隅の、left から右に、地の色を付けて描く。右端の位置を返す
+    float DrawMark(const std::wstring& text, float left, COLORREF background, COLORREF color)
     {
         const UINT dpi = GetDpiForWindow(hwnd);
-        const float margin = float(ScaleForDpi(kMarkMargin, dpi)), padding = float(ScaleForDpi(kMarkPadding, dpi)), height = float(ScaleForDpi(kMarkHeight, dpi));
+        const float top = float(ScaleForDpi(kMarkMargin, dpi)), padding = float(ScaleForDpi(kMarkPadding, dpi)), height = float(ScaleForDpi(kMarkHeight, dpi));
         ComPtr<IDWriteTextLayout> layout;
         Check(write->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), TextFormat(dpi).Get(), float(size.width), height, &layout), "CreateTextLayout");
         DWRITE_TEXT_METRICS measured{};
@@ -147,9 +147,10 @@ struct ImageView::Graphics {
         const float width = measured.width + 2 * padding;
         Check(layout->SetMaxWidth(width), "IDWriteTextLayout::SetMaxWidth");
         brush->SetColor(ToColor(background));
-        context->FillRectangle(D2D1::RectF(margin, margin, margin + width, margin + height), brush.Get());
+        context->FillRectangle(D2D1::RectF(left, top, left + width, top + height), brush.Get());
         brush->SetColor(ToColor(color));
-        context->DrawTextLayout({margin, margin}, layout.Get(), brush.Get());
+        context->DrawTextLayout({left, top}, layout.Get(), brush.Get());
+        return left + width;
     }
 
     void DrawMessage(const std::wstring& text, COLORREF color)
@@ -300,10 +301,21 @@ void ImageView::SetMark(const std::wstring& mark)
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void ImageView::SetNote(const std::wstring& note)
+{
+    if (note == note_) return;
+    note_ = note;
+    SetName(name_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void ImageView::SetName(std::wstring name)
 {
     name_ = std::move(name);
-    SetWindowTextW(hwnd_, mark_.empty() ? name_.c_str() : (name_ + L" (" + mark_ + L")").c_str());
+    std::wstring text = name_; // 読み上げにも使う
+    for (const std::wstring* added : {&mark_, &note_})
+        if (!added->empty()) text += L" (" + *added + L")";
+    SetWindowTextW(hwnd_, text.c_str());
 }
 
 Size ImageView::Area() const
@@ -426,7 +438,9 @@ void ImageView::Draw()
         fill(right, highContrast ? GetSysColor(COLOR_WINDOW) : RGB(0, 0, 0), 0.5f);
         fill(static_cast<float>(length), highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kFocusOnDark, 0.8f);
     }
-    if (!mark_.empty()) g.DrawMark(mark_, highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kMarkBackground, highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : kMarkText);
+    float left = static_cast<float>(ScaleForDpi(kMarkMargin, dpi));
+    if (!mark_.empty()) left = float(ScaleForDpi(kMarkPadding, dpi)) + g.DrawMark(mark_, left, highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kMarkBackground, highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : kMarkText);
+    if (!note_.empty()) g.DrawMark(note_, left, highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kDarkBackground, highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : kDarkText);
     Check(g.context->EndDraw(), "ID2D1DeviceContext::EndDraw");
     Check(g.swapChain->Present(1, 0), "IDXGISwapChain::Present");
     DropUnusedBitmaps(); // 拡大用の画像は大きいので、使い終えたらすぐに手放す
