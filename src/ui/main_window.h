@@ -16,8 +16,10 @@
 #include "platform/preloader.h"
 #include "platform/sign_in.h"
 #include "platform/state_store.h"
+#include "platform/text_file.h"
 #include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
+#include "ui/folder_picker.h"
 #include "ui/folder_tiles.h"
 #include "ui/history_dialog.h"
 #include "ui/image_view.h"
@@ -55,6 +57,8 @@ public:
         std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
         std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
         std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
+        std::function<std::optional<std::wstring>(HWND)> pickCsvFile = PickCsvFile;
+        std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile = ExportTextFile;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -178,6 +182,9 @@ private:
     void AddRated();
     UniqueMenu MakeRateMenu(const std::vector<size_t>& indices) const;
     void UpdateTitle();
+    void ExportRatings();
+    void OnExported();
+    void EndExport(ExportState state);
     void ShowOrderMenu();
     UniqueMenu MakeOrderMenu() const;
     void OnContextMenu(HWND from, LPARAM position);
@@ -255,6 +262,14 @@ private:
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;
     std::function<SignInResult(HWND, const std::wstring&)> signIn_;
+    struct ExportBox;
+    std::shared_ptr<ExportBox> exportBox_;
+    std::function<std::optional<std::wstring>(HWND)> pickCsvFile_;
+    std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile_;
+    ExportState export_ = ExportState::None;
+    size_t exportCount_ = 0;
+    uint64_t exportId_ = 0;
+    bool exportShown_ = false; // すぐに終わる書き出しでは、「書き出し中」を出さない
     std::string signingIn_; // サインイン中の接続先。なければ空
     GroupRunner background_{1, 1};
     std::chrono::milliseconds slowDelay_;

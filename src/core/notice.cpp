@@ -22,6 +22,11 @@ Notice MakeNotice(const NoticeState& state)
         notice.cancel = true;
         return notice;
     }
+    if (state.list && state.exported != ExportState::None) {
+        notice.text = state.exported == ExportState::Running ? NoticeText::Exporting : state.exported == ExportState::Done ? NoticeText::Exported : NoticeText::ExportFailed;
+        notice.cancel = state.exported == ExportState::Running;
+        return notice;
+    }
     if (state.list && state.noMatch) {
         notice.text = NoticeText::NoMatch;
         return notice;

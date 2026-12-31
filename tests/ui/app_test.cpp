@@ -2603,7 +2603,7 @@ TEST(ViewMenuFollowsState)
     const Album album(2);
     Local app;
     const HWND view = app.window.View().Handle();
-    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"(絞り込み...)", L"(すべて再読み込み\tCtrl+F5)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
+    CHECK(MenuItems(app.window, view, -1) == Lines({L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"(絞り込み...)", L"(すべて再読み込み\tCtrl+F5)", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"})); // 登録がない
     app.window.OpenFolder(album.root.Path().wstring());
     CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
     CHECK(MenuItemsByKey(app.window, view) ==
@@ -2644,7 +2644,7 @@ TEST(TileMenuCoversSelection)
         return POINT{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
     };
     const Lines one{L"開く\tEnter", L"評価", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"再読み込み\tF5", L"一覧から外す\tDelete"},
-        blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"全画面\tF11", L"設定...\tCtrl+,"};
+        blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"};
     Choose(tiles, {1, 2});
     CHECK(MenuItemsByClick(app.window, tiles.List(), at(1)) == several);
     CHECK(tiles.SelectedAll() == Indices({1, 2})); // 選択中のタイルなら、すべてが対象
@@ -3030,4 +3030,59 @@ TEST(AllocationFailureInFilterIsRecovered)
         CHECK_EQ(app.window.Folders().Count(), 4u);
     }
     CHECK(injected > 20);
+}
+
+TEST(RatingsAreExported)
+{
+    const Album album(3);
+    const TempFolder out;
+    const auto file = out.Path() / L"評価.csv";
+    iv::MainWindow::Options options;
+    std::optional<std::wstring> path;
+    std::atomic<bool> hang = false;
+    std::atomic<int> written = 0;
+    options.pickCsvFile = [&](HWND) { return path; };
+    options.exportFile = [&](const std::wstring& target, std::string_view text, const std::stop_token& stop) {
+        CHECK(WaitUntil([&] { return !hang || stop.stop_requested(); }));
+        const DWORD code = iv::ExportTextFile(target, text, stop);
+        ++written;
+        return code;
+    };
+    Local app(options);
+    ListFolders(app, album, 3);
+    iv::MainWindow& window = app.window;
+    const auto command = [&](int id) { SendMessageW(window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
+    Choose(window.Tiles(), {1});
+    Press(app, '5');
+    Choose(window.Tiles(), {0});
+    Press(app, '2');
+    window.RemoveFolder(1); // 一覧にないものも含む
+    command(IDC_EXPORT_RATINGS); // 取り消した
+    CHECK(app.Until([&] { return window.Settled(); }));
+    CHECK(written == 0 && NoticeLine(window).empty());
+    path = file.wstring();
+    command(IDC_EXPORT_RATINGS);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"2件の評価を書き出しました"; }));
+    const std::string expected = "\xEF\xBB\xBFパス,評価\r\n" + iv::ToUtf8(album.Path(1)) + ",2\r\n" + iv::ToUtf8(album.Path(2)) + ",5\r\n";
+    CHECK_EQ(FileText(file), expected);
+
+    Choose(window.Tiles(), {0});
+    Press(app, '0');
+    {
+        const iv::UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        command(IDC_EXPORT_RATINGS);
+        CHECK(app.Until([&] { return NoticeLine(window).starts_with(L"評価を書き出せません。"); }));
+    }
+    CHECK_EQ(FileText(file), expected);
+    hang = true; // 保存先が応答しない
+    command(IDC_EXPORT_RATINGS);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"評価を書き出し中" && NoticeButton(window, IDC_CANCEL_LOADING); }));
+    command(IDC_CANCEL_LOADING);
+    CHECK(NoticeLine(window).empty());
+    CHECK(app.Until([&] { return written == 3; }));
+    CHECK_EQ(FileText(file), expected);
+    hang = false;
+    command(IDC_EXPORT_RATINGS);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"1件の評価を書き出しました"; }));
+    CHECK(std::distance(std::filesystem::directory_iterator(out.Path()), std::filesystem::directory_iterator()) == 1);
 }
