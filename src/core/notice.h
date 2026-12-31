@@ -31,6 +31,8 @@ enum class NoticeText {
     AlreadyListed,    // 追加しようとしたフォルダーが、すでに一覧にある
     Opening,          // 複数のフォルダーを開いている
     Completed,        // 複数のフォルダーを、開き終えたか読み直し終えた
+    UpdateAvailable,  // 新しい版がある
+    UpdateNotOpened,  // 更新の画面を開けなかった
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -44,8 +46,9 @@ struct Notice {
     bool unfilter = false; // 絞り込みを解除するボタンを出す
     bool dismiss = false; // 登録済みのフォルダーを読み直すボタンと、知らせを閉じるボタンを出す
     bool done = false; // すべて成功した。緑の帯にする
+    bool update = false; // 「更新」と「後で」のボタンを出す
     bool operator==(const Notice&) const = default;
-    bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel && !settings && !unfilter && !dismiss; }
+    bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel && !settings && !unfilter && !dismiss && !update; }
 };
 
 // 複製と保存の状態
@@ -83,6 +86,8 @@ struct NoticeState {
     bool alreadyListed = false; // 登録済みのフォルダーを追加しようとした。閉じるまで続く
     bool opening = false;       // 複数のフォルダーを開いていて、すぐには終わらない
     CompletionState completion = CompletionState::None;
+    bool updateAvailable = false; // 新しい版がある。「後で」を押すまで続く
+    bool updateNotOpened = false; // その更新の画面を開けなかった
 };
 
 Notice MakeNotice(const NoticeState& state);

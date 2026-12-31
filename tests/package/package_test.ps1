@@ -36,8 +36,9 @@ try {
     $excluded = $manifest.Package.Properties.ChildNodes | Where-Object { $_.NamespaceURI -like '*/virtualization/*' }
     Check 'saved data stays in the usual folder' ($excluded.InnerText.Trim() -eq '$(KnownFolder:LocalAppData)\ImageViewer')
     $names = Get-ChildItem $files -Recurse -File | ForEach-Object { $_.FullName.Substring($files.Length + 1) }
-    $extra = $names | Where-Object { $_ -notmatch '^(AppxManifest\.xml|AppxBlockMap\.xml|\[Content_Types\]\.xml|resources\.pri|ImageViewer\.exe|Assets\\[\w.-]+\.png)$' }
+    $extra = $names | Where-Object { $_ -notmatch '^(AppxManifest\.xml|AppxBlockMap\.xml|\[Content_Types\]\.xml|resources\.pri|update-source\.txt|ImageViewer\.exe|Assets\\[\w.-]+\.png)$' }
     Check "unexpected files: $extra" (-not $extra)
+    Check 'where to look for new versions' ([IO.File]::ReadAllText((Join-Path $files 'update-source.txt')) -ceq "$location\ImageViewer.appinstaller")
     Check 'icons' (@($names | Where-Object { $_ -like 'Assets\*' }).Count -ge 10)
 
     Check 'an existing package is not replaced' (Fails { & $script -Binary $Binary -Location $location -OutputFolder $out -Unsigned })

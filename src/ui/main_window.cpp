@@ -36,6 +36,7 @@ constexpr UINT kCopiesMessage = WM_APP + 6;    // 同じく CopyStore が持つ
 constexpr UINT kStartCheckedMessage = WM_APP + 7; // 同じく StartCheck が持つ
 constexpr UINT kExportedMessage = WM_APP + 8;  // 同じく ExportBox が持つ
 constexpr UINT kDeletionMessage = WM_APP + 9;  // 同じく DeletionJob が持つ
+constexpr UINT kUpdateMessage = WM_APP + 10;  // 同じく UpdateBox が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーと登録解除ボタンを出すか確かめる
@@ -204,6 +205,12 @@ struct MainWindow::ExportBox {
     std::optional<std::pair<uint64_t, DWORD>> result; // 番号と、エラーコード
 };
 
+struct MainWindow::UpdateBox {
+    std::mutex mutex;
+    std::optional<std::optional<AppVersion>> found; // 確かめ終えたら入る。中が空なら、分からなかった
+    std::optional<bool> opened;
+};
+
 // 1回の削除。ワーカーは finished を true にするまで、UI は次の仕事を渡すまで、ほかの項目に触れる
 struct MainWindow::DeletionJob {
     std::vector<std::string> paths; // フォルダー。plans、results と同じ順
@@ -248,7 +255,7 @@ std::optional<POINT> CursorOver(HWND window)
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), completedTime_(options.completedTime), troubleTime_(options.troubleTime), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), completedTime_(options.completedTime), troubleTime_(options.troubleTime), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), updateBox_(std::make_shared<UpdateBox>()), versionText_(options.version), findVersion_(options.findVersion), openUpdate_(options.openUpdate), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -319,6 +326,10 @@ MainWindow::MainWindow(const Options& options)
     UpdateBar();
     SetFocus(Content());
     if (!options.stateFolder.empty()) store_ = std::make_unique<StateStore>(options.stateFolder, Notifier(hwnd_, kStateMessage));
+    if (findVersion_) {
+        update_.status = UpdateStatus::Unknown;
+        CheckUpdate();
+    }
 }
 
 MainWindow::~MainWindow() = default;
@@ -403,10 +414,11 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kSignedInMessage: OnSignedIn(); return 0;
     case kExportedMessage: OnExported(); return 0;
     case kDeletionMessage: OnDeletion(); return 0;
+    case kUpdateMessage: OnUpdate(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
     case kStartCheckedMessage: FinishStartCheck(false); return 0;
     case WM_CLOSE:
-        if (editing_ || !ConfirmExit()) return 0; // 開いている画面を、先に閉じてもらう
+        if (!closing_ && (editing_ || !ConfirmExit())) return 0; // 開いている画面を、先に閉じてもらう
         return std::nullopt;
     case WM_DEVICECHANGE: OnDeviceChange(wParam, lParam); return TRUE;
     case WM_COMMAND: OnCommand(LOWORD(wParam)); return 0;
@@ -451,12 +463,16 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
         if (view_) InvalidateRect(view_->Handle(), nullptr, FALSE);
         return 0;
     case WM_ERASEBKGND: return 1; // 子ウィンドウが全体を覆う
-    case WM_ENDSESSION: // Windows の終了。この後すぐに止められるので、ここで書き終える
+    case WM_ENDSESSION: // Windows の終了か、更新での入れ替え。この後すぐに止められるので、ここで書き終える
         if (wParam) {
             LogEvent("the session is ending");
             RememberPosition();
             SaveState();
             store_.reset();
+            if (lParam & ENDSESSION_CLOSEAPP) { // 入れ替えでは、画面を開いていても、尋ねずに終わる
+                closing_ = true;
+                if (!PostMessageW(hwnd_, WM_CLOSE, 0, 0)) LogFailure("PostMessageW", GetLastError());
+            }
         }
         return 0;
     case WM_DESTROY:
@@ -617,6 +633,12 @@ void MainWindow::OnCommand(int command)
         UpdateNotice();
         SetFocus(Content());
         break;
+    case IDC_UPDATE_START: StartUpdate(); SetFocus(Content()); break;
+    case IDC_UPDATE_LATER:
+        update_.postponed = true;
+        UpdateNotice();
+        SetFocus(Content());
+        break;
     case IDC_CANCEL_LOADING:
         if (shownNotice_ == NoticeText::MarksChecking || shownNotice_ == NoticeText::Deleting) CancelDeletion();
         else if (shownNotice_ == NoticeText::Exporting) EndExport(ExportState::None);
@@ -711,6 +733,10 @@ void MainWindow::OpenSettings()
         };
         context.confirmClearCopies = confirmClearCopies_;
     }
+    context.version = versionText_;
+    context.update = [this] { return update_; };
+    context.checkUpdate = [this] { CheckUpdate(); };
+    context.startUpdate = [this] { StartUpdate(); };
     std::optional<Settings> edited;
     {
         const FlagScope editing(editing_);
@@ -1079,6 +1105,7 @@ bool MainWindow::ConfirmExit()
             return true; // 確認できないときも、終了はできるようにする
         }
         if (pressed != IDRETRY) return pressed == IDOK;
+        if (!store_) return true; // 尋ねている間に、Windows の終了か更新で書き終えた
     }
     return true;
 }
@@ -1504,6 +1531,8 @@ void MainWindow::UpdateNotice()
     // 全画面では、見るのを妨げないように出さない。閲覧はそのまま続けられる
     if (!beforeFullscreen_) {
         state.opening = opening_.total > 0;
+        state.updateAvailable = update_.status == UpdateStatus::Available && !update_.postponed;
+        state.updateNotOpened = update_.openFailed;
         if (completion_) state.completion = completion_->failed > 0 ? CompletionState::Partly : CompletionState::Done;
         const CopyStore::Status status = copies_ ? copies_->State() : CopyStore::Status::Ok;
         state.storage = store_ && store_->Failing()                    ? StorageState::SaveFailed
@@ -1525,7 +1554,10 @@ void MainWindow::UpdateNotice()
     if (notice.settings) content.commands.push_back(IDC_SETTINGS);
     if (notice.unfilter) content.commands.push_back(IDC_CLEAR_FILTER);
     if (notice.dismiss) content.commands.insert(content.commands.end(), {IDC_RELOAD_LISTED, IDC_DISMISS});
+    if (notice.update) content.commands.insert(content.commands.end(), {IDC_UPDATE_START, IDC_UPDATE_LATER});
     content.done = notice.done;
+    if (notice.text == NoticeText::UpdateAvailable) content.text = FormatText(IDS_UPDATE_AVAILABLE, {ToWide(FormatVersion(update_.latest))});
+    if (notice.text == NoticeText::UpdateNotOpened) content.text = LoadText(IDS_UPDATE_NOT_OPENED);
     if (notice.text == NoticeText::Opening) {
         content.text = FormatText(IDS_OPENING, {std::to_wstring(opening_.done), std::to_wstring(opening_.total)});
         content.progress = static_cast<int>(opening_.done * 1000 / opening_.total);
@@ -2176,6 +2208,81 @@ void MainWindow::EndExport(ExportState state)
     exportShown_ = false;
     KillTimer(hwnd_, kExportTimer);
     if (state == ExportState::Running || state == ExportState::Done) SetTimer(hwnd_, kExportTimer, state == ExportState::Done ? kExportedMs : kNoticeDelayMs, nullptr);
+    UpdateNotice();
+}
+
+// 新しい版があるかを確かめる(docs/spec.md 9.3)。配布元は応答しないことがあるので、裏で読む。
+void MainWindow::CheckUpdate()
+{
+    if (!findVersion_ || update_.status == UpdateStatus::Checking || update_.opening) return;
+    update_.status = UpdateStatus::Checking;
+    try {
+        background_.Submit({4, L"update", false, [box = updateBox_, find = findVersion_, owner = hwnd_](const std::stop_token&) {
+            std::optional<AppVersion> found;
+            try {
+                found = find();
+            } catch (const std::exception& e) {
+                LogFailure(e.what(), 0);
+            }
+            {
+                const std::scoped_lock lock(box->mutex);
+                box->found = found;
+            }
+            if (!PostMessageW(owner, kUpdateMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 終了した
+        }});
+    } catch (const std::exception& e) { // メモリかスレッドが足りない
+        LogFailure(e.what(), 0);
+        update_.status = UpdateStatus::Unreachable;
+    }
+}
+
+// 更新の画面を開く。入れ替えは Windows に任せる。
+void MainWindow::StartUpdate()
+{
+    if (!openUpdate_ || update_.status != UpdateStatus::Available || update_.opening) return;
+    LogEvent("update: opening the installer for " + FormatVersion(update_.latest));
+    update_.opening = true;
+    update_.openFailed = false;
+    try {
+        background_.Submit({4, L"update", false, [box = updateBox_, open = openUpdate_, owner = hwnd_](const std::stop_token&) {
+            bool opened = false;
+            try {
+                opened = open();
+            } catch (const std::exception& e) {
+                LogFailure(e.what(), 0);
+            }
+            {
+                const std::scoped_lock lock(box->mutex);
+                box->opened = opened;
+            }
+            if (!PostMessageW(owner, kUpdateMessage, 0, 0)) LogFailure("PostMessageW", GetLastError()); // 終了した
+        }});
+    } catch (const std::exception& e) {
+        LogFailure(e.what(), 0);
+        update_.opening = false;
+        update_.openFailed = true;
+    }
+    UpdateNotice();
+}
+
+void MainWindow::OnUpdate()
+{
+    std::optional<std::optional<AppVersion>> found;
+    std::optional<bool> opened;
+    {
+        const std::scoped_lock lock(updateBox_->mutex);
+        found.swap(updateBox_->found);
+        opened.swap(updateBox_->opened);
+    }
+    if (found) {
+        update_ = AfterCheck(update_, ParseVersion(versionText_).value_or(AppVersion{}), *found);
+        LogEvent(update_.status == UpdateStatus::Available ? "update: " + FormatVersion(update_.latest) + " is available" : update_.status == UpdateStatus::Latest ? "update: none" : "update: could not check");
+    }
+    if (opened) {
+        update_.opening = false;
+        update_.openFailed = !*opened;
+        if (*opened) update_.postponed = true; // 更新の画面で取り消したら、「後で」と同じに扱う
+    }
     UpdateNotice();
 }
 

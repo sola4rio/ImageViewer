@@ -86,6 +86,9 @@ Notice MakeNotice(const NoticeState& state)
         } else if (state.alreadyListed) { // 今の操作への答えなので、長く続く容量不足より先に出す
             notice.text = NoticeText::AlreadyListed;
             notice.dismiss = true;
+        } else if (state.updateAvailable) { // 同じく「後で」で消せるので、消せない知らせより先に出す
+            notice.text = state.updateNotOpened ? NoticeText::UpdateNotOpened : NoticeText::UpdateAvailable;
+            notice.update = true;
         } else if (state.storage == StorageState::LowSpace) {
             notice.text = NoticeText::LowSpace;
         } else if (notice.unfilter) {

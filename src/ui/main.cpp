@@ -3,6 +3,7 @@
 #include "platform/log.h"
 #include "platform/pdf_document.h"
 #include "platform/state_store.h"
+#include "platform/update_source.h"
 #include "ui/main_window.h"
 #include "ui/resource.h"
 #include "version.h"
@@ -32,6 +33,13 @@ std::wstring StateFolder()
     for (int i = 1; arguments && i + 1 < count; ++i)
         if (arguments.get()[i] == std::wstring_view(L"--data-folder")) return arguments.get()[i + 1];
     return iv::DefaultStateFolder();
+}
+
+std::wstring ProgramFolder()
+{
+    std::wstring path(32768, L'\0'); // パスの上限
+    path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
+    return path.substr(0, path.find_last_of(L'\\'));
 }
 
 bool ActivateExisting(HANDLE instance)
@@ -121,6 +129,10 @@ int Run(int show)
     if (!instance.ShouldRun()) return 0;
     const std::unique_ptr<iv::Log> log = StartLog(options.stateFolder); // window より後に破棄し、終了の処理の失敗も残す
     iv::LogEvent("started");
+    if (const std::wstring installer = iv::FindUpdateSource(ProgramFolder()); !installer.empty()) {
+        options.findVersion = [installer] { return iv::ReadInstallerVersion(installer); };
+        options.openUpdate = [installer] { return iv::OpenInstaller(installer); };
+    }
     try {
         iv::MainWindow window(options);
         instance.Mark(window.Handle());

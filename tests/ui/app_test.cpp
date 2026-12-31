@@ -4562,3 +4562,183 @@ TEST(PdfAfterImagesClosesCleanly)
     CHECK(WaitUntil([&] { return app.ViewText() == L"1.pdf(2 / 3 ページ)"; }));
     CHECK_EQ(app.Close(), 0);
 }
+
+namespace {
+
+// 配布元の代わり。found を配布元にある版とする
+struct UpdateServer {
+    struct State {
+        std::atomic<int> checks = 0, opened = 0;
+        std::atomic<bool> blocked = false, opens = true;
+        std::mutex mutex;
+        std::optional<iv::AppVersion> found = iv::ParseVersion("1.1.0.0");
+    };
+    std::shared_ptr<State> state = std::make_shared<State>();
+
+    iv::MainWindow::Options Options() const
+    {
+        iv::MainWindow::Options options;
+        options.version = "1.0.0";
+        options.findVersion = [state = state] {
+            WaitUntil([&] { return !state->blocked; }, std::chrono::seconds(30));
+            const std::scoped_lock lock(state->mutex);
+            ++state->checks;
+            return state->found;
+        };
+        options.openUpdate = [state = state] { return ++state->opened, state->opens.load(); };
+        return options;
+    }
+    void Set(const char* version) const
+    {
+        const std::scoped_lock lock(state->mutex);
+        state->found = iv::ParseVersion(version);
+    }
+};
+
+const wchar_t kUpdateLine[] = L"新しい版 1.1.0 があります";
+
+} // namespace
+
+TEST(NewVersionIsAnnouncedUntilPostponed)
+{
+    const Album album(1);
+    const UpdateServer server;
+    Local app(server.Options());
+    iv::MainWindow& window = app.window;
+    CHECK(app.Until([&] { return NoticeLine(window) == kUpdateLine; }));
+    CHECK(NoticeButton(window, IDC_UPDATE_START) && NoticeButton(window, IDC_UPDATE_LATER) && !window.Notices().HasFocus());
+    window.OpenFolder(album.Path(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && window.Settled(); }));
+    CHECK(NoticeLine(window) == kUpdateLine);
+    app.Key(VK_F11); // 全画面では、見るのを妨げない
+    CHECK(app.Until([&] { return !window.Notices().Visible(); }));
+    app.Key(VK_F11);
+    CHECK(app.Until([&] { return NoticeLine(window) == kUpdateLine; }));
+    app.Key(VK_TAB); // キーボードだけでも選べる
+    CHECK(app.Until([&] { return GetFocus() == NoticeButton(window, IDC_UPDATE_START); }));
+    PostMessageW(GetFocus(), WM_KEYDOWN, VK_TAB, 1);
+    CHECK(app.Until([&] { return GetFocus() == NoticeButton(window, IDC_UPDATE_LATER); }));
+    PostMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 1);
+    CHECK(app.Until([&] { return !window.Notices().Visible() && GetFocus() == window.View().Handle(); }));
+    CHECK(server.state->opened == 0 && server.state->checks == 1);
+    UseDialog(window, [&](HWND dialog) { // 「後で」を押した後も、設定画面からは更新できる
+        CHECK(ItemText(dialog, IDC_UPDATE_STATUS) == L"バージョン 1.0.0(新しい版 1.1.0 があります)" && ItemText(dialog, IDC_UPDATE) == L"更新(&U)");
+        PostMessageW(GetDlgItem(dialog, IDC_UPDATE), BM_CLICK, 0, 0);
+        CHECK(WaitUntil([&] { return server.state->opened == 1; }));
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+}
+
+TEST(UpdateButtonOpensInstaller)
+{
+    const UpdateServer server;
+    server.state->opens = false;
+    Local app(server.Options());
+    iv::MainWindow& window = app.window;
+    CHECK(app.Until([&] { return NoticeLine(window) == kUpdateLine; }));
+    SendMessageW(NoticeButton(window, IDC_UPDATE_START), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"更新の画面を開けません。もう一度お試しください"; }));
+    server.state->opens = true;
+    SendMessageW(NoticeButton(window, IDC_UPDATE_START), BM_CLICK, 0, 0);
+    CHECK(app.Until([&] { return !window.Notices().Visible(); }));
+    CHECK(server.state->opened == 2 && IsWindow(window.Handle())); // 自分では終わらない
+}
+
+TEST(NothingIsAnnouncedWithoutNewVersion)
+{
+    const UpdateServer server;
+    for (const char* version : {"1.0.0", "0.9.9", ""}) {
+        server.Set(version);
+        const int before = server.state->checks;
+        Local app(server.Options());
+        CHECK(app.Until([&] { return server.state->checks == before + 1; }));
+        UseDialog(app.window, [&](HWND dialog) {
+            const wchar_t* expected = *version ? L"バージョン 1.0.0(最新)" : L"バージョン 1.0.0(更新を確認できません)";
+            CHECK(WaitUntil([&] { return ItemText(dialog, IDC_UPDATE_STATUS) == expected; }));
+            PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+        });
+        CHECK(!app.window.Notices().Visible());
+    }
+}
+
+TEST(SettingsCheckForUpdate)
+{
+    const UpdateServer server;
+    server.Set("");
+    Local app(server.Options());
+    CHECK(app.Until([&] { return server.state->checks == 1; }));
+    UseDialog(app.window, [&](HWND dialog) {
+        const auto status = [&] { return ItemText(dialog, IDC_UPDATE_STATUS); };
+        CHECK(WaitUntil([&] { return status() == L"バージョン 1.0.0(更新を確認できません)"; }));
+        CHECK(ItemText(dialog, IDC_UPDATE) == L"更新を確認(&U)" && Enabled(dialog, IDC_UPDATE));
+        server.state->blocked = true; // 配布元が応答しない
+        PostMessageW(GetDlgItem(dialog, IDC_UPDATE), BM_CLICK, 0, 0);
+        CHECK(WaitUntil([&] { return status() == L"バージョン 1.0.0(更新を確認中)"; }));
+        Click(dialog, IDC_UPDATE); // 続けて押しても、2つ目は始めない
+        CHECK(Enabled(dialog, IDOK));
+        server.Set("1.0.0");
+        server.state->blocked = false;
+        CHECK(WaitUntil([&] { return status() == L"バージョン 1.0.0(最新)"; }));
+        CHECK_EQ(server.state->checks.load(), 2);
+        server.Set("1.1.0");
+        PostMessageW(GetDlgItem(dialog, IDC_UPDATE), BM_CLICK, 0, 0);
+        CHECK(WaitUntil([&] { return ItemText(dialog, IDC_UPDATE) == L"更新(&U)"; }));
+        server.state->opens = false;
+        PostMessageW(GetDlgItem(dialog, IDC_UPDATE), BM_CLICK, 0, 0);
+        CHECK(WaitUntil([&] { return ItemText(dialog, IDC_MESSAGE) == L"更新の画面を開けません。もう一度お試しください"; }));
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    CHECK(app.window.Notices().Visible()); // 閉じても、帯で知らせている
+    Local other; // インストールしていない版
+    UseDialog(other.window, [&](HWND dialog) {
+        CHECK(ItemText(dialog, IDC_UPDATE_STATUS).ends_with(L"(未インストール)") && !Enabled(dialog, IDC_UPDATE));
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+}
+
+TEST(UnresponsiveUpdateSourceDoesNotDelayExit)
+{
+    const UpdateServer server;
+    server.state->blocked = true;
+    std::chrono::steady_clock::time_point begin;
+    {
+        Local app(server.Options());
+        CHECK(!app.window.Notices().Visible());
+        begin = std::chrono::steady_clock::now();
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(2));
+    server.state->blocked = false;
+}
+
+// 更新のときは、開いている画面があっても、記録を保存して終わる
+TEST(ClosingForUpdateSavesAndExits)
+{
+    const Album album(2);
+    for (const int command : {0, IDC_SETTINGS, IDC_HISTORY, IDC_OPEN, IDC_RESET_ALL}) {
+        const TempFolder data;
+        const App app(IV_APP_PATH, data);
+        app.Drop({album.Path(1), album.Path(2)});
+        CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg" && FileText(data.Path() / L"folders.txt").find("\\2") != std::string::npos; }));
+        app.Key(VK_RIGHT);
+        CHECK(WaitUntil([&] { return app.ViewText() == L"2.jpg"; }));
+        HWND dialog = nullptr;
+        if (command == IDC_RESET_ALL) {
+            app.Key(VK_ESCAPE);
+            CHECK(WaitUntil([&] { return app.ListShown(); }));
+        }
+
+        if (command) {
+            CHECK(WaitUntil([&] {
+                PostMessageW(app.Main(), WM_COMMAND, command, 0);
+                return WaitUntil([&] { return (dialog = FindDialog(app.ProcessId())) != nullptr; }, std::chrono::milliseconds(1000));
+            }));
+        }
+        CHECK(SendMessageW(app.Main(), WM_QUERYENDSESSION, 0, ENDSESSION_CLOSEAPP) != 0);
+        SendMessageW(app.Main(), WM_ENDSESSION, TRUE, ENDSESSION_CLOSEAPP);
+        PostMessageW(app.Main(), WM_CLOSE, 0, 0);
+        DWORD code = 99;
+        if (!CHECK(WaitForSingleObject(app.Process(), 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(app.Process(), &code) && code == 0)) std::cerr << "  command " << command << " code " << code << "\n";
+        CHECK(FileText(data.Path() / L"folders.txt").find("2.jpg") != std::string::npos); // 最後に見た位置
+    }
+}

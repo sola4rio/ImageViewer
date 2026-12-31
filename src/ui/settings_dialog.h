@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/app_update.h"
 #include "core/settings.h"
 #include "platform/copy_store.h"
 
@@ -29,6 +30,10 @@ struct SettingsContext {
     std::function<void()> clearCopies, cancelClearing;
     std::function<size_t()> unreachable; // 複製を消すと見られなくなるフォルダーの数
     std::function<bool(HWND owner, const CopyStore::Storage& used, size_t unreachable)> confirmClearCopies; // 空なら確認画面を出す
+    std::string version; // 起動しているアプリの版
+    // 更新。OK を待たずに働く。空なら、確かめられない
+    std::function<UpdateState()> update;
+    std::function<void()> checkUpdate, startUpdate;
 };
 
 // 設定画面を出し、OK で確定した内容を返す。取り消したら空

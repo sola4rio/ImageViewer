@@ -1,5 +1,6 @@
 add_library(iv_core STATIC
     core/amount_text.cpp core/amount_text.h
+    core/app_update.cpp core/app_update.h
     core/auto_hide.cpp core/auto_hide.h
     core/copy_index.cpp core/copy_index.h
     core/copy_plan.cpp core/copy_plan.h
@@ -53,8 +54,9 @@ add_library(iv_platform STATIC
     platform/state_store.cpp platform/state_store.h
     platform/text_file.cpp platform/text_file.h
     platform/thumbnail.cpp platform/thumbnail.h
+    platform/update_source.cpp platform/update_source.h
     platform/win_error.cpp platform/win_error.h)
-target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32 shlwapi shcore windowsapp)
+target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32 shlwapi shcore windowsapp xmllite)
 
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC
@@ -73,6 +75,7 @@ add_library(iv_ui STATIC
     ui/settings_dialog.cpp ui/settings_dialog.h
     ui/theme.h
     ui/window.h)
+target_include_directories(iv_ui PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated) # version.h
 target_link_libraries(iv_ui PUBLIC iv_platform comctl32 d2d1 d3d11 dwrite dxgi gdi32 shell32 user32)
 
 # 文字列とマニフェストは、実行ファイルごとに組み込む。
