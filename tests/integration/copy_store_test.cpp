@@ -279,6 +279,59 @@ TEST(CopyInUseIsRemovedLater)
     CHECK(WaitUntil([&] { return store.Count() == 0 && Files(temp.Path()).empty(); }));
 }
 
+// 期限は、利用者が最後に見た日時から数える。先読みや一覧の確認では延ばさない
+TEST(OnlyViewingExtendsRetention)
+{
+    const TempFolder temp;
+    const Clock clock;
+    const std::string viewed = "\\\\nas\\viewed", preloaded = "\\\\nas\\preloaded";
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    {
+        CopyStore store(options, kIgnore);
+        Fill(store, viewed, {Page(1)});
+        Fill(store, preloaded, {Page(1)});
+        *clock.now += 10 * kDay;
+        store.Touch(viewed);
+        Fill(store, preloaded, {Page(1), Page(2)}); // 新しいページを、先読みで複製した
+        CHECK_EQ(store.Count(), 3u);
+    }
+    *clock.now += 5 * kDay;
+    options.cleanupDelay = 0ms;
+    CopyStore store(options, kIgnore);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+    CHECK(Has(store, viewed, Page(1)));
+}
+
+// 記録を読み終える前に、一覧の確認が終わったり、フォルダーを開いたりした場合
+TEST(AccessBeforeLoadIsCountedCorrectly)
+{
+    const TempFolder temp;
+    const Clock clock;
+    const std::string viewed = "\\\\nas\\viewed", unlisted = "\\\\nas\\unlisted", checked = "\\\\nas\\checked";
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    {
+        CopyStore store(options, kIgnore);
+        for (const std::string& path : {viewed, unlisted, checked}) Fill(store, path, {Page(1)});
+    }
+    *clock.now += 10 * kDay;
+    {
+        CopyStore::Options waiting = options;
+        waiting.waitForSettings = true;
+        CopyStore store(waiting, kIgnore);
+        store.SetListing(viewed, List({Page(1)}), true);
+        store.SetListing(checked, List({Page(1)}), true);
+        store.Touch(viewed);
+        store.Touch(unlisted); // 保存場所の確認より先に開いた
+        store.Configure({options.folder, true, options.capacity, options.keep, false, {}});
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 3; }));
+    }
+    *clock.now += 5 * kDay;
+    options.cleanupDelay = 0ms;
+    CopyStore store(options, kIgnore);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() <= 2; }));
+    CHECK(Has(store, viewed, Page(1)) && Has(store, unlisted, Page(1)) && !Has(store, checked, Page(1)));
+}
+
 TEST(CapacityRemovesOlderFolders)
 {
     const TempFolder temp;

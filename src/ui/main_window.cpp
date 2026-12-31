@@ -1331,6 +1331,7 @@ void MainWindow::RecordView()
     if (!viewed_ || !index || listMode_ || !state_.Pages()) return;
     records_.SetViewed(library_.At(*index).path, now_(), state_.PageName());
     recordsChanged_ = true;
+    if (copies_) copies_->KeepViewing(library_.At(*index).path); // 開いたままめくっている間も、複製の期限を延ばす
 }
 
 // 閲覧中のフォルダーから離れる。RememberPosition の後に呼ぶ。
