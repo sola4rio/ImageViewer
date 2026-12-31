@@ -75,6 +75,7 @@ std::string FormatSettings(const Settings& settings)
     AppendLine(out, "copy-folder", settings.copyFolder);
     AppendLine(out, "copy-gb", std::to_string(settings.copyGb));
     AppendLine(out, "copy-days", std::to_string(settings.copyDays));
+    AppendLine(out, "keep-rating", std::to_string(settings.keepRating));
     AppendLine(out, "shrink", settings.shrink ? "1" : "0");
     for (const std::string& folder : settings.oldFolders) AppendLine(out, "old-folder", folder);
     AppendLine(out, "order", settings.order == FolderOrder::Newest ? "newest" : settings.order == FolderOrder::Oldest ? "oldest" : "manual");
@@ -118,6 +119,7 @@ ParsedSettings ParseSettings(std::string_view text)
         else if (TakePrefix(*line, "copy-folder\t")) settings.copyFolder = string(*line);
         else if (TakePrefix(*line, "copy-gb\t")) settings.copyGb = std::clamp(number(*line), kCopyGbRange.min, kCopyGbRange.max);
         else if (TakePrefix(*line, "copy-days\t")) settings.copyDays = std::clamp(number(*line), kCopyDaysRange.min, kCopyDaysRange.max);
+        else if (TakePrefix(*line, "keep-rating\t")) settings.keepRating = static_cast<int>(std::min<uint64_t>(number(*line), 5));
         else if (TakePrefix(*line, "shrink\t")) settings.shrink = number(*line) != 0;
         else if (TakePrefix(*line, "shrink-size\t")) {
             const size_t tab = line->find('\t');

@@ -36,6 +36,17 @@ TEST(OpenFolderIsRestored)
     CHECK(ParseSettings("ImageViewer-settings 1\nend\n").settings.openFolder.empty()); // この項目がなかった版の設定
 }
 
+TEST(KeepRatingIsRestored)
+{
+    for (int rating = 0; rating <= 5; ++rating) {
+        Settings settings;
+        settings.keepRating = rating;
+        CHECK(ParseSettings(FormatSettings(settings)).settings == settings);
+    }
+    CHECK_EQ(ParseSettings("ImageViewer-settings 1\nend\n").settings.keepRating, 4); // この項目がなかった版の設定
+    CHECK_EQ(ParseSettings("ImageViewer-settings 1\nkeep-rating\t9\nend\n").settings.keepRating, 5);
+}
+
 TEST(DamagedSettingsAreDetected)
 {
     const std::string text = FormatSettings({2048, false, "D:\\a", 100, 30, true, {"C:\\b"}});
