@@ -8,6 +8,8 @@ $out = Join-Path $work 'out'
 $location = '\\server\share & more\Image Viewer'
 $script:failed = 0
 function Check([string]$What, [bool]$Ok) { if (-not $Ok) { "FAILED: $What"; $script:failed++ } }
+# Get-FileHash is not found when PowerShell 7 started this process, as on GitHub Actions.
+function Get-Sha256([string]$Path) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($Path))) }
 function Fails([scriptblock]$Action) { try { & $Action | Out-Null; $false } catch { $true } }
 New-Item -ItemType Directory $work | Out-Null
 try {
@@ -30,7 +32,7 @@ try {
     $identity = $manifest.Package.Identity
     Check 'identity' ($identity.Name -eq $main.Name -and $identity.Publisher -eq $main.Publisher -and $identity.Publisher -eq 'CN=ImageViewer')
     Check 'manifest version' ($identity.Version -eq $four)
-    Check 'the same program' ((Get-FileHash (Join-Path $files 'ImageViewer.exe')).Hash -eq (Get-FileHash $Binary).Hash)
+    Check 'the same program' ((Get-Sha256 (Join-Path $files 'ImageViewer.exe')) -eq (Get-Sha256 $Binary))
     $excluded = $manifest.Package.Properties.ChildNodes | Where-Object { $_.NamespaceURI -like '*/virtualization/*' }
     Check 'saved data stays in the usual folder' ($excluded.InnerText.Trim() -eq '$(KnownFolder:LocalAppData)\ImageViewer')
     $names = Get-ChildItem $files -Recurse -File | ForEach-Object { $_.FullName.Substring($files.Length + 1) }
