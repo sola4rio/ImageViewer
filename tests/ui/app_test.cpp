@@ -3585,9 +3585,9 @@ TEST(FilterByLastViewedCountsLocalDays)
         Press(app, VK_RETURN);
         CHECK(app.Until([&] { return app.Shows("1.jpg") && ViewedAt(window, album.Path(3)) == now; }));
         Press(app, VK_DOWN);
-        CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg"); }));
+        CHECK(app.Until([&] { return window.State().Folder().ends_with("\\4") && app.Shows("1.jpg") && ViewedAt(window, album.Path(4)) == now; })); // 見たことになる前に移ると、記録されない
         Press(app, VK_UP);
-        CHECK(app.Until([&] { return window.State().Folder().ends_with("\\3") && app.Shows("1.jpg") && ViewedAt(window, album.Path(4)) == now; }));
+        CHECK(app.Until([&] { return window.State().Folder().ends_with("\\3") && app.Shows("1.jpg"); }));
         window.ShowList();
         CHECK(ShownNames(window).empty() && NoticeLine(window) == L"当てはまるフォルダーがありません");
 
