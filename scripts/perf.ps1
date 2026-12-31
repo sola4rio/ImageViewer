@@ -27,6 +27,7 @@ Invoke-Step 'settings with 50,000 copies: open, apply' $perf @('settings', $app,
 Invoke-Step 'copies: flip while copying, reopen' $perf @('copies', $Images)
 Invoke-Step '30 folders: move, list, reorder' $perf @('folders', $parent, '30')
 Invoke-Step '30 folders, 10,000 records: sort, rate, filter' $perf @('sort', $parent, '30')
+Invoke-Step '30 folders: unregister from the screen edge' $perf @('edge', $parent, '30')
 Invoke-Step 'history: 30 entries' $perf @('history', $parent, '30', '30')
 Invoke-Step 'history: 10,000 entries' $perf @('history', $parent, '30', '10000')
 Invoke-Step '30 folders: reload, unresponsive location' $perf @('reload', $parent, '30')
@@ -38,5 +39,6 @@ foreach ($case in @(1920, 1080, 0), @(3840, 2160, 0), @(1920, 1080, 256), @(3840
 Invoke-Step 'jump, zoom, pan' $perf @('zoom', $Images)
 Invoke-Step 'stretch small images' $perf @('stretch', 3840, 2160)
 Invoke-Step 'mark and delete 500 images' $perf @('delete', '500')
+Invoke-Step 'select and remove 300 folders soon after startup' $perf @('remove', $parent, '30', '300')
 Invoke-Step 'open, flip, close x100' $perf @('cycles', $Images)
 Complete-Report

@@ -145,6 +145,8 @@ struct CopyStore::Shared {
     std::unordered_map<std::string, std::shared_ptr<Folder>> folders; // PathKey ごと
     std::unordered_set<std::string> paused; // 全削除の後、まだ開き直していないフォルダー。複製も記録も作らない
     std::vector<std::string> loadedKeys;
+    std::unordered_map<std::string, int> ratings; // 評価を付けたものだけ
+    std::string viewing; // 最後に開いたフォルダー
     std::unordered_set<std::string> viewedEarly; // 記録を読み終える前に見たフォルダー
     std::optional<Settings> settings; // まだ反映していないもの
     std::vector<std::wstring> cleared;
@@ -197,6 +199,7 @@ struct CopyStore::Shared {
     }
     void OnViewed(const std::string& key) // mutex を持って呼ぶ
     {
+        viewing = key;
         if (!loaded) viewedEarly.insert(key); // まだ、どのフォルダーの記録があるか分からない
         else if (const auto folder = Find(key)) Push({Task::Kind::Access, folder});
     }
@@ -530,7 +533,8 @@ struct CopyStore::Shared {
         for (const auto& [key, folder] : folders) {
             if (folder->copies.empty() && !folder->savedPages) continue;
             list.push_back(folder);
-            usage.push_back({folder->accessed, folder->bytes});
+            const auto rating = ratings.find(key);
+            usage.push_back({folder->accessed, folder->bytes, rating == ratings.end() ? 0 : rating->second, key == viewing});
         }
         return list;
     }
@@ -675,7 +679,7 @@ struct CopyStore::Shared {
         waitingFolders.clear();
         std::vector<CopyUsage> usage;
         const auto list = Usage(usage);
-        for (const CleanupStep& step : PlanCleanup(usage, options.now(), static_cast<uint64_t>(options.keep.count()), options.capacity)) {
+        for (const CleanupStep& step : PlanCleanup(usage, options.now(), static_cast<uint64_t>(options.keep.count()), options.capacity, options.keepRating)) {
             if (Closing()) return;
             if (HasWork()) { // 多く消すときも、複製と設定の変更を待たせない
                 cleanupAt = Clock::now();
@@ -702,6 +706,7 @@ struct CopyStore::Shared {
             options.enabled = next.enabled;
             options.capacity = next.capacity;
             options.keep = next.keep;
+            options.keepRating = next.keepRating;
             options.shrink = next.shrink;
             options.shrinkSize = next.shrinkSize;
             if (moved) {
@@ -1070,6 +1075,15 @@ void CopyStore::KeepViewing(const std::string& path)
     const std::string key = PathKey(path);
     const std::scoped_lock lock(shared_->mutex);
     shared_->OnViewed(key);
+}
+
+void CopyStore::SetRatings(const std::vector<std::pair<std::string, int>>& ratings)
+{
+    const std::scoped_lock lock(shared_->mutex);
+    for (const auto& [key, rating] : ratings) {
+        if (rating) shared_->ratings[key] = rating;
+        else shared_->ratings.erase(key);
+    }
 }
 
 CopyStore::Status CopyStore::State() const

@@ -2,27 +2,31 @@
 
 #include <algorithm>
 #include <numeric>
+#include <tuple>
 
 namespace iv {
 
 namespace {
 
-std::vector<size_t> OldestFirst(const std::vector<CopyUsage>& folders)
+// 消す順番。最後に開いたものは、ほかで足りないときだけ消す
+std::vector<size_t> RemovalOrder(const std::vector<CopyUsage>& folders)
 {
     std::vector<size_t> order(folders.size());
     std::iota(order.begin(), order.end(), size_t{0});
-    std::ranges::stable_sort(order, {}, [&](size_t i) { return folders[i].accessed; });
+    std::ranges::stable_sort(order, {}, [&](size_t i) { return std::tuple(folders[i].viewing, folders[i].rating, folders[i].accessed); });
     return order;
 }
 
 } // namespace
 
-std::vector<CleanupStep> PlanCleanup(const std::vector<CopyUsage>& folders, uint64_t now, uint64_t keepSeconds, uint64_t capacity)
+std::vector<CleanupStep> PlanCleanup(const std::vector<CopyUsage>& folders, uint64_t now, uint64_t keepSeconds, uint64_t capacity, int keepRating)
 {
     std::vector<CleanupStep> steps;
     uint64_t total = 0;
-    const auto expired = [&](const CopyUsage& folder) { return folder.accessed < now && now - folder.accessed > keepSeconds; };
-    const std::vector<size_t> order = OldestFirst(folders);
+    const auto expired = [&](const CopyUsage& folder) {
+        return folder.accessed < now && now - folder.accessed > keepSeconds && (keepRating == 0 || folder.rating < keepRating);
+    };
+    const std::vector<size_t> order = RemovalOrder(folders);
     for (const size_t i : order) {
         if (expired(folders[i])) steps.push_back({i});
         else total += folders[i].bytes;
@@ -44,9 +48,10 @@ std::optional<std::vector<CleanupStep>> PlanRoom(const std::vector<CopyUsage>& f
     for (const CopyUsage& folder : folders) total += folder.bytes;
     const uint64_t room = capacity - need;
     std::vector<CleanupStep> steps;
-    for (const size_t i : OldestFirst(folders)) {
+    for (const size_t i : RemovalOrder(folders)) {
         if (total <= room) break;
-        if (i == self || folders[i].bytes == 0 || folders[i].accessed >= folders[self].accessed) continue;
+        if (i == self || folders[i].viewing || folders[i].bytes == 0) continue;
+        if (std::tuple(folders[i].rating, folders[i].accessed) >= std::tuple(folders[self].rating, folders[self].accessed)) continue;
         const uint64_t bytes = std::min(folders[i].bytes, total - room);
         steps.push_back({i, bytes});
         total -= bytes;

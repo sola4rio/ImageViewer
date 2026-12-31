@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <stop_token>
 #include <string>
 
@@ -27,7 +28,9 @@ public:
 
     // 同じ番号の仕事があれば、取り消してから加える。
     void Submit(Job job);
-    void Cancel(uint64_t id);
+    void Cancel(uint64_t id) { Cancel(std::span(&id, 1)); }
+    // ids は昇順。1件ずつ取り消すと、次に取り消す仕事を始めてしまう
+    void Cancel(std::span<const uint64_t> ids);
 
 private:
     struct State;

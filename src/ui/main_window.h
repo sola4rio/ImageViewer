@@ -21,6 +21,7 @@
 #include "platform/text_file.h"
 #include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
+#include "ui/edge_button.h"
 #include "ui/folder_picker.h"
 #include "ui/folder_tiles.h"
 #include "ui/history_dialog.h"
@@ -39,6 +40,9 @@
 
 namespace iv {
 
+// マウスの画面上の位置。window の手前に、ほかのウィンドウがあれば空
+std::optional<POINT> CursorOver(HWND window);
+
 class MainWindow : public Window<MainWindow> {
 public:
     struct Options {
@@ -54,6 +58,7 @@ public:
         CopyStore::Options copies; // folder が空なら複製しない
         std::function<std::vector<Size>()> monitorSizes = MonitorSizes;
         std::function<void(HWND, bool)> markFullscreen = MarkFullscreen;
+        std::function<std::optional<POINT>(HWND)> cursor = CursorOver;
         std::function<std::vector<std::wstring>(HWND, const std::wstring&)> pickFolders = PickFolders;
         std::function<bool(const std::wstring&)> folderExists = FolderExists; // ワーカーから呼ぶ
         std::function<bool(HWND)> confirmExit; // 保存できないまま終了するか。空なら確認画面を出す
@@ -94,6 +99,7 @@ public:
     void SetOrder(FolderOrder order);
     // 表示中か、一覧で選んだすべてのフォルダーに評価を付ける。0 なら消す
     void Rate(int rating);
+    void HideRating();
     // 表示中の画像に削除の印を付けるか、外す
     void ToggleMark();
     // 表示中か、一覧で選んだすべてのフォルダーの、印を付けた画像を消す。確認画面を出す
@@ -102,6 +108,7 @@ public:
     void SetFilter(RatingSet filter);
 
     NoticeBar& Notices() { return *notice_; }
+    EdgeButton& Unregister() { return *edge_; }
     ImageView& View() { return *view_; }
     FolderTiles& Tiles() { return *tiles_; }
     const Settings& CurrentSettings() const { return settings_; }
@@ -178,6 +185,8 @@ private:
     void ResetWaiting();
     void UpdateNotice();
     void RemoveFolders(const std::vector<size_t>& indices);
+    void RemoveViewing();
+    void ShowEdges();
     void RemoveSelected(const std::vector<size_t>& indices);
     void ReloadFolders(const std::vector<size_t>& indices, bool urgent);
     std::optional<size_t> MoveTiles(const std::vector<size_t>& indices, size_t before);
@@ -271,6 +280,7 @@ private:
     std::unique_ptr<ImageView> view_;
     std::unique_ptr<FolderTiles> tiles_;
     std::unique_ptr<BottomBar> bar_;
+    std::unique_ptr<EdgeButton> edge_;
     std::unique_ptr<NoticeBar> notice_;
     std::unique_ptr<PageLoader> loader_;
     std::unique_ptr<Preloader> preloader_;
@@ -282,6 +292,7 @@ private:
     std::function<std::vector<Size>()> monitorSizes_;
     std::function<void(HWND, bool)> markFullscreen_;
     UINT taskbarCreated_ = 0; // タスクバーが作り直されたときに届くメッセージ
+    std::function<std::optional<POINT>(HWND)> cursor_;
     std::chrono::milliseconds viewDelay_;
     bool viewTimer_ = false, viewed_ = false; // 「見た」と数えるのを待っている。もう数えた
     bool forgotten_ = false; // 閲覧中に履歴から消した。開き直すまで「見た」と数えない
@@ -351,7 +362,8 @@ private:
     bool replanTimer_ = false;
     bool saveTimer_ = false;
     int wheel_ = 0; // 1段階に満たないホイールの回転
-    AutoHide autoHide_;
+    AutoHide autoHide_, edgeHide_;
+    bool edgeVisible_ = false;
     bool barVisible_ = true;
     bool sizing_ = false; // ウィンドウの端をドラッグしている間
     std::optional<WINDOWPLACEMENT> beforeFullscreen_; // 値があれば全画面

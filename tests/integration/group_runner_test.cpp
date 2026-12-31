@@ -3,6 +3,7 @@
 #include "test.h"
 #include "wait_until.h"
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <vector>
@@ -66,6 +67,30 @@ TEST(CancelledJobGivesUpItsThread)
     CHECK(WaitUntil([&] { return done->Get() == std::vector<uint64_t>{3}; }));
     release->Set();
     CHECK(WaitUntil([&] { return stopped->load(); }));
+}
+
+TEST(CancellingManyStartsNoneOfThem)
+{
+    // まとめて取り消す仕事を、取り消しの途中で始めない。残した仕事は続ける
+    const auto release = std::make_shared<Event>();
+    const auto done = std::make_shared<Record>();
+    const auto started = std::make_shared<std::atomic<int>>(0);
+    GroupRunner runner(2, 2);
+    for (uint64_t id = 1; id <= 2; ++id) runner.Submit({id, L"nas", false, [=](const std::stop_token&) { ++*started; release->Wait(); }});
+    CHECK(WaitUntil([&] { return *started == 2; }));
+    std::vector<uint64_t> cancelled{1, 2};
+    for (uint64_t id = 3; id <= 300; ++id) {
+        runner.Submit({id, L"nas", false, [=](const std::stop_token&) { done->Add(id); }});
+        if (id != 150 && id != 299) cancelled.push_back(id);
+    }
+    runner.Cancel(cancelled);
+    CHECK(WaitUntil([&] { return done->Get().size() == 2; }));
+    release->Set();
+    runner.Submit({1000, L"nas", false, [=](const std::stop_token&) { done->Add(1000); }});
+    CHECK(WaitUntil([&] { return done->Get().size() == 3; }));
+    auto ids = done->Get();
+    std::ranges::sort(ids);
+    CHECK(ids == (std::vector<uint64_t>{150, 299, 1000}));
 }
 
 TEST(UrgentJobsRunFirst)
