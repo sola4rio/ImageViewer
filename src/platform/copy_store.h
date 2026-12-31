@@ -45,6 +45,15 @@ public:
         bool shrink = false;
         std::vector<std::wstring> oldFolders;
     };
+    // 複製の使用量と、全削除の様子
+    struct Storage {
+        uint64_t bytes = 0;
+        size_t count = 0;
+        bool counted = false;  // 記録を読み終え、数が確かになった
+        bool clearing = false; // 削除の途中
+        size_t left = 0;       // 前の削除で、使用中などで消せなかった数
+        bool failed = false;   // 前の削除を、メモリの不足などで続けられなかった
+    };
 
     // 前回の記録を裏で読む。notify は、記録を読んだとき、状態が変わったとき、前の複製先を消し終えたときに、ワーカースレッドから呼ぶ。
     CopyStore(Options options, std::function<void()> notify);
@@ -55,6 +64,11 @@ public:
 
     // 待たずに戻り、裏で切り替える。folder を変えたら、前の場所の複製は使わない。
     void Configure(Settings settings);
+    // 記録にある複製を、裏ですべて消す。待っている書き込みは捨てる。
+    // 今あるフォルダーは、次の Touch か次の起動まで、複製し直さない。
+    void Clear();
+    // 消した分は戻らない。残りは使い続ける
+    void CancelClear();
     // 複製を消し終えた、前の複製先
     std::vector<std::wstring> TakeCleared();
 
@@ -72,6 +86,8 @@ public:
     Status State() const; // 新しい複製を作らない設定なら Ok
     uint64_t Bytes() const;
     size_t Count() const;
+    Storage Used() const;
+    bool HasCopies(const std::string& path) const;
     // 記録を読み終え、待っている書き込みもない
     bool Idle() const;
 

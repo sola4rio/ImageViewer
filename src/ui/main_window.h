@@ -56,6 +56,7 @@ public:
         std::function<uint64_t()> now = UtcSeconds;
         std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory = ShowHistory;
         std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
+        std::function<bool(HWND, const CopyStore::Storage&, size_t)> confirmClearCopies; // 複製をすべて消すか。空なら確認画面を出す
         std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
         std::function<bool(HWND, size_t count, size_t hidden)> confirmReset; // すべてのフォルダーを最初のページに戻すか。空なら確認画面を出す
         std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
@@ -283,6 +284,7 @@ private:
     std::function<bool(HWND, size_t, size_t)> confirmReset_;
     std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings_;
     RatingSet filter_; // 空なら絞り込んでいない。保存しない
+    std::function<bool(HWND, const CopyStore::Storage&, size_t)> confirmClearCopies_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;
