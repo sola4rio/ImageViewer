@@ -1438,6 +1438,92 @@ TEST(SettingsAreAppliedWithoutRestart)
     CHECK_EQ(app.window.CurrentSettings().copyDays, 30u);
 }
 
+TEST(PickedFoldersOpenTogetherAndParentIsKept)
+{
+    const Album album(3), other(1);
+    const TempFolder data;
+    std::vector<std::wstring> starts, picked;
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.pickFolders = [&](HWND, const std::wstring& start) { return starts.push_back(start), picked; };
+    bool loaded = false;
+    options.editSettings = [&](HWND, const iv::SettingsContext&) { return loaded = true, std::optional<iv::Settings>(); };
+    const std::wstring parent = std::filesystem::path(album.Path(1)).parent_path().wstring();
+    const auto open = [](Local& app, size_t count, const std::vector<std::wstring>& seen) {
+        SendMessageW(app.window.Handle(), WM_COMMAND, IDC_OPEN, 0);
+        return app.Until([&] { return seen.size() == count; });
+    };
+    {
+        Local app(options);
+        CHECK(app.Until([&] { return SendMessageW(app.window.Handle(), WM_COMMAND, IDC_SETTINGS, 0), loaded; })); // 前の設定を読み終えるまでは、開かない
+        picked = {album.Path(3), album.Path(1)};
+        CHECK(open(app, 1, starts) && starts[0].empty()); // 初めてなので、Windows に任せる
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
+        CHECK(Names(app.window) == L"1 3 " && app.window.State().Folder().ends_with("\\1"));
+        picked.clear(); // 取り消した
+        CHECK(open(app, 2, starts) && starts[1] == parent);
+        app.window.OpenFolder(other.Path(1)); // 選択画面で選んだものではない
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.window.Settled(); }));
+        CHECK(open(app, 3, starts) && starts[2] == parent);
+        CHECK_EQ(app.window.Folders().Count(), 3u);
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.window.Settled(); }));
+    CHECK(open(app, 4, starts) && starts[3] == parent); // 次の起動でも使う
+    std::filesystem::remove_all(parent);
+    CHECK(open(app, 5, starts) && starts[4].empty()); // なくなっていた
+}
+
+TEST(UnresponsiveStartFolderDoesNotDelayPicker)
+{
+    const Album album(1);
+    std::vector<std::wstring> starts;
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    const auto checks = std::make_shared<std::atomic<int>>(0);
+    iv::MainWindow::Options options;
+    options.pickFolders = [&](HWND, const std::wstring& start) { return starts.push_back(start), std::vector{album.Path(1)}; };
+    options.folderExists = [=](const std::wstring&) {
+        ++*checks;
+        while (!*release) std::this_thread::yield();
+        return true;
+    };
+    Local app(options);
+    const auto open = [&] { SendMessageW(app.window.Handle(), WM_COMMAND, IDC_OPEN, 0); };
+    open();
+    CHECK(app.Until([&] { return starts.size() == 1 && app.Shows("1.jpg"); }));
+    const auto begin = std::chrono::steady_clock::now();
+    open();
+    open(); // 待っている間にもう一度押しても、1つだけ開く
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(400) && starts.size() == 1); // 操作を止めない
+    CHECK(app.Until([&] { return starts.size() == 2; }));
+    CHECK(starts[1].empty() && *checks == 1);
+    *release = true; // 遅れて届いた応答では、開かない
+    app.Until([&] { return std::chrono::steady_clock::now() - begin > std::chrono::seconds(1); });
+    CHECK_EQ(starts.size(), 2u);
+}
+
+TEST(SeveralFoldersArePickedInWindowsDialog)
+{
+    const Album album(3);
+    const std::wstring parent = std::filesystem::path(album.Path(1)).parent_path().wstring();
+    const iv::MainWindow window;
+    std::vector<std::wstring> paths;
+    const auto pick = [&](const std::wstring& text, int button) {
+        UseDialog([&] { paths = iv::PickFolders(window.Handle(), parent); }, [&](HWND dialog) {
+            HWND edit = nullptr;
+            CHECK(WaitUntil([&] { return (edit = GetDlgItem(dialog, 1152)) != nullptr && IsWindowVisible(edit); }));
+            SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str()));
+            PostMessageW(GetDlgItem(dialog, button), BM_CLICK, 0, 0); // WM_COMMAND を送るだけでは、選べない
+        });
+    };
+    pick(L"\"1\" \"3\"", IDOK); // 名前だけで選べるのは、start を開いているから
+    std::ranges::sort(paths);
+    CHECK(paths == (std::vector{album.Path(1), album.Path(3)}));
+    pick(L"\"1\"", IDCANCEL);
+    CHECK(paths.empty());
+}
+
 TEST(ShrinkSizeIsChosenFromMonitors)
 {
     const TempFolder data;

@@ -88,6 +88,12 @@ std::vector<std::wstring> ReadSubfolders(const std::wstring& path, const std::st
     return result;
 }
 
+bool FolderExists(const std::wstring& path)
+{
+    const DWORD attributes = GetFileAttributesW(ExtendedPath(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 std::string PathKey(std::string_view path)
 {
     std::wstring key = ToWide(path);

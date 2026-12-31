@@ -4,7 +4,6 @@
 #include "platform/folder_reader.h"
 #include "platform/handles.h"
 #include "ui/confirm.h"
-#include "ui/folder_picker.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
 
@@ -16,6 +15,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <thread>
 
 namespace iv {
 
@@ -27,6 +27,7 @@ constexpr UINT kStateMessage = WM_APP + 3;     // 同じく StateStore が持つ
 constexpr UINT kThumbnailMessage = WM_APP + 4; // 同じく ThumbnailCache が持つ
 constexpr UINT kSignedInMessage = WM_APP + 5;  // 同じく SignInBox が持つ
 constexpr UINT kCopiesMessage = WM_APP + 6;    // 同じく CopyStore が持つ
+constexpr UINT kStartCheckedMessage = WM_APP + 7; // 同じく StartCheck が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
 constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
@@ -53,6 +54,8 @@ constexpr UINT_PTR kPageRetryTimer = 11; // 表示中のページの自動再試
 constexpr UINT_PTR kViewTimer = 13; // 開いたフォルダーを「見た」と数えるまで
 constexpr UINT_PTR kOrderLockedTimer = 14; // 並べ替えられない理由を消すまで
 constexpr UINT kOrderLockedMs = 5000;
+constexpr UINT_PTR kStartTimer = 15; // 前回の場所から応答がなければ、待たずに選択画面を開く
+constexpr UINT kStartTimeoutMs = 500;
 constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
 constexpr std::chrono::minutes kLongestExpiryDelay{1}; // 先読みが落ち着かなくても、起動からこの時間で消す
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
@@ -111,10 +114,15 @@ struct MainWindow::SignInBox {
     std::optional<SignInResult> result;
 };
 
+struct MainWindow::StartCheck {
+    std::wstring folder;
+    std::atomic<bool> done = false, exists = false; // done を最後に書く
+};
+
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), monitorSizes_(options.monitorSizes), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -264,6 +272,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case kThumbnailMessage: OnThumbnails(); return 0;
     case kSignedInMessage: OnSignedIn(); return 0;
     case kCopiesMessage: OnCopies(); return 0;
+    case kStartCheckedMessage: FinishStartCheck(false); return 0;
     case WM_CLOSE:
         if (editing_ || !ConfirmExit()) return 0; // 開いている画面を、先に閉じてもらう
         return std::nullopt;
@@ -423,7 +432,62 @@ void MainWindow::OnCommand(int command)
 
 void MainWindow::ChooseFolder()
 {
-    if (const auto path = PickFolder(hwnd_)) OpenFolder(*path);
+    if (editing_ || startCheck_) return;
+    if (settings_.openFolder.empty()) {
+        PickAndOpen({});
+        return;
+    }
+    // 切断中の NAS などは応答に時間がかかるので、裏で確かめる
+    const auto check = std::make_shared<StartCheck>();
+    check->folder = ToWide(settings_.openFolder);
+    try {
+        std::thread([check, exists = folderExists_, notify = Notifier(hwnd_, kStartCheckedMessage)] {
+            try {
+                check->exists = exists(check->folder);
+            } catch (const std::exception& e) {
+                LogFailure(e.what(), 0);
+            }
+            check->done = true;
+            notify();
+        }).detach();
+    } catch (const std::system_error&) {
+        LogFailure("std::thread", GetLastError());
+        PickAndOpen({});
+        return;
+    }
+    startCheck_ = check;
+    if (!SetTimer(hwnd_, kStartTimer, kStartTimeoutMs, nullptr)) FinishStartCheck(true);
+}
+
+void MainWindow::FinishStartCheck(bool timedOut)
+{
+    if (!startCheck_ || (!timedOut && !startCheck_->done)) return; // 後者は、前に待つのをやめた分の知らせ
+    KillTimer(hwnd_, kStartTimer);
+    const std::shared_ptr<StartCheck> check = std::move(startCheck_);
+    if (!editing_) PickAndOpen(check->done && check->exists ? check->folder : std::wstring()); // 待つ間に、ほかの画面を開いていなければ
+}
+
+void MainWindow::PickAndOpen(const std::wstring& start)
+{
+    std::vector<std::wstring> paths;
+    {
+        const FlagScope picking(editing_);
+        paths = pickFolders_(hwnd_, start);
+    }
+    if (paths.empty() || !hwnd_) return;
+    const std::string next = NextOpenFolder(ToUtf8(paths.front()));
+    if ((!store_ || stateLoaded_) && next != settings_.openFolder) { // 前の設定を読み終えていなければ、上書きしない
+        settings_.openFolder = next;
+        if (store_) store_->SaveSettings(settings_);
+    }
+    OpenTogether(std::move(paths));
+}
+
+// 一度に選んだものを、名前の自然順で開く。
+void MainWindow::OpenTogether(std::vector<std::wstring> paths)
+{
+    std::ranges::sort(paths, [](const std::wstring& a, const std::wstring& b) { return CompareNatural(ToUtf8(a), ToUtf8(b)) < 0; });
+    if (!paths.empty()) OpenFolders(std::move(paths));
 }
 
 std::wstring MainWindow::CopyFolder() const { return settings_.copyFolder.empty() ? defaultCopyFolder_ : ToWide(settings_.copyFolder); }
@@ -490,8 +554,7 @@ void MainWindow::OnDrop(WPARAM wParam)
         if (DragQueryFileW(files.drop, i, paths[i].data(), static_cast<UINT>(paths[i].size() + 1)) == 0) paths[i].clear();
     }
     std::erase_if(paths, [](const std::wstring& path) { return path.empty(); });
-    std::ranges::sort(paths, [](const std::wstring& a, const std::wstring& b) { return CompareNatural(ToUtf8(a), ToUtf8(b)) < 0; });
-    if (!paths.empty()) OpenFolders(std::move(paths));
+    OpenTogether(std::move(paths));
 }
 
 void MainWindow::OpenFolders(std::vector<std::wstring> paths)
@@ -1624,6 +1687,8 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kSettleTimer);
         settled_ = true;
         if (planReduced_) Replan(); // 表示中のページを、本来の画質に戻す
+    } else if (timer == kStartTimer) {
+        FinishStartCheck(true);
     } else if (timer == kReplanTimer) {
         Replan();
     } else if (timer == kSaveTimer) {

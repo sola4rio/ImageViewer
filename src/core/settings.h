@@ -23,6 +23,7 @@ struct Settings {
     FolderOrder order = FolderOrder::Manual; // 一覧の並び順。設定画面ではなく、一覧で選ぶ
     uint64_t historyDays = 30; // 履歴を残す日数
     Size shrinkSize; // 複製を収める大きさ。空なら、まだ選んでいない
+    std::string openFolder; // フォルダーの選択画面を開く場所。UTF-8。空なら Windows に任せる
     bool operator==(const Settings&) const = default;
 };
 
@@ -68,5 +69,8 @@ ParsedSettings ParseSettings(std::string_view text);
 
 // 同じ場所か、一方がもう一方の中にある。書き方をそろえたパス(PathKey)で比べる
 bool FoldersOverlap(std::string_view a, std::string_view b);
+
+// 選択画面で picked を選んだ後、次に開く場所。親フォルダーか、親のないドライブや共有の直下なら、その場所
+std::string NextOpenFolder(std::string_view picked);
 
 } // namespace iv
