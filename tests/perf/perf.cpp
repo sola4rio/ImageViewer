@@ -919,6 +919,65 @@ void RemoveMany(const std::vector<std::wstring>& folders, size_t count)
     Judge("longest UI stall while removing many folders", remove, 50, "ms");
 }
 
+// 1フォルダーに 20 件ずつ付けた削除の印を、1つずつと、残り全部をまとめて外す。
+void ClearMarks(size_t count)
+{
+    const test::TempFolder data;
+    std::vector<std::wstring> names;
+    std::vector<FolderRecord> records;
+    for (size_t i = 0; i < count; ++i) {
+        names.push_back(L"\\\\nas\\" + std::to_wstring(i));
+        FolderRecord record{ToUtf8(names.back()), 1'700'000'000 + i, "10.jpg"};
+        for (int page = 10; page < 30; ++page) record.marks.push_back({std::to_string(page) + ".jpg", 1000, 1});
+        records.push_back(std::move(record));
+    }
+    WriteState(data, names, 0, FolderOrder::Manual);
+    const std::string text = FormatRecords(records);
+    data.Write(L"records.txt", {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+    MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.confirmClearMarks = [](HWND, size_t) { return true; };
+    options.readFolder = [](const std::wstring&, const std::stop_token&) {
+        std::vector<PageInfo> pages;
+        for (int page = 10; page < 30; ++page) pages.push_back({std::to_string(page) + ".jpg", 1000, false, 1});
+        return pages;
+    };
+    options.pageFunctions.read = [](const std::wstring&, const std::stop_token&) -> FileBytes { throw LoadFailure(LoadError::ReadFailed, "perf"); };
+    Session session(options);
+    MainWindow& window = session.Window();
+    FolderTiles& tiles = window.Tiles();
+    const auto wait = [&](const char* what, auto condition) {
+        if (!session.Until(condition, std::chrono::seconds(60))) throw std::runtime_error(std::string("timed out: ") + what);
+    };
+    const auto marked = [&](size_t index) { return window.Records().Marks(window.Folders().At(index).key).size(); };
+    const auto painted = [&] { return !GetUpdateRect(tiles.List(), nullptr, FALSE); };
+    wait("restored", [&] { return window.Folders().Count() == count && window.Settled() && marked(0) == 20 && marked(count - 1) == 20; });
+    const StallWatch stall(window.Handle());
+    std::vector<double> one;
+    for (size_t i = 0; i < 30 && i + 1 < count; ++i) {
+        tiles.Select({i}, i);
+        wait("selected", painted);
+        const auto begin = Clock::now();
+        PostMessageW(window.Handle(), WM_COMMAND, IDC_CLEAR_MARKS, 0);
+        wait("cleared", [&] { return marked(i) == 0 && painted(); });
+        one.push_back(Ms(Clock::now() - begin));
+    }
+    std::vector<size_t> all(count);
+    std::iota(all.begin(), all.end(), size_t{0});
+    tiles.Select(all, 0);
+    wait("selected", painted);
+    const auto begin = Clock::now();
+    PostMessageW(window.Handle(), WM_COMMAND, IDC_CLEAR_MARKS, 0);
+    wait("all cleared", [&] { return marked(count - 1) == 0 && painted(); });
+    printf("     clear the marks of the other folders: %.1f ms\n", Ms(Clock::now() - begin));
+    size_t left = 0;
+    for (size_t i = 0; i < count; ++i) left += marked(i);
+    Expect("no marks are left", left == 0);
+    wait("saved", [&, saved = Clock::now()] { return Ms(Clock::now() - saved) > 1000; }); // 後から行う保存も含める
+    JudgeTimes("clear the marks of a folder", one, 100);
+    Judge("longest UI stall", stall.Longest(), 50, "ms");
+}
+
 // 記録が1万件あるときの、並べ替えと、並べ直しを伴う一覧の表示。
 void Sort(const std::vector<std::wstring>& folders)
 {
@@ -1747,6 +1806,7 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"movecopies") MoveCopies(_wtoi(argv[2]));
         else if (command == L"folders" && argc == 4) Folders(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"edge" && argc == 4) UnregisterEdge(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
+        else if (command == L"clearmarks") ClearMarks(static_cast<size_t>(_wtoi(argv[2])));
         else if (command == L"remove" && argc == 5) RemoveMany(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))), static_cast<size_t>(_wtoi(argv[4])));
         else if (command == L"sort" && argc == 4) Sort(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))));
         else if (command == L"history" && argc == 5) HistoryScreen(Subfolders(argv[2], static_cast<size_t>(_wtoi(argv[3]))), static_cast<size_t>(_wtoi(argv[4])));
@@ -1765,7 +1825,7 @@ int wmain(int argc, wchar_t** argv)
                  argc > 6 ? _wtoi(argv[6]) : 0);
         else {
             fputs("usage: perf startup <exe> [<parent folder> <folders> [copies|records]] | sort <parent folder> <folders> | copies <folder> | cleanup <count> | clearcopies <count> <folder> | settings <exe> [copies] | folders <parent folder> <folders> | manyfolders <work folder> <folders> | reload <parent folder> <folders> | flip <folder> | cycles <folder> | large <work folder> <count> | huge <work folder>\n"
-                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | delete <images> | stretch <width> <height> | memory <folder> <process MB>\n", stderr);
+                  "       hold <folder> <width> <height> <limit MB, 0 = default> [decode threads] | zoom <folder> | delete <images> | clearmarks <folders> | stretch <width> <height> | memory <folder> <process MB>\n", stderr);
             return 2;
         }
     } catch (const std::exception& e) {

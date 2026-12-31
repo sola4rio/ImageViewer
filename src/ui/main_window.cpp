@@ -241,7 +241,7 @@ std::optional<POINT> CursorOver(HWND window)
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -576,6 +576,7 @@ void MainWindow::OnCommand(int command)
     case IDC_RESET_ALL: ResetAllPositions(); break;
     case IDC_MARK: ToggleMark(); break;
     case IDC_DELETE_MARKED: DeleteMarked(); break;
+    case IDC_CLEAR_MARKS: ClearMarks(); break;
     case IDC_REMOVE_TILES:
         if (listMode_) RemoveSelected(tiles_->SelectedAll());
         break;
@@ -1976,7 +1977,8 @@ bool MainWindow::CanMark() const
     return !listMode_ && CurrentIndex() && state_.Pages() && (screen == Screen::Page || screen == Screen::Error) && !DeletionBusy() && (!store_ || stateLoaded_);
 }
 
-bool MainWindow::CanDeleteMarked() const
+// 対象のフォルダーに、消すか外すことのできる印があるか
+bool MainWindow::HasMarks() const
 {
     if (DeletionBusy() || (store_ && !stateLoaded_)) return false;
     return std::ranges::any_of(Targets(), [this](size_t index) { return !records_.Marks(library_.At(index).key).empty(); });
@@ -2008,10 +2010,37 @@ void MainWindow::UpdateMark()
     view_->SetMark(marked ? LoadText(IDS_MARKED) : std::wstring());
 }
 
+// 表示中か、一覧で選んでいるフォルダーの印を、すべて外す。2件以上なら、件数を示して確認する(docs/spec.md 3.6)。
+void MainWindow::ClearMarks()
+{
+    if (editing_ || !HasMarks()) return;
+    std::vector<uint64_t> ids; // 確認の画面を出している間に、並びが変わることがある
+    size_t count = 0;
+    for (const size_t index : Targets()) {
+        ids.push_back(library_.At(index).id);
+        count += records_.Marks(library_.At(index).key).size();
+    }
+    if (count > 1) {
+        const FlagScope asking(editing_);
+        const bool agreed = confirmClearMarks_ ? confirmClearMarks_(hwnd_, count)
+                                               : Confirm(hwnd_, LoadText(IDS_APP_NAME), FormatText(IDS_CLEAR_MARKS_CONFIRM, {ToWide(FormatCount(count))}),
+                                                         LoadText(IDS_CLEAR_MARKS_DETAIL), LoadText(IDS_CLEAR_MARKS_CLEAR));
+        if (!agreed || !hwnd_) return; // 後者は、画面を出している間に終了した
+    }
+    std::ranges::sort(ids);
+    for (size_t i = 0; i < library_.Count(); ++i) {
+        if (!std::ranges::binary_search(ids, library_.At(i).id) || records_.ClearMarks(library_.At(i).key) == 0) continue;
+        if (listMode_) tiles_->Redraw(i);
+    }
+    recordsChanged_ = true;
+    UpdateMark();
+    SaveSoon();
+}
+
 // 印を付けた画像を、確認してから消す(docs/behavior.md 10章)。保存場所は応答しないことがあるので、裏で確かめ、裏で消す。
 void MainWindow::DeleteMarked()
 {
-    if (editing_ || !CanDeleteMarked()) return;
+    if (editing_ || !HasMarks()) return;
     const auto job = std::make_shared<DeletionJob>();
     for (const size_t index : Targets()) {
         const FolderEntry& entry = library_.At(index);
@@ -2294,7 +2323,7 @@ void MainWindow::OnContextMenu(HWND from, LPARAM position)
                          {IDC_PREVIOUS_FOLDER, IDS_MENU_PREVIOUS_FOLDER, NextFolder(-1).has_value()}, {IDC_NEXT_FOLDER, IDS_MENU_NEXT_FOLDER, NextFolder(1).has_value()}, {0},
                          {IDC_ZOOM_IN, IDS_MENU_ZOOM_IN, image && zoom.CanZoomIn()}, {IDC_ZOOM_OUT, IDS_MENU_ZOOM_OUT, image && zoom.CanZoomOut()},
                          {IDC_STRETCH, IDS_MENU_STRETCH, CurrentIndex().has_value() && (!store_ || stateLoaded_)},
-                         {IDC_MARK, IDS_MENU_MARK, CanMark()}, {IDC_DELETE_MARKED, IDS_MENU_DELETE_MARKED, CanDeleteMarked()}, {0},
+                         {IDC_MARK, IDS_MENU_MARK, CanMark()}, {IDC_DELETE_MARKED, IDS_MENU_DELETE_MARKED, HasMarks()}, {IDC_CLEAR_MARKS, IDS_MENU_CLEAR_MARKS, HasMarks()}, {0},
                          {IDC_RELOAD, IDS_MENU_RELOAD, CurrentIndex().has_value()}, fullscreen, {IDC_LIST, IDS_MENU_LIST}, settings});
         if (menu && Stretched()) CheckMenuItem(menu.Get(), IDC_STRETCH, MF_BYCOMMAND | MF_CHECKED);
         const std::optional<size_t> index = CurrentIndex();
@@ -2302,7 +2331,7 @@ void MainWindow::OnContextMenu(HWND from, LPARAM position)
         InsertSubmenu(menu, 11, MakeRateMenu(index ? std::vector{*index} : std::vector<size_t>()), IDS_MENU_RATE, index && (!store_ || stateLoaded_));
     } else if (library_.Shown() > 0 && (byKey ? !tiles_->SelectedAll().empty() : tiles_->SelectAt(at).has_value())) {
         if (byKey) at = tiles_->MenuPosition();
-        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {IDC_RESET_TILES, IDS_MENU_RESET, !store_ || stateLoaded_}, {IDC_DELETE_MARKED, IDS_MENU_DELETE_MARKED, CanDeleteMarked()}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
+        menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {IDC_RESET_TILES, IDS_MENU_RESET, !store_ || stateLoaded_}, {IDC_DELETE_MARKED, IDS_MENU_DELETE_MARKED, HasMarks()}, {IDC_CLEAR_MARKS, IDS_MENU_CLEAR_MARKS, HasMarks()}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
         if (menu) SetMenuDefaultItem(menu.Get(), IDC_OPEN_TILE, FALSE);
         InsertSubmenu(menu, 1, MakeRateMenu(tiles_->SelectedAll()), IDS_MENU_RATE, !store_ || stateLoaded_);
     } else {

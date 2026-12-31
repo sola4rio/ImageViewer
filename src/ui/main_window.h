@@ -71,6 +71,7 @@ public:
         std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
         std::function<std::optional<std::wstring>(HWND)> pickCsvFile = PickCsvFile;
         std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile = ExportTextFile;
+        std::function<bool(HWND, size_t count)> confirmClearMarks; // count 件の削除の印を外すか。空なら確認画面を出す
         std::function<bool(HWND, const DeletionSummary&)> confirmDelete; // 印を付けた画像を消すか。空なら確認画面を出す
         std::function<DeletionPlan(const std::wstring&, const std::vector<FileMark>&, const std::stop_token&)> planDeletion = PlanDeletion;
         std::function<DeletionResult(const std::wstring&, const std::vector<FileMark>&, DeleteMethod, const std::function<void()>&, const std::stop_token&)> deleteFiles = DeleteFiles;
@@ -102,6 +103,7 @@ public:
     void ToggleMark();
     // 表示中か、一覧で選んだすべてのフォルダーの、印を付けた画像を消す。確認画面を出す
     void DeleteMarked();
+    void ClearMarks();
     // 一覧を、評価で絞り込む。空なら解除する
     void SetFilter(RatingSet filter);
 
@@ -216,7 +218,7 @@ private:
     // 表示中のフォルダーか、一覧で選んだすべてのフォルダー
     std::vector<size_t> Targets() const;
     bool CanMark() const;
-    bool CanDeleteMarked() const;
+    bool HasMarks() const;
     bool DeletionBusy() const { return deletion_ != nullptr; }
     void UpdateMark();
     void SetDeletionState(DeletionState state, bool trouble = false);
@@ -324,6 +326,7 @@ private:
     struct DeletionJob;
     std::shared_ptr<DeletionJob> deletion_; // 確かめているか、消している間だけある
     std::function<bool(HWND, const DeletionSummary&)> confirmDelete_;
+    std::function<bool(HWND, size_t)> confirmClearMarks_;
     decltype(Options::planDeletion) planDeletion_;
     decltype(Options::deleteFiles) deleteFiles_;
     DeletionState deletionState_ = DeletionState::None;

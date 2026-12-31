@@ -3,6 +3,7 @@
 #include "core/text_lines.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace iv {
 
@@ -129,6 +130,12 @@ void FolderRecords::RemoveMarks(const std::string& key, const std::vector<std::s
     std::vector<std::string_view> sorted(names.begin(), names.end());
     std::ranges::sort(sorted);
     std::erase_if(it->second.marks, [&](const FileMark& mark) { return std::ranges::binary_search(sorted, std::string_view(mark.name)); });
+}
+
+size_t FolderRecords::ClearMarks(const std::string& key)
+{
+    const auto it = records_.find(key);
+    return it == records_.end() ? 0 : std::exchange(it->second.marks, {}).size();
 }
 
 size_t FolderRecords::KeepMarks(const std::string& key, const std::vector<PageInfo>& pages)
