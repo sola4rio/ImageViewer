@@ -12,10 +12,15 @@
 
 namespace iv {
 
+struct PreloadUsage {
+    uint64_t used = 0, limit = 0; // limit は、PC の空きメモリが少ないときに一時的に下がる
+};
+
 struct SettingsContext {
     Settings settings;
     Range memoryRange{};         // MB
     uint64_t defaultMemoryMb = 0;
+    std::function<PreloadUsage()> preloadUsed; // 空なら示さない
     std::wstring defaultFolder;  // Settings::copyFolder が空のときの保存先
     std::vector<std::string> opened; // 一覧にあるフォルダー。PathKey の形
     // 複製の使用量と全削除。OK を待たずに働く。空なら、複製はない
