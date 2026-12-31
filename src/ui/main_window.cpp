@@ -355,8 +355,15 @@ bool MainWindow::HandleKey(const MSG& message)
         return true;
     case VK_ESCAPE:
         if (tiles_->CancelDrag()) return true;
-        SetFocus(Content());
-        if (beforeFullscreen_ && !repeated) SetFullscreen(false);
+        if (repeated) return true; // 押し続けても、1つずつしか戻らない
+        if (beforeFullscreen_) {
+            SetFocus(Content());
+            SetFullscreen(false);
+        } else if (bar_->HasFocus() || notice_->HasFocus()) {
+            SetFocus(Content());
+        } else {
+            ShowList();
+        }
         return true;
     case VK_TAB:
         if (bar_->HasFocus()) {

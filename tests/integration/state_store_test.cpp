@@ -180,7 +180,7 @@ const std::vector<FolderRecord> kRecords{{"C:\\a", 100, "1.jpg"}, {"C:\\日本�
 
 std::vector<FolderRecord> LoadRecords(const std::filesystem::path& folder)
 {
-    StateStore store(folder.wstring(), kIgnore);
+    StateStore store(folder.wstring(), kIgnore, kRetry, kExit);
     std::optional<std::vector<FolderRecord>> loaded;
     CHECK(WaitUntil([&] { return (loaded = store.TakeRecords()).has_value(); }));
     return loaded.value_or(std::vector<FolderRecord>{});
@@ -243,7 +243,7 @@ TEST(DamagedRecordsCopyIsRemoved)
         CHECK(WaitUntil([&] { return ReadText(temp.Path() / L"records.txt") == FormatRecords(kRecords); }));
         CHECK(!store.Failing() && std::filesystem::exists(file));
     }
-    CHECK(WaitUntil([&] { return !std::filesystem::exists(file); }));
+    CHECK(WaitUntil([&] { return Gone(file); }));
     store.RemoveDamagedRecords(); // もうない
     CHECK(store.Flush(5s));
     CHECK_EQ(ReadText(temp.Path() / L"folders.damaged.txt"), "keep");

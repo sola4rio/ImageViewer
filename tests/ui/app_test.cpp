@@ -2041,7 +2041,7 @@ TEST(HistoryIsDeleted)
             Click(dialog, IDCANCEL);
         }, IDC_HISTORY);
         app.Key(VK_RIGHT);
-        CHECK(app.Until([&] { return app.Shows("2.jpg") && !std::filesystem::exists(damaged); }));
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && Gone(damaged); }));
         app.window.ShowList();
         CHECK_EQ(app.window.Records().Count(), 0u); // 閲覧中だったフォルダーを、離れるときに戻さない
         OpenFirst(app);
@@ -2191,6 +2191,37 @@ TEST(HistoryWorksByKeyboardAndAutomation)
     CHECK(handled && opened == 1);
     CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.State().Folder().ends_with("\\2"); }));
 }
+TEST(EscapeReturnsToList)
+{
+    const Album album(2);
+    Local app;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
+    const HWND window = app.window.Handle(), view = app.window.View().Handle();
+    const LONG_PTR normal = GetWindowLongPtrW(window, GWL_STYLE);
+    const auto press = [&](HWND target, WPARAM key, bool repeated = false) { app.window.PreTranslate({target, WM_KEYDOWN, key, repeated ? 1 | 1 << 30 : 1}); };
+
+    press(view, VK_ESCAPE);
+    CHECK(app.window.ListShown() && app.window.Tiles().Selected() == 0);
+    press(app.window.Tiles().List(), VK_ESCAPE); // 一覧では、何も起きない
+    CHECK(app.window.ListShown() && app.window.Folders().Count() == 2);
+    app.Key(VK_RETURN);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+
+    press(view, VK_F11);
+    CHECK((GetWindowLongPtrW(window, GWL_STYLE) & WS_POPUP) != 0);
+    press(view, VK_ESCAPE);
+    CHECK(GetWindowLongPtrW(window, GWL_STYLE) == normal && !app.window.ListShown()); // 全画面の解除だけ
+    press(view, VK_ESCAPE, true); // 押し続けている
+    CHECK(!app.window.ListShown());
+
+    press(view, VK_TAB);
+    press(view, VK_ESCAPE); // バーのボタンから、画像に戻るだけ
+    CHECK(!app.window.ListShown());
+    press(view, VK_ESCAPE);
+    CHECK(app.window.ListShown());
+}
+
 TEST(PositionIsShown)
 {
     const TempFolder folder, single;
