@@ -292,6 +292,41 @@ TEST(NoticeForFilter)
     CHECK(MakeNotice(s) == Notice{}); // 閲覧中は出さない
 }
 
+TEST(NoticeForUpdate)
+{
+    Notice available{NoticeText::UpdateAvailable}, notOpened{NoticeText::UpdateNotOpened};
+    available.update = notOpened.update = true;
+    NoticeState s;
+    s.updateAvailable = true;
+    s.list = true; // 起動した直後の、空の一覧でも出す
+    CHECK(MakeNotice(s) == available);
+    s.updateNotOpened = true;
+    CHECK(MakeNotice(s) == notOpened);
+    s.updateNotOpened = false;
+    s.storage = StorageState::LowSpace; // 長く続くので、更新を隠さない
+    CHECK(MakeNotice(s) == available);
+    s.filtered = true; // 絞り込みは、更新を知らせている間も解除できる
+    available.unfilter = true;
+    CHECK(MakeNotice(s) == available);
+    for (const StorageState storage : {StorageState::CopyUnavailable, StorageState::SaveFailed}) {
+        s.storage = storage;
+        CHECK(!MakeNotice(s).update);
+    }
+    s.storage = StorageState::Ok;
+    s.alreadyListed = true; // 今の操作への答えが先
+    CHECK(MakeNotice(s).text == NoticeText::AlreadyListed && !MakeNotice(s).update);
+    s.alreadyListed = false;
+    s.signInNeeded = true;
+    CHECK(MakeNotice(s).signIn && !MakeNotice(s).update);
+    s = {};
+    s.updateAvailable = s.registered = true;
+    s.screen = Screen::Page;
+    available.unfilter = false;
+    CHECK(MakeNotice(s) == available);
+    s.screen = Screen::Error;
+    CHECK(!MakeNotice(s).update);
+}
+
 TEST(NoticeForAlreadyListed)
 {
     NoticeState s;

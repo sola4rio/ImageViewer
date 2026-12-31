@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/app_update.h"
 #include "core/auto_hide.h"
 #include "core/folder_records.h"
 #include "core/library.h"
@@ -33,6 +34,7 @@
 #include "ui/settings_dialog.h"
 #include "ui/taskbar.h"
 #include "ui/window.h"
+#include "version.h"
 
 #include <deque>
 #include <memory>
@@ -82,6 +84,9 @@ public:
         std::function<DeletionResult(const std::wstring&, const std::vector<FileMark>&, DeleteMethod, const std::function<void()>&, const std::stop_token&)> deleteFiles = DeleteFiles;
         std::chrono::milliseconds completedTime = std::chrono::seconds(3); // 開き終えたことを知らせておく時間。0 なら知らせない
         std::chrono::milliseconds troubleTime = std::chrono::seconds(10);  // その中に、読めないものがあったとき
+        std::string version = IV_VERSION_TEXT; // 起動しているアプリの版
+        std::function<std::optional<AppVersion>()> findVersion; // 配布元にある版。ワーカーから呼ぶ。空なら、インストールした版でないので確かめない
+        std::function<bool()> openUpdate; // 更新の画面を開く。ワーカーから呼ぶ
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -235,6 +240,9 @@ private:
     void ExportRatings();
     void OnExported();
     void EndExport(ExportState state);
+    void CheckUpdate();
+    void StartUpdate();
+    void OnUpdate();
     // 表示中のフォルダーか、一覧で選んだすべてのフォルダー
     std::vector<size_t> Targets() const;
     bool CanMark() const;
@@ -363,6 +371,12 @@ private:
     size_t exportCount_ = 0;
     uint64_t exportId_ = 0;
     bool exportShown_ = false; // すぐに終わる書き出しでは、「書き出し中」を出さない
+    struct UpdateBox;
+    std::shared_ptr<UpdateBox> updateBox_;
+    std::string versionText_;
+    std::function<std::optional<AppVersion>()> findVersion_;
+    std::function<bool()> openUpdate_;
+    UpdateState update_;
     struct DeletionJob;
     std::shared_ptr<DeletionJob> deletion_; // 確かめているか、消している間だけある
     std::function<bool(HWND, const DeletionSummary&)> confirmDelete_;
@@ -397,6 +411,7 @@ private:
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
     bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
     bool exiting_ = false; // 終了の確認画面を出している
+    bool closing_ = false; // 更新のために閉じるよう、Windows に求められた
     bool editing_ = false; // 設定か履歴か確認の画面を出している
     bool retryTimer_ = false;
     int pageFailures_ = 0; // 表示中のページを、自動で読み直した回数
