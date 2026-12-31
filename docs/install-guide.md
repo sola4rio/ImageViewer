@@ -31,10 +31,27 @@ $cert.Thumbprint
 
 ## 3. パッケージを作る(開発PC、リリースごと)
 
-公開した ZIP の SHA-256 を確かめてから、中の `ImageViewer.exe` を使う。
+`CHANGELOG.md` の `Unreleased` を `## 1.2.3 - 2027-01-02` のような見出しに変え、版と一緒に `main` へ入れてから、承認の後に `v1.2.3` のタグを push する。GitHub が下書きのリリースを作る。タグと版が違うとき、`CHANGELOG.md` にその版の説明がないとき、`main` にないコミットのときは止まる。
+
+下書きができたら、クラッシュの調査に使うファイル(PDB)を保管する。GitHub では90日で消える。
 
 ```powershell
-scripts\package.ps1 -Binary <展開した ImageViewer.exe> -Location \\NAS\Apps\ImageViewer -OutputFolder build\package -Thumbprint <拇印>
+$version = '1.2.3'
+$run = gh run list --workflow release.yml --branch "v$version" --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+gh run download $run --name symbols --dir "<保管するフォルダー>\$version"
+```
+
+公開した後に ZIP をダウンロードし、SHA-256 を確かめてから、中の `ImageViewer.exe` を使う。
+
+```powershell
+gh release download "v$version" --dir build\download
+$zip = "build\download\ImageViewer-$version-win-x64.zip"
+if ((Get-FileHash $zip).Hash -ne (Get-Content "$zip.sha256").Split(' ')[0]) { throw 'SHA-256 が一致しない' }
+Expand-Archive $zip build\download\files
+```
+
+```powershell
+scripts\package.ps1 -Binary build\download\files\ImageViewer.exe -Location \\NAS\Apps\ImageViewer -OutputFolder build\package -Thumbprint <拇印>
 ```
 
 `ImageViewer_<版>.0.msix` と `ImageViewer.appinstaller` ができる。NAS には書き込まない。
