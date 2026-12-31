@@ -63,7 +63,9 @@ public:
     // previous を渡すと、ページごとに前の番号の中身を引き継ぐ。範囲外の番号なら引き継がない。その後、計画を渡し直す。
     void SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads, const std::vector<size_t>& previous = {});
     // 処理を中止し、待たずに切り離す。
-    void RemoveFolder(uint64_t id);
+    void RemoveFolder(uint64_t id) { RemoveFolders(std::span(&id, 1)); }
+    // ids は昇順。1件ずつ外すと、そのたびに全部のスレッドを起こし、ロックを奪い合う
+    void RemoveFolders(std::span<const uint64_t> ids);
     void Clear();
 
     // ids は、計画の中のフォルダーの位置に対応する番号。加えていないフォルダーのページは無視する。

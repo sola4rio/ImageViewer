@@ -7,6 +7,7 @@ $work = Join-Path $Root 'testdata\stress'
 Start-Report 'stress'
 foreach ($count in $Counts) { Invoke-Step "folder with $count images" $perf @('large', $work, "$count") }
 Invoke-Step 'mark and delete 10,000 images' $perf @('delete', '10000')
+Invoke-Step 'select and remove 1000 folders soon after startup' $perf @('remove', (Join-Path $Root 'testdata\jpg'), '30', '1000')
 Invoke-Step 'cleanup of 50,000 copies' $perf @('cleanup', '50000')
 Invoke-Step 'clearing 50,000 copies' $perf @('clearcopies', '50000', (Join-Path $Root 'testdata\jpg\folder1'))
 Invoke-Step 'moving 50,000 copies' $perf @('movecopies', '50000')

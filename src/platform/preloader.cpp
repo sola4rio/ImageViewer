@@ -111,6 +111,7 @@ struct Preloader::Session {
         FindCopyFunction findCopy; // 複製しないなら空
         std::stop_source stop;
         size_t reading = 0, copying = 0, decoding = 0; // 処理中の件数。reading は保存場所から、copying は複製から読む分
+        bool removed = false; // Remove の途中
         size_t replaced = 0; // 外したときに、代わりを用意した読み込みスレッドの数
     };
     struct Ref {
@@ -262,31 +263,34 @@ struct Preloader::Session {
     }
 
     // 処理中のものは、終わったときに結果を捨てる。
-    void Remove(const std::shared_ptr<Session>& self, uint64_t id)
+    template <class Match>
+    void Remove(const std::shared_ptr<Session>& self, Match&& match)
     {
-        const std::shared_ptr<Folder> folder = FindFolder(id);
-        if (!folder) return;
-        if (hasCurrent && !order.empty() && order.front().folder == folder.get()) hasCurrent = false;
-        std::erase_if(order, [&](const Ref& ref) { return ref.folder == folder.get(); });
+        bool any = false;
+        for (const auto& folder : folders) any |= folder->removed = match(folder->id);
+        if (!any) return;
+        if (hasCurrent && !order.empty() && order.front().folder->removed) hasCurrent = false;
+        std::erase_if(order, [](const Ref& ref) { return ref.folder->removed; });
         firstPending = 0;
-        std::erase(folders, folder);
-        folder->stop.request_stop();
-        reading -= folder->reading + folder->copying;
-        decoding -= folder->decoding;
-        Discard(folder->entries);
-
-        const std::shared_ptr<Connection>& connection = folder->connection;
-        if (--connection->folders == 0) {
-            connection->closed = true;
-            std::erase(connections, connection);
-        } else {
-            // 応答を待っているスレッドの代わりを用意する。用意できなければ、戻るのを待って使う
-            try {
-                for (; folder->replaced < folder->reading; ++folder->replaced) Start(self, Work::Read, connection);
-            } catch (const std::system_error& e) {
-                LogFailure(e.what(), 0);
-            }
+        for (const auto& folder : folders) {
+            if (!folder->removed) continue;
+            folder->stop.request_stop();
+            reading -= folder->reading + folder->copying;
+            decoding -= folder->decoding;
+            Discard(folder->entries);
+            if (--folder->connection->folders == 0) folder->connection->closed = true;
         }
+        std::erase_if(connections, [](const auto& connection) { return connection->closed; });
+        // 応答を待っているスレッドの代わりを用意する。用意できなければ、戻るのを待って使う
+        try {
+            for (const auto& folder : folders) {
+                if (!folder->removed || folder->connection->closed) continue;
+                for (; folder->replaced < folder->reading; ++folder->replaced) Start(self, Work::Read, folder->connection);
+            }
+        } catch (const std::system_error& e) {
+            LogFailure(e.what(), 0);
+        }
+        std::erase_if(folders, [](const auto& folder) { return folder->removed; });
         wake.notify_all();
     }
 
@@ -538,16 +542,16 @@ void Preloader::Clear()
 {
     if (!session_) return;
     const std::scoped_lock lock(session_->mutex);
-    while (!session_->folders.empty()) session_->Remove(session_, session_->folders.back()->id);
+    session_->Remove(session_, [](uint64_t) { return true; });
     session_->events.clear();
     session_->stalled = false;
 }
 
-void Preloader::RemoveFolder(uint64_t id)
+void Preloader::RemoveFolders(std::span<const uint64_t> ids)
 {
     if (!session_) return;
     const std::scoped_lock lock(session_->mutex);
-    session_->Remove(session_, id);
+    session_->Remove(session_, [ids](uint64_t id) { return std::ranges::binary_search(ids, id); });
 }
 
 void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int readThreads, const std::vector<size_t>& previous)
@@ -600,7 +604,7 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
         }
         s.order.reserve(s.order.size() + carried);
     }
-    s.Remove(session_, id);
+    s.Remove(session_, [id](uint64_t other) { return other == id; });
     s.folders.reserve(s.folders.size() + 1);
     const auto existing = std::ranges::find(s.connections, name, &Session::Connection::name);
     if (existing != s.connections.end()) {

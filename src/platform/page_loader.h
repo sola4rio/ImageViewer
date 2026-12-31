@@ -58,6 +58,7 @@ public:
     // 接続先ごとに分けて読むので、応答しない場所がほかを止めない。
     void OpenFolder(uint64_t id, std::wstring path, FolderOptions options = {});
     void CancelFolder(uint64_t id) { folders_.Cancel(id); }
+    void CancelFolders(std::span<const uint64_t> ids) { folders_.Cancel(ids); } // ids は昇順
     // 優先順に渡す。前に渡した要求は取り消す。
     void RequestPages(std::vector<PageRequest> pages);
 

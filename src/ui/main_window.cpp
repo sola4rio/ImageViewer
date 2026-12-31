@@ -1514,12 +1514,11 @@ void MainWindow::RemoveFolders(const std::vector<size_t>& indices)
     std::vector<uint64_t> ids;
     ids.reserve(indices.size());
     for (const size_t index : indices) ids.push_back(library_.At(index).id);
+    std::ranges::sort(ids);
     library_.Remove(indices);
-    for (const uint64_t id : ids) {
-        reloads_.Cancel(id);
-        loader_->CancelFolder(id);
-        preloader_->RemoveFolder(id);
-    }
+    for (const uint64_t id : ids) reloads_.Cancel(id);
+    loader_->CancelFolders(ids);
+    preloader_->RemoveFolders(ids);
     if (std::ranges::find(ids, current_) != ids.end()) {
         EndView();
         current_ = 0;

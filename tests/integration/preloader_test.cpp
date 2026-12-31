@@ -431,6 +431,40 @@ TEST(RemovedFolderGivesUpItsReaders)
     CHECK(WaitUntil([&] { return p.UsedBytes() == kDecoded; })); // 遅れて届いた分は捨てる
 }
 
+TEST(RemovingManyFoldersKeepsTheRest)
+{
+    // 応答しないものと、読み終えたものをまとめて外す。残したフォルダーは、同じ接続先でも読める
+    const auto stuck = std::make_shared<std::atomic<int>>(0);
+    const auto release = std::make_shared<Event>();
+    auto f = Fake();
+    f.read = [=, read = f.read](const std::wstring& path, const std::stop_token& stop) {
+        if (path.starts_with(L"\\\\nas\\stuck")) {
+            ++*stuck;
+            release->Wait();
+        }
+        return read(path, stop);
+    };
+    Preloader p(kIgnore, f, 2);
+    p.SetFolder(1, L"\\\\nas\\stuck1", Pages(4), 2);
+    p.SetFolder(2, L"\\\\nas\\stuck2", Pages(4), 2);
+    p.SetFolder(3, L"\\\\nas\\kept", Pages(4), 2);
+    p.SetFolder(4, L"C:\\read", Pages(4), 1);
+    p.SetPlan({{Item(3, 0), Item(0, 0), Item(1, 0), Item(2, 0)}}, {1, 2, 3, 4}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return *stuck == 2 && p.Find({4, 0}); }));
+    CHECK(!p.Find({3, 0}));
+    p.RemoveFolders(std::vector<uint64_t>{1, 2, 4, 99}); // 99 は登録していない
+    CHECK(WaitUntil([&] { return p.Find({3, 0}) != nullptr; })); // 計画を渡し直さなくても、残りを続ける
+    CHECK(!p.Find({1, 0}) && !p.Find({4, 0}));
+    release->Set();
+    CHECK(WaitUntil([&] { return p.Idle() && p.UsedBytes() == kDecoded; }));
+    // 接続先ごと外した場所も、登録し直せば読める
+    p.SetFolder(4, L"C:\\read", Pages(4), 1);
+    p.SetPlan({{Item(1, 1)}}, {3, 4}, kArea, kPlenty);
+    CHECK(WaitUntil([&] { return p.Find({4, 1}) != nullptr; }));
+    p.RemoveFolders(std::vector<uint64_t>{3, 4});
+    CHECK(WaitUntil([&] { return p.UsedBytes() == 0; }));
+}
+
 TEST(ReadSlotsArePerLocation)
 {
     struct Counter {
