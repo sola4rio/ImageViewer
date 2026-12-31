@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/win_error.h"
+#include "ui/resource.h"
 
 #include <windows.h>
 
@@ -54,7 +55,7 @@ protected:
         wc.lpfnWndProc = Proc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APP));
         wc.lpszClassName = className;
         if (!RegisterClassExW(&wc)) {
             const DWORD code = GetLastError();

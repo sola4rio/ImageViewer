@@ -1,5 +1,7 @@
 #pragma once
 
+#define IDI_APP 1 // 最も小さい番号のものを、エクスプローラーが使う
+
 // コマンド
 #define IDC_OPEN 100
 #define IDC_PREVIOUS 101
