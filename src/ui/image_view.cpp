@@ -26,6 +26,8 @@ constexpr UINT_PTR kRestoreTimer = 1;
 constexpr UINT kRestoreIntervalMs = 200;
 constexpr int kTextSize = 16; // 96 DPI 基準
 constexpr int kTextMargin = 24;
+constexpr int kPositionHeight = 2;
+constexpr int kMarkMargin = 12, kMarkPadding = 8, kMarkHeight = 28;
 
 struct GraphicsFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -119,9 +121,8 @@ struct ImageView::Graphics {
         AttachBackBuffer();
     }
 
-    void DrawMessage(const std::wstring& text, COLORREF color)
+    ComPtr<IDWriteTextFormat> TextFormat(UINT dpi) const
     {
-        const UINT dpi = GetDpiForWindow(hwnd);
         NONCLIENTMETRICSW metrics{sizeof metrics};
         SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0, dpi);
         ComPtr<IDWriteTextFormat> format;
@@ -131,6 +132,30 @@ struct ImageView::Graphics {
               "CreateTextFormat");
         Check(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER), "SetTextAlignment");
         Check(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "SetParagraphAlignment");
+        return format;
+    }
+
+    // 左上の隅に、地の色を付けて描く
+    void DrawMark(const std::wstring& text, COLORREF background, COLORREF color)
+    {
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const float margin = float(ScaleForDpi(kMarkMargin, dpi)), padding = float(ScaleForDpi(kMarkPadding, dpi)), height = float(ScaleForDpi(kMarkHeight, dpi));
+        ComPtr<IDWriteTextLayout> layout;
+        Check(write->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), TextFormat(dpi).Get(), float(size.width), height, &layout), "CreateTextLayout");
+        DWRITE_TEXT_METRICS measured{};
+        Check(layout->GetMetrics(&measured), "IDWriteTextLayout::GetMetrics");
+        const float width = measured.width + 2 * padding;
+        Check(layout->SetMaxWidth(width), "IDWriteTextLayout::SetMaxWidth");
+        brush->SetColor(ToColor(background));
+        context->FillRectangle(D2D1::RectF(margin, margin, margin + width, margin + height), brush.Get());
+        brush->SetColor(ToColor(color));
+        context->DrawTextLayout({margin, margin}, layout.Get(), brush.Get());
+    }
+
+    void DrawMessage(const std::wstring& text, COLORREF color)
+    {
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const ComPtr<IDWriteTextFormat> format = TextFormat(dpi);
         const float margin = static_cast<float>(ScaleForDpi(kTextMargin, dpi));
         brush->SetColor(ToColor(color));
         context->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format.Get(),
@@ -174,7 +199,7 @@ void ImageView::ShowImage(ImagePtr image, const std::wstring& name)
     if (image == image_) return;
     image_ = std::move(image);
     text_.clear();
-    SetWindowTextW(hwnd_, name.c_str());
+    SetName(name);
     InvalidateRect(hwnd_, nullptr, FALSE);
     if (zoomObserver_) zoomObserver_();
 }
@@ -223,6 +248,14 @@ void ImageView::ResetZoom()
     if (zoomObserver_) zoomObserver_();
 }
 
+void ImageView::SetStretch(bool stretch)
+{
+    if (stretch == zoom_.Stretch()) return;
+    zoom_.SetStretch(stretch);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (zoomObserver_) zoomObserver_(); // 拡大中なら、必要な画像の大きさが変わる
+}
+
 std::optional<Size> ImageView::WantedDetail() const
 {
     if (!image_ || !zoom_.CanZoomOut()) return std::nullopt;
@@ -245,9 +278,32 @@ void ImageView::ShowText(const std::wstring& text)
     image_.reset();
     detail_.reset();
     text_ = text;
-    SetWindowTextW(hwnd_, text.c_str());
+    SetName(text);
     InvalidateRect(hwnd_, nullptr, FALSE);
     if (zoomObserver_) zoomObserver_();
+}
+
+void ImageView::SetPosition(size_t index, size_t count)
+{
+    if (count <= 1) index = count = 0;
+    if (index == index_ && count == count_) return;
+    index_ = index;
+    count_ = count;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void ImageView::SetMark(const std::wstring& mark)
+{
+    if (mark == mark_) return;
+    mark_ = mark;
+    SetName(name_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void ImageView::SetName(std::wstring name)
+{
+    name_ = std::move(name);
+    SetWindowTextW(hwnd_, mark_.empty() ? name_.c_str() : (name_ + L" (" + mark_ + L")").c_str());
 }
 
 Size ImageView::Area() const
@@ -352,10 +408,25 @@ void ImageView::Draw()
     g.context->Clear(ToColor(highContrast ? GetSysColor(COLOR_WINDOW) : kDarkBackground));
     if (image_) {
         // 大きさが変わった直後は、今ある画像を引き伸ばして描く。
-        g.context->DrawBitmap(bitmap, ToRect(zoom_.Place(image_->sourceSize, g.size)), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        const Rect place = zoom_.Place(image_->sourceSize, g.size);
+        const bool enlarged = static_cast<uint32_t>(place.right - place.left) > bitmap->GetPixelSize().width;
+        g.context->DrawBitmap(bitmap, ToRect(place), 1.0f, zoom_.Stretch() && enlarged ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR);
     } else {
         g.DrawMessage(text_, highContrast ? GetSysColor(COLOR_WINDOWTEXT) : kDarkText);
     }
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    if (const int length = PositionLength(index_, count_, static_cast<int>(g.size.width), ScaleForDpi(kPositionLeast, dpi)); length > 0) {
+        const float right = static_cast<float>(g.size.width), bottom = static_cast<float>(g.size.height), top = bottom - static_cast<float>(ScaleForDpi(kPositionHeight, dpi));
+        const auto fill = [&](float width, COLORREF color, float opacity) {
+            D2D1_COLOR_F translucent = ToColor(color);
+            translucent.a = highContrast ? 1.0f : opacity;
+            g.brush->SetColor(translucent);
+            g.context->FillRectangle(D2D1::RectF(0, top, width, bottom), g.brush.Get());
+        };
+        fill(right, highContrast ? GetSysColor(COLOR_WINDOW) : RGB(0, 0, 0), 0.5f);
+        fill(static_cast<float>(length), highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kFocusOnDark, 0.8f);
+    }
+    if (!mark_.empty()) g.DrawMark(mark_, highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kMarkBackground, highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : kMarkText);
     Check(g.context->EndDraw(), "ID2D1DeviceContext::EndDraw");
     Check(g.swapChain->Present(1, 0), "IDXGISwapChain::Present");
     DropUnusedBitmaps(); // 拡大用の画像は大きいので、使い終えたらすぐに手放す

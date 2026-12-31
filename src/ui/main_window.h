@@ -10,18 +10,23 @@
 #include "core/viewer_state.h"
 #include "platform/copy_store.h"
 #include "platform/date_time.h"
+#include "platform/file_deleter.h"
+#include "platform/handles.h"
 #include "platform/monitors.h"
 #include "platform/natural_order.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
 #include "platform/sign_in.h"
 #include "platform/state_store.h"
+#include "platform/text_file.h"
 #include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
+#include "ui/folder_picker.h"
 #include "ui/folder_tiles.h"
 #include "ui/history_dialog.h"
 #include "ui/image_view.h"
 #include "ui/notice_bar.h"
+#include "ui/ratings_dialog.h"
 #include "ui/settings_dialog.h"
 #include "ui/window.h"
 
@@ -55,6 +60,13 @@ public:
         std::function<bool(HWND, size_t)> confirmClear; // 履歴をすべて消すか。空なら確認画面を出す
         std::function<bool(HWND, const CopyStore::Storage&, size_t)> confirmClearCopies; // 複製をすべて消すか。空なら確認画面を出す
         std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
+        std::function<bool(HWND, size_t count, size_t hidden)> confirmReset; // すべてのフォルダーを最初のページに戻すか。空なら確認画面を出す
+        std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
+        std::function<std::optional<std::wstring>(HWND)> pickCsvFile = PickCsvFile;
+        std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile = ExportTextFile;
+        std::function<bool(HWND, const DeletionSummary&)> confirmDelete; // 印を付けた画像を消すか。空なら確認画面を出す
+        std::function<DeletionPlan(const std::wstring&, const std::vector<FileMark>&, const std::stop_token&)> planDeletion = PlanDeletion;
+        std::function<DeletionResult(const std::wstring&, const std::vector<FileMark>&, DeleteMethod, const std::function<void()>&, const std::stop_token&)> deleteFiles = DeleteFiles;
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -76,6 +88,14 @@ public:
     void OpenHistory();
     // 一覧の並び順を変える。一覧モードでだけ働く
     void SetOrder(FolderOrder order);
+    // 表示中か、一覧で選んだすべてのフォルダーに評価を付ける。0 なら消す
+    void Rate(int rating);
+    // 表示中の画像に削除の印を付けるか、外す
+    void ToggleMark();
+    // 表示中か、一覧で選んだすべてのフォルダーの、印を付けた画像を消す。確認画面を出す
+    void DeleteMarked();
+    // 一覧を、評価で絞り込む。空なら解除する
+    void SetFilter(RatingSet filter);
 
     NoticeBar& Notices() { return *notice_; }
     ImageView& View() { return *view_; }
@@ -112,7 +132,8 @@ private:
     void OnSubfolder(const LoadedFolder& folder);
     void FinishParent(size_t index);
     void ApplyCheck(size_t index, LoadError error, const PageList& pages, int readConcurrency);
-    void ApplyChanges(size_t index, const PageList& pages, int readConcurrency);
+    // next は、表示中のページがなくなったときに、代わりに表示するページ
+    void ApplyChanges(size_t index, const PageList& pages, int readConcurrency, const std::string& next = {});
     void OnSignedIn();
     void OnDeviceChange(WPARAM event, LPARAM data);
     void OnStateLoaded();
@@ -133,6 +154,10 @@ private:
     void ShowFolder(size_t index, bool retry = true);
     void ApplyFolder();
     void MoveFolder(int delta);
+    bool Stretched() const;
+    void ToggleStretch();
+    // 前か次のフォルダーの位置。なければ nullopt
+    std::optional<size_t> NextFolder(int delta) const;
     void OpenNext(uint64_t batch);
     void SetFolderPages(size_t index, LoadError error, PageList pages, int readConcurrency);
     ReloadFolder Describe(size_t index) const;
@@ -162,7 +187,34 @@ private:
     void OnForgotten(bool viewing);
     void ExpireHistory();
     void ArrangeFolders();
+    void RearrangeTiles();
+    void ClearFilter();
+    size_t AddFolder(const std::string& path, const std::string& lastViewed = {});
+    size_t TileOf(uint64_t id) const;
+    void ChooseFilter();
+    void AddRated();
+    UniqueMenu MakeRateMenu(const std::vector<size_t>& indices) const;
+    void UpdateTitle();
+    void ExportRatings();
+    void OnExported();
+    void EndExport(ExportState state);
+    // 表示中のフォルダーか、一覧で選んだすべてのフォルダー
+    std::vector<size_t> Targets() const;
+    bool CanMark() const;
+    bool CanDeleteMarked() const;
+    bool DeletionBusy() const { return deletion_ != nullptr; }
+    void UpdateMark();
+    void SetDeletionState(DeletionState state, bool trouble = false);
+    void OnDeletion();
+    void ConfirmDeletion();
+    void FinishDeletion();
+    void ApplyDeletion(const std::string& path, const DeletionPlan& plan, const std::vector<std::string>& deleted);
+    void CancelDeletion();
+    void ResetPositions(const std::vector<size_t>& indices);
+    void ResetAllPositions();
     void ShowOrderMenu();
+    UniqueMenu MakeOrderMenu() const;
+    void OnContextMenu(HWND from, LPARAM position);
     bool CanMoveTiles();
     std::wstring TileTip(size_t index) const;
     void SaveState();
@@ -182,6 +234,7 @@ private:
     void UpdateDetailCost();
     void ShowState();
     void UpdateBar();
+    void UpdatePosition();
 
     void SetFullscreen(bool fullscreen);
     void CoverMonitor();
@@ -224,18 +277,39 @@ private:
     bool forgotten_ = false; // 閲覧中に履歴から消した。開き直すまで「見た」と数えない
     bool recordsChanged_ = false; // まだ保存していない
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now(), nextExpiry_{}; // 期限の過ぎた履歴を、次に消す時刻
-    bool orderLocked_ = false; // 手動の順でないので並べ替えられないと、知らせている
+    bool orderLocked_ = false; // 並べ替えられない理由を、知らせている
     uint64_t defaultMemory_ = 0;
     std::wstring defaultCopyFolder_; // 複製しないときは空
     std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings_;
     std::function<bool(HWND)> confirmExit_;
     std::function<std::optional<std::string>(HWND, const HistoryContext&)> showHistory_;
     std::function<bool(HWND, size_t)> confirmClear_, confirmRemove_;
+    std::function<bool(HWND, size_t, size_t)> confirmReset_;
+    std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings_;
+    RatingSet filter_; // 空なら絞り込んでいない。保存しない
     std::function<bool(HWND, const CopyStore::Storage&, size_t)> confirmClearCopies_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;
     std::shared_ptr<SignInBox> signInBox_;
     std::function<SignInResult(HWND, const std::wstring&)> signIn_;
+    struct ExportBox;
+    std::shared_ptr<ExportBox> exportBox_;
+    std::function<std::optional<std::wstring>(HWND)> pickCsvFile_;
+    std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile_;
+    ExportState export_ = ExportState::None;
+    size_t exportCount_ = 0;
+    uint64_t exportId_ = 0;
+    bool exportShown_ = false; // すぐに終わる書き出しでは、「書き出し中」を出さない
+    struct DeletionJob;
+    std::shared_ptr<DeletionJob> deletion_; // 確かめているか、消している間だけある
+    std::function<bool(HWND, const DeletionSummary&)> confirmDelete_;
+    decltype(Options::planDeletion) planDeletion_;
+    decltype(Options::deleteFiles) deleteFiles_;
+    DeletionState deletionState_ = DeletionState::None;
+    bool deletionShown_ = false; // すぐに終わるときは、進捗を出さない
+    std::wstring deletionText_;  // 終わった後の知らせ
+    uint64_t lastDeletion_ = 0;
+    NoticeText shownNotice_ = NoticeText::None;
     std::string signingIn_; // サインイン中の接続先。なければ空
     GroupRunner background_{1, 1};
     std::chrono::milliseconds slowDelay_;

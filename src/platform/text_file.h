@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,8 @@ ReadStatus ReadTextFile(const std::wstring& path, std::string& text);
 
 // 一時ファイルに書いてから置き換える。失敗しても、前の内容が残る
 DWORD ReplaceTextFile(const std::wstring& path, std::string_view text);
+// 利用者が選んだ場所に書き出す。隣に、ほかのファイルと重ならない名前で書いてから置き換える。失敗か中止なら、前の内容が残る
+DWORD ExportTextFile(const std::wstring& path, std::string_view text, const std::stop_token& stop = {});
 DWORD AppendTextFile(const std::wstring& path, std::string_view text);
 // ディスクに書き終えたことは確かめない
 DWORD WriteNewFile(const std::wstring& path, std::span<const uint8_t> data);

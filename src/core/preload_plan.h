@@ -54,8 +54,9 @@ inline constexpr size_t kMaxPlanItems = 4000;
 // docs/spec.md 6.3 の優先順位で、枠に収まる対象を並べる。枠が少ないときは docs/behavior.md 4.2.1 に従う。
 // unknownBytes は、展開後の大きさが未確認のページに使う見積もり。
 // keepReduced は、前の計画で画質を下げ、まだめくりが止まっていないとき true。
+// 対象は、先頭から shown 件まで。残りは絞り込みで隠れている。
 Plan BuildPlan(const std::vector<PlanFolder>& folders, const PlanPosition& position, uint64_t unknownBytes,
-               const PlanBudget& budget, bool keepReduced = false);
+               const PlanBudget& budget, bool keepReduced = false, size_t shown = SIZE_MAX);
 
 // 一覧モードで見えている範囲。
 struct ListPosition {
@@ -65,6 +66,7 @@ struct ListPosition {
 };
 
 // 一覧モードの間の計画。見えているタイルの代表画像、選んでいるフォルダーの前後2枚、見えている範囲に近い代表画像の順。
-Plan BuildListPlan(const std::vector<PlanFolder>& folders, const ListPosition& position, uint64_t unknownBytes, const PlanBudget& budget);
+Plan BuildListPlan(const std::vector<PlanFolder>& folders, const ListPosition& position, uint64_t unknownBytes, const PlanBudget& budget,
+                   size_t shown = SIZE_MAX);
 
 } // namespace iv
