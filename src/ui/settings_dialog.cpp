@@ -240,11 +240,13 @@ private:
         const HWND list = Item(IDC_SHRINK_SIZE);
         const Settings& settings = context_.settings;
         sizes_ = ShrinkChoices(context_.monitors);
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0); // 1つ加えるたびに、一覧の大きさを計算し直させない
         for (const ShrinkChoice& choice : sizes_) {
             const std::wstring text = FormatText(choice.monitor ? IDS_SHRINK_MONITOR : IDS_SHRINK_COMMON, {std::to_wstring(choice.size.width), std::to_wstring(choice.size.height)});
             SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
         }
         SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(LoadText(IDS_SHRINK_CUSTOM).c_str()));
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
         const Size size = settings.shrink || settings.shrinkSize.width ? ShrinkArea(settings) : sizes_.front().size;
         SendMessageW(list, CB_SETCURSEL, static_cast<WPARAM>(std::ranges::find(sizes_, size, &ShrinkChoice::size) - sizes_.begin()), 0); // なければ、最後の「数値で指定」
         for (const int id : {IDC_SHRINK_WIDTH, IDC_SHRINK_HEIGHT}) SendMessageW(Item(id), EM_LIMITTEXT, kAmountDigits, 0);
