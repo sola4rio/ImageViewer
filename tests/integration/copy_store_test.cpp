@@ -696,6 +696,38 @@ TEST(CopyingWaitsForSettings)
     CHECK(CountImages(temp.Path() / L"選んだ") == 1 && !fs::exists(temp.Path() / L"既定"));
 }
 
+TEST(ShrinkSizeIsChangedWithoutRestart)
+{
+    const TempFolder temp;
+    const ComScope com;
+    const auto jpeg = MakeJpeg(3840, 2160);
+    const auto image = std::make_shared<const FileBytes>(jpeg.begin(), jpeg.end());
+    const PageInfo page = Page(1, image->size());
+    CopyStore::Settings settings = SettingsFor(temp.Path());
+    settings.shrink = true;
+    settings.shrinkSize = {1280, 1280};
+    const auto apply = [&](CopyStore& store, Size size) { // 大きさを変えてから、元の画像を読む
+        settings.shrinkSize = size;
+        store.Configure(settings);
+        CHECK(WaitUntil([&] { return store.Idle(); }));
+        store.SetListing(kNas, List({page}), true);
+        const auto functions = store.Connect(Preloader::Functions{});
+        functions.loaded(ToWide(kNas), page, image);
+        CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+        return MeasureImage(functions.readCopy(ToWide(kNas), page, {}).bytes);
+    };
+    {
+        CopyStore store(OptionsFor(temp.Path()), kIgnore);
+        CHECK(apply(store, {1280, 1280}) == Size(1280, 720));
+        CHECK(apply(store, {2560, 1440}) == Size(2560, 1440)); // 大きくしたら、作り直す
+        CHECK(apply(store, {1920, 1080}) == Size(2560, 1440)); // 小さくしたら、前のものを使い続ける
+    }
+    CopyStore store(OptionsFor(temp.Path()), kIgnore); // 前の起動で作ったものも、大きさを調べて比べる
+    CHECK(apply(store, {2560, 1440}) == Size(2560, 1440) && fs::exists(IndexFile(temp.Path()).parent_path() / L"2.img"));
+    CHECK(apply(store, {3000, 3000}) == Size(3000, 1688) && CountImages(temp.Path()) == 1);
+    CHECK(apply(store, {3840, 2160}) == Size(3840, 2160) && store.Bytes() == image->size()); // 縮める必要がなければ、元のまま
+}
+
 TEST(ShrinkingIsSwitchedWithoutRestart)
 {
     const TempFolder temp;

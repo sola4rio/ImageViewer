@@ -1438,6 +1438,51 @@ TEST(SettingsAreAppliedWithoutRestart)
     CHECK_EQ(app.window.CurrentSettings().copyDays, 30u);
 }
 
+TEST(ShrinkSizeIsChosenFromMonitors)
+{
+    const TempFolder data;
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    options.monitorSizes = [] { return std::vector<iv::Size>{{1920, 1080}, {3000, 2000}}; };
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Settled(); }));
+    const auto choice = [](HWND dialog) { return SendMessageW(GetDlgItem(dialog, IDC_SHRINK_SIZE), CB_GETCURSEL, 0, 0); };
+    const auto choose = [](HWND dialog, WPARAM index) {
+        SendMessageW(GetDlgItem(dialog, IDC_SHRINK_SIZE), CB_SETCURSEL, index, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SHRINK_SIZE, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, IDC_SHRINK_SIZE)));
+    };
+    const auto sides = [](HWND dialog) { return ItemText(dialog, IDC_SHRINK_WIDTH) + L"x" + ItemText(dialog, IDC_SHRINK_HEIGHT); };
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(!IsDlgButtonChecked(dialog, IDC_SHRINK) && !Enabled(dialog, IDC_SHRINK_SIZE) && !Enabled(dialog, IDC_SHRINK_WIDTH));
+        Click(dialog, IDC_SHRINK);
+        CHECK(choice(dialog) == 0 && sides(dialog) == L"3000x2000"); // 一番大きいモニター
+        CHECK(Enabled(dialog, IDC_SHRINK_SIZE) && !Enabled(dialog, IDC_SHRINK_WIDTH) && !Enabled(dialog, IDC_SHRINK_HEIGHT));
+        CHECK(SendMessageW(GetDlgItem(dialog, IDC_SHRINK_SIZE), CB_GETCOUNT, 0, 0) == 5); // モニター2つ、2560x1440、3840x2160、数値で指定
+        choose(dialog, 4);
+        CHECK(Enabled(dialog, IDC_SHRINK_WIDTH) && Enabled(dialog, IDC_SHRINK_HEIGHT) && sides(dialog) == L"3000x2000");
+        SetItem(dialog, IDC_SHRINK_WIDTH, L"100");
+        Click(dialog, IDOK);
+        CHECK(WaitUntil([&] { return ItemText(dialog, IDC_MESSAGE).find(L"縮小する幅は、320〜16384") != std::wstring::npos; }));
+        SetItem(dialog, IDC_SHRINK_WIDTH, L"2000");
+        SetItem(dialog, IDC_SHRINK_HEIGHT, L"1500");
+        Click(dialog, IDOK);
+    });
+    CHECK(app.window.CurrentSettings().shrink && app.window.CurrentSettings().shrinkSize == iv::Size(2000, 1500));
+    UseDialog(app.window, [&](HWND dialog) {
+        CHECK(choice(dialog) == 4 && sides(dialog) == L"2000x1500" && Enabled(dialog, IDC_SHRINK_WIDTH));
+        choose(dialog, 1);
+        CHECK(sides(dialog) == L"1920x1080" && !Enabled(dialog, IDC_SHRINK_WIDTH));
+        Click(dialog, IDOK);
+    });
+    CHECK(app.window.CurrentSettings().shrinkSize == iv::Size(1920, 1080));
+    UseDialog(app.window, [&](HWND dialog) { // オフにしても、選んだ大きさは残す
+        Click(dialog, IDC_SHRINK);
+        Click(dialog, IDOK);
+    });
+    CHECK(!app.window.CurrentSettings().shrink && app.window.CurrentSettings().shrinkSize == iv::Size(1920, 1080));
+}
+
 TEST(SettingsSlidersFollowNumbers)
 {
     const TempFolder data;

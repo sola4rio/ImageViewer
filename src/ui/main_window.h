@@ -12,6 +12,7 @@
 #include "platform/date_time.h"
 #include "platform/file_deleter.h"
 #include "platform/handles.h"
+#include "platform/monitors.h"
 #include "platform/natural_order.h"
 #include "platform/page_loader.h"
 #include "platform/preloader.h"
@@ -50,6 +51,7 @@ public:
         Preloader::Functions pageFunctions;
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
         CopyStore::Options copies; // folder が空なら複製しない
+        std::function<std::vector<Size>()> monitorSizes = MonitorSizes;
         std::function<bool(HWND)> confirmExit; // 保存できないまま終了するか。空なら確認画面を出す
         std::function<std::optional<Settings>(HWND, const SettingsContext&)> editSettings = EditSettings;
         std::chrono::milliseconds viewDelay = std::chrono::seconds(1); // 画像を表示してから、「見た」と数えるまで
@@ -269,6 +271,7 @@ private:
     Settings settings_;
     FolderRecords records_{PathKey};
     std::function<uint64_t()> now_;
+    std::function<std::vector<Size>()> monitorSizes_;
     std::chrono::milliseconds viewDelay_;
     bool viewTimer_ = false, viewed_ = false; // 「見た」と数えるのを待っている。もう数えた
     bool forgotten_ = false; // 閲覧中に履歴から消した。開き直すまで「見た」と数えない

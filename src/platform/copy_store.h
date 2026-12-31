@@ -25,7 +25,8 @@ public:
         bool waitForSettings = false; // 最初の Configure まで、何も読み書きしない
         uint64_t capacity = 50ull << 30;
         std::chrono::seconds keep = std::chrono::hours(24 * 14);
-        bool shrink = false; // フルHDに縮小する
+        bool shrink = false; // shrinkSize に収まる大きさへ縮小する
+        Size shrinkSize{1920, 1080};
         uint64_t lowSpace = 5ull << 30, enoughSpace = 6ull << 30;
         std::chrono::milliseconds retryInterval = std::chrono::seconds(60);  // 複製をやめた後、確かめ直すまで
         std::chrono::milliseconds roomTimeout{500}; // 書き込みを待つ分がいっぱいのとき、空くのを待つ時間
@@ -44,6 +45,7 @@ public:
         std::chrono::seconds keep{};
         bool shrink = false;
         std::vector<std::wstring> oldFolders;
+        Size shrinkSize{1920, 1080};
     };
     // 複製の使用量と、全削除の様子
     struct Storage {

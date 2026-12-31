@@ -6,6 +6,7 @@
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/handles.h"
+#include "platform/image_decoder.h"
 #include "platform/image_shrinker.h"
 #include "platform/text_file.h"
 #include "platform/win_error.h"
@@ -28,7 +29,6 @@ namespace {
 constexpr uint64_t kMaxQueuedBytes = 128ull << 20; // 書き込みを待つ分。先読みの使用量にも数えられている
 constexpr uint64_t kHurryBytes = 16ull << 20;     // これよりたまったら、優先度を戻して書く
 constexpr uint64_t kAccessSeconds = 3600;          // 見た日時を書く間隔
-constexpr Size kShrunkSize{1920, 1080};
 constexpr wchar_t kIndexName[] = L"index.txt";
 
 // パスから、毎回同じになるフォルダー名を作る(FNV-1a)。同じ名前になった別のフォルダーは、記録のパスで見分ける
@@ -178,11 +178,16 @@ struct CopyStore::Shared {
         const auto it = folder.copies.find(page.name);
         return it != folder.copies.end() && Matches(it->second, page);
     }
-    // 作り直さなくてよい複製がある。縮小をやめた後は、元の画像を読む機会があれば、縮小版を置き換える。mutex を持って呼ぶ
+    // 作り直さなくてよい複製がある。縮小をやめるか、大きさを広げた後は、元の画像を読む機会があれば、縮小版を置き換える。
+    // 縮小版の大きさをまだ調べていなければ false。mutex を持って呼ぶ
     bool HasCurrentCopy(const Folder& folder, const PageInfo& page) const
     {
         const auto it = folder.copies.find(page.name);
-        return it != folder.copies.end() && Matches(it->second, page) && (options.shrink || !it->second.original.width);
+        if (it == folder.copies.end() || !Matches(it->second, page)) return false;
+        const CopyRecord& copy = it->second;
+        if (!copy.original.width) return true;
+        const Size wanted = Fit(copy.original, options.shrinkSize);
+        return options.shrink && copy.shrunk.width >= wanted.width && copy.shrunk.height >= wanted.height;
     }
     void Push(Task task) // mutex を持って呼ぶ
     {
@@ -436,8 +441,28 @@ struct CopyStore::Shared {
         return true;
     }
 
+    // 前の起動で作った縮小版の大きさを調べて、覚える。記録には、元の画像の大きさしかない
+    void MeasureShrunk(Folder& folder, const PageInfo& page)
+    {
+        uint64_t number = 0;
+        {
+            const std::scoped_lock lock(mutex);
+            const auto it = folder.copies.find(page.name);
+            if (!options.shrink || it == folder.copies.end() || !it->second.original.width || it->second.shrunk.width) return;
+            number = it->second.number;
+        }
+        try {
+            const Size size = MeasureImage(ReadImageFile(JoinPath(folder.directory, CopyName(number)), {}));
+            const std::scoped_lock lock(mutex);
+            const auto it = folder.copies.find(page.name);
+            if (it != folder.copies.end() && it->second.number == number) it->second.shrunk = size;
+        } catch (const LoadFailure&) { // 使えない複製なので、作り直す
+        }
+    }
+
     void Copy(const std::shared_ptr<Folder>& folder, const PageInfo& page, const FileBytes& bytes)
     {
+        MeasureShrunk(*folder, page);
         {
             const std::scoped_lock lock(mutex);
             if (!options.enabled || status != Status::Ok || folder->blocked || !folder->pages) return;
@@ -449,7 +474,7 @@ struct CopyStore::Shared {
         ShrunkImage shrunk; // 縮小しなければ、空のまま
         if (options.shrink) {
             try {
-                if (std::optional<ShrunkImage> result = ShrinkImage(bytes, kShrunkSize)) shrunk = std::move(*result);
+                if (std::optional<ShrunkImage> result = ShrinkImage(bytes, options.shrinkSize)) shrunk = std::move(*result);
             } catch (const LoadFailure&) { // そのまま複製する
             }
         }
@@ -461,7 +486,8 @@ struct CopyStore::Shared {
         };
         if (empty()) SaveAccess(*folder); // 見る前の先読みでも、最初の複製から期限を数える。2枚目からは延ばさない
 
-        const CopyRecord record{folder->next, page.name, page.bytes, page.modified, data.size(), shrunk.original};
+        const CopyRecord record{folder->next, page.name, page.bytes, page.modified, data.size(), shrunk.original,
+                                shrunk.original.width ? Fit(shrunk.original, options.shrinkSize) : Size{}};
         // 先に記録する。書いている途中で止まっても、記録にないファイルは残らない。
         if (!Append(*folder, FormatCopy(record))) return;
         ++folder->next;
@@ -675,6 +701,7 @@ struct CopyStore::Shared {
             options.capacity = next.capacity;
             options.keep = next.keep;
             options.shrink = next.shrink;
+            options.shrinkSize = next.shrinkSize;
             if (moved) {
                 options.folder = ExtendedPath(next.folder);
                 std::erase_if(tasks, [](const Task& task) { return task.kind == Task::Kind::Remove; }); // 前の場所の番号
