@@ -259,6 +259,10 @@ private:
     uint64_t DetailCost() const;
     void UpdateDetailCost();
     void ShowState();
+    void ShowLoading();
+    std::optional<Preloader::Progress> LoadingProgress() const;
+    void OnProgress();
+    std::wstring PageLabel() const;
     void UpdateBar();
     void UpdatePosition();
 
@@ -365,6 +369,8 @@ private:
     bool loadingTimer_ = false;
     bool loadingShown_ = false; // 「読み込み中」を表示している
     bool waiting_ = false, slow_ = false; // 読み込みを待っている。長い間、応答がない
+    bool progressTimer_ = false;
+    uint64_t progressDone_ = 0, slowDone_ = 0; // 割合の表示と、応答の確認で、最後に見た読めた量
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
     bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
     bool exiting_ = false; // 終了の確認画面を出している

@@ -36,6 +36,26 @@ bool ParsePage(std::string_view line, PageInfo& page)
     return true;
 }
 
+// PDF の各ページは、「scan.pdf|12」という名前の行にしてある。1つの PDF の行は、1ページ目から順に続く
+bool ConnectPdfPages(std::vector<PageInfo>& pages)
+{
+    for (size_t i = 0; i < pages.size();) {
+        const std::string file = pages[i].name.substr(0, pages[i].name.rfind('|'));
+        if (file.size() == pages[i].name.size()) {
+            ++i;
+            continue;
+        }
+        const size_t first = i;
+        for (; i < pages.size() && pages[i].name == file + "|" + std::to_string(i - first + 1); ++i) pages[i].pdfPage = static_cast<uint32_t>(i - first + 1);
+        if (i == first || file.empty()) return false;
+        for (size_t page = first; page < i; ++page) {
+            pages[page].name = file;
+            pages[page].pdfPages = static_cast<uint32_t>(i - first);
+        }
+    }
+    return true;
+}
+
 bool ParseCopy(std::string_view line, CopyRecord& copy)
 {
     const auto fields = Split<7>(line);
@@ -70,7 +90,7 @@ std::string FormatIndex(const CopyIndex& index)
     out += "\n" + FormatAccess(index.accessed);
     for (const PageInfo& page : index.pages) {
         out += "page\t";
-        AppendEscaped(out, page.name);
+        AppendEscaped(out, PagePosition(page));
         out += "\t" + std::to_string(page.bytes) + "\t" + std::to_string(page.modified) + (page.notDownloaded ? "\t1\n" : "\t0\n");
     }
     out += "pages\t" + std::to_string(index.pages.size()) + "\n";
@@ -113,7 +133,7 @@ ParsedIndex ParseIndex(std::string_view text)
             return {};
         }
     }
-    if (!complete || index.path.empty()) return {};
+    if (!complete || index.path.empty() || !ConnectPdfPages(index.pages)) return {};
     result.status = StateStatus::Ok;
     result.torn = !text.empty();
     return result;

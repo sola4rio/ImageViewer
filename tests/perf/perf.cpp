@@ -5,6 +5,7 @@
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "sample_image.h"
+#include "sample_pdf.h"
 #include "temp_folder.h"
 #include "ui/main_window.h"
 #include "ui/resource.h"
@@ -32,6 +33,8 @@ using Clock = std::chrono::steady_clock; // QueryPerformanceCounter を使って
 namespace {
 
 int missed = 0;
+
+void LowMemory(const fs::path& folder, size_t limitMb);
 
 double Ms(Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
 
@@ -1616,11 +1619,11 @@ void ZoomAndJump(const fs::path& folder, Size area)
     Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
 }
 
-void Cycles(const fs::path& folder)
+void Cycles(const fs::path& folder, int count = 100)
 {
     struct Sample { double mb; DWORD gdi, user, handles; };
     std::vector<Sample> samples;
-    for (int i = 1; i <= 100; ++i) {
+    for (int i = 1; i <= count; ++i) {
         {
             Session session;
             if (!session.Open(folder)) Expect("folder opens", false);
@@ -1635,16 +1638,17 @@ void Cycles(const fs::path& folder)
         samples.push_back(s);
         if (i % 10 == 0) printf("     cycle %d: private %.1f MB, gdi %lu, user %lu, handles %lu\n", i, s.mb, s.gdi, s.user, s.handles);
     }
-    // 揺れを除くため、10〜30 回目と 80〜100 回目の中央値を比べる。
+    // 揺れを除くため、10〜30 回目と、最後の 20 回の中央値を比べる。
     const auto growth = [&samples](auto field) {
         const auto median = [&](size_t from, size_t to) {
             std::vector<double> values;
             for (size_t i = from; i < to; ++i) values.push_back(static_cast<double>(samples[i].*field));
             return Percentile(values, 50);
         };
-        return median(80, 100) - median(10, 30);
+        return median(samples.size() - 20, samples.size()) - median(10, 30);
     };
-    Judge("private bytes growth over 70 cycles", growth(&Sample::mb), 5, "MB");
+    printf("     %d cycles\n", count);
+    Judge("private bytes growth", growth(&Sample::mb), 5, "MB");
     Judge("GDI growth", growth(&Sample::gdi), 0, "objects");
     Judge("USER growth", growth(&Sample::user), 0, "objects");
     Judge("handle growth", growth(&Sample::handles), 3, "handles");
@@ -1747,6 +1751,71 @@ void DeleteImages(int count)
     Expect("only marked images are deleted", targets == marked && files == left && unmarked && window.State().Position().Count() == left);
     Judge("longest UI stall", stall.Longest(), 50, "ms");
     Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
+}
+
+// PDF を開き、先読みされたページと、まだのページへ移る。external なら、直接開かずに全体を読む(NAS と同じ経路。読む速さは内蔵ドライブのもの)
+void Pdf(const fs::path& folder, Size area, bool external)
+{
+    MainWindow::Options options;
+    if (external)
+        options.readFolder = [](const std::wstring& path, const std::stop_token& stop) {
+            std::vector<PageInfo> pages = ReadFolder(path, stop);
+            for (PageInfo& page : pages) page.direct = false;
+            return pages;
+        };
+    Session session(options, area);
+    const ViewerState& state = session.Window().State();
+    std::vector<double> open, turn, jump, image;
+    const StallWatch stall(session.Window().Handle());
+    for (int i = 0; i < 33; ++i) {
+        session.Reset();
+        session.Clear();
+        if (i > 0) session.Until([&] { return session.Painted().has_value(); }); // 一覧から外した後の描画は、開く時間に含めない
+        const auto begin = Clock::now();
+        if (!session.Open(folder) || state.CurrentScreen() != Screen::Page) {
+            Expect("opens", false);
+            return;
+        }
+        if (i >= 3) open.push_back(Ms(Clock::now() - begin)); // 最初の3回は、Windows の部品の読み込みを含む
+        else printf("     open %d: %.1f ms\n", i + 1, Ms(Clock::now() - begin));
+        session.Reset();
+        const auto end = Clock::now();
+        session.Key(VK_END); // まだ描いていない
+        session.Until([&] { return session.Painted().has_value(); });
+        jump.push_back(Ms(*session.Painted() - end));
+        session.Until([&] { return session.ImageShown().has_value() && state.CurrentScreen() == Screen::Page; });
+        image.push_back(Ms(Clock::now() - end));
+    }
+    session.Until([&] { return session.Window().Preload().Idle(); });
+    session.Key(VK_HOME);
+    session.Settle();
+    session.Until([&] { return session.Window().Preload().Idle(); });
+    const size_t count = state.Position().Count();
+    printf("     %zu pages, preloaded %.0f MB\n", count, static_cast<double>(session.Window().Preload().UsedBytes()) / (1 << 20));
+    for (int i = 0; i < 60; ++i) {
+        const bool forward = state.Position().Index() < std::min<size_t>(count - 1, 20) && (i / 20) % 2 == 0;
+        session.Until([&] { return session.Window().Preload().Idle(); });
+        session.Reset();
+        const auto begin = Clock::now();
+        session.Key(forward || state.Position().Index() == 0 ? VK_RIGHT : VK_LEFT);
+        session.Until([&] { return session.ImageShown().has_value(); });
+        turn.push_back(Ms(*session.ImageShown() - begin));
+    }
+    JudgeTimes("open to first page", open, 300);
+    JudgeTimes("jump to an undrawn page, first paint", jump, 100);
+    printf("     jump to image: median %.1f p95 %.1f ms\n", Percentile(image, 50), Percentile(image, 95));
+    JudgeTimes("turn to a preloaded page", turn, 100);
+    Judge("longest UI stall", stall.Longest(), 50, "ms");
+    Judge("peak memory without preloading", session.OtherPeakMb(), 300, "MB");
+}
+
+// ページ数とサイズの大きい PDF。1ページにつき 500KB の、意味のないデータを足す
+void LargePdf(int pages)
+{
+    const test::TempFolder folder;
+    folder.Write(L"1.pdf", test::MakePdf({pages, false, 500000}));
+    Pdf(folder.Path(), {1920, 1080}, false);
+    LowMemory(folder.Path(), 450);
 }
 
 void ManyFolders(const fs::path& work, int count)
@@ -1881,7 +1950,9 @@ int wmain(int argc, wchar_t** argv)
         else if (command == L"manyfolders" && argc == 4) ManyFolders(argv[2], _wtoi(argv[3]));
         else if (command == L"reload" && argc == 4) Reload(argv[2], static_cast<size_t>(_wtoi(argv[3])));
         else if (command == L"flip") Flip(argv[2]);
-        else if (command == L"cycles") Cycles(argv[2]);
+        else if (command == L"cycles") Cycles(argv[2], argc > 3 ? std::max(50, _wtoi(argv[3])) : 100);
+        else if (command == L"pdf" && argc >= 5) Pdf(argv[2], {static_cast<uint32_t>(_wtoi(argv[3])), static_cast<uint32_t>(_wtoi(argv[4]))}, argc > 5);
+        else if (command == L"largepdf") LargePdf(_wtoi(argv[2]));
         else if (command == L"large" && argc == 4) Large(argv[2], _wtoi(argv[3]));
         else if (command == L"delete") DeleteImages(_wtoi(argv[2]));
     else if (command == L"huge") HugeImages(argv[2]);
@@ -1901,5 +1972,6 @@ int wmain(int argc, wchar_t** argv)
         return 1;
     }
     printf("%d item(s) missed\n", missed);
+    EndProcessAfterPdf(missed ? 1 : 0); // stdout はためずに書いている
     return missed ? 1 : 0;
 }

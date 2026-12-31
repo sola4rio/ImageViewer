@@ -1,9 +1,13 @@
+#include "platform/pdf_document.h"
 #include "sample_image.h"
 #include "test.h"
 
 #include <windows.h>
 
 #include <commctrl.h>
+
+#include <cstdio>
+#include <iostream>
 
 int main(int argc, char** argv)
 {
@@ -13,5 +17,9 @@ int main(int argc, char** argv)
     InitCommonControlsEx(&controls);
     const int result = iv::test::Run(argc, argv);
     CoUninitialize();
+    std::cout.flush();
+    std::cerr.flush();
+    fflush(nullptr);
+    iv::EndProcessAfterPdf(result);
     return result;
 }

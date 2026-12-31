@@ -61,3 +61,52 @@ TEST(PageListSizes)
         CHECK_EQ(pages.back().name, "100000.jpg");
     }
 }
+
+namespace {
+FileEntry Pdf(std::string name, uint32_t pages, LoadError error = LoadError::None)
+{
+    FileEntry file{std::move(name), false, 100};
+    file.pdfPages = pages;
+    file.error = error;
+    return file;
+}
+std::vector<std::string> Positions(const std::vector<PageInfo>& pages)
+{
+    std::vector<std::string> positions;
+    for (const PageInfo& page : pages) positions.push_back(PagePosition(page));
+    return positions;
+}
+} // namespace
+
+TEST(PdfPagesAreListedAtFilePosition)
+{
+    const auto pages = BuildPageList({{"ddddd.jpg"}, Pdf("bb.PDF", 3), {"a.jpg"}, Pdf("ccc.pdf", 1)}, ByLength);
+    CHECK(Positions(pages) == (std::vector<std::string>{"a.jpg", "bb.PDF|1", "bb.PDF|2", "bb.PDF|3", "ccc.pdf|1", "ddddd.jpg"}));
+    CHECK(pages[0].pdfPage == 0 && pages[0].pdfPages == 0 && pages[2].pdfPages == 3 && pages[2].bytes == 100);
+    CHECK(FirstOfFile(pages[3], 3) == 1 && FirstOfFile(pages[5], 5) == 5);
+}
+
+TEST(UnreadablePdfIsOnePage)
+{
+    const auto pages = BuildPageList({Pdf("a.pdf", 0, LoadError::PasswordNeeded), {"bb.jpg"}}, ByLength);
+    CHECK(pages.size() == 2 && pages[0].error == LoadError::PasswordNeeded && pages[0].pdfPage == 1 && pages[1].error == LoadError::None);
+}
+
+TEST(PositionIsFoundInPdf)
+{
+    const auto pages = BuildPageList({{"a.jpg"}, Pdf("bb.pdf", 3), {"ccc.jpg"}}, ByLength);
+    CHECK_EQ(FindPosition(pages, "bb.pdf|1", ByLength), 1u);
+    CHECK_EQ(FindPosition(pages, "bb.pdf|3", ByLength), 3u);
+    CHECK_EQ(FindPosition(pages, "bb.pdf|4", ByLength), 4u); // ページが減った。次のファイルへ
+    CHECK_EQ(FindPosition(pages, "bb.pdf", ByLength), 1u);
+    CHECK_EQ(FindPosition(pages, "ccc.jpg", ByLength), 4u);
+    CHECK_EQ(FindPosition(pages, "", ByLength), 0u);
+    for (const char* odd : {"bb.pdf|", "bb.pdf|x", "bb.pdf|0", "bb.pdf|99999999999999"}) CHECK_EQ(FindPosition(pages, odd, ByLength), 1u);
+
+    const auto last = BuildPageList({{"a.jpg"}, Pdf("bb.pdf", 2)}, ByLength);
+    CHECK_EQ(FindPosition(last, "bb.pdf|5", ByLength), 0u);
+    CHECK_EQ(FindPosition(last, "ccc.pdf|5", ByLength), 0u);
+    // 一時的に開けないときは、その PDF に留まる
+    const auto broken = BuildPageList({Pdf("bb.pdf", 0, LoadError::InUse), {"ccc.jpg"}}, ByLength);
+    CHECK_EQ(FindPosition(broken, "bb.pdf|3", ByLength), 0u);
+}

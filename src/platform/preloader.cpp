@@ -69,12 +69,17 @@ struct Preloader::Session {
         std::shared_ptr<Meter> meter_;
         uint64_t bytes_ = 0;
     };
+    struct Pdf {
+        PdfSource source;
+        Charge charge;
+    };
     struct File {
         FileBytes bytes;
         Charge charge;
         bool copy = false; // 手元の複製から読んだ
         Size original;     // 縮小版なら、元の大きさ
         Size pixels;       // 縮小版なら、その大きさ
+        std::shared_ptr<const Pdf> pdf; // PDF なら、同じファイルのページで共有する。bytes は使わない
     };
     struct Picture {
         Image image;
@@ -90,9 +95,14 @@ struct Preloader::Session {
         LoadError error = LoadError::None;
         bool hasCopy = false, needOriginal = false; // 複製がある。縮小版では足りないので、保存場所から読む
 
+        // PDF の最初のページだけが使う。同じ PDF のページは、中身を1回だけ読んで共有する
+        std::weak_ptr<const File> shared;
+        std::shared_ptr<std::atomic<uint64_t>> progress; // 読んでいる途中でなければ null
+        uint64_t counted = 0; // 最後に大きさを数えた Pick の番号
+
         bool UseCopy() const { return hasCopy && !needOriginal; }
     };
-    enum class Work { Read, Decode };
+    enum class Work { Read, Decode, Pdf }; // PDF の描画は並列にできないので、専用のスレッド1つで行う
 
     // 読み込むスレッドの組。使うフォルダーがなくなったら、スレッドを終える。
     struct Connection {
@@ -120,6 +130,8 @@ struct Preloader::Session {
         bool operator==(const Ref&) const = default;
         Entry& Get() const { return (*folder->entries)[page]; }
         const PageInfo& Info() const { return (*folder->pages)[page]; }
+        // PDF なら、その最初のページ。画像なら自分
+        Entry& Lead() const { return (*folder->entries)[FirstOfFile(Info(), page)]; }
         PageKey Key() const { return {folder->id, page}; }
     };
 
@@ -144,6 +156,8 @@ struct Preloader::Session {
     bool stalled = false;    // 確保に失敗し、新しい計画を待っている
     bool recovering = false; // 新しい計画で手放した分の解放を待っている
     bool reaping = false;
+    bool pdfThread = false;  // PDF を描くスレッドがある
+    uint64_t picks = 0;
 
     // ---- ここから下は mutex を持って呼ぶ
 
@@ -180,6 +194,21 @@ struct Preloader::Session {
         return e.error != LoadError::None || ((!e.wantDecode || PictureReady(e, current)) && (!e.wantFile || e.file));
     }
 
+    // 読むと増えるメモリの量。PDF は、読むまでの間に1回だけ数える
+    uint64_t ReadBytes(const Ref& ref) const
+    {
+        const PageInfo& info = ref.Info();
+        if (info.direct || info.error != LoadError::None) return 0;
+        if (info.pdfPage && std::exchange(ref.Lead().counted, picks) == picks) return 0;
+        return info.bytes;
+    }
+    // 同じ PDF のページが読み終えていれば、それを使う
+    static void ShareFile(const Ref& ref)
+    {
+        Entry& e = ref.Get();
+        if (ref.Info().pdfPage && !e.file) e.file = ref.Lead().shared.lock();
+    }
+
     // connection は、読み込みのときだけ使う
     std::optional<Ref> Pick(Work work, const Connection* connection, bool& waitingForRoom)
     {
@@ -187,6 +216,7 @@ struct Preloader::Session {
         if (stalled || (recovering && (reaping || !garbage.empty()))) return std::nullopt;
         recovering = false;
         while (firstPending < order.size() && Complete(order[firstPending].Get(), IsCurrent(firstPending))) ++firstPending;
+        ++picks;
         uint64_t promised = 0; // 優先順が前の、これから読んで展開する分
         for (size_t i = firstPending; i < order.size(); ++i) {
             const Ref& ref = order[i];
@@ -194,19 +224,21 @@ struct Preloader::Session {
             const bool current = IsCurrent(i);
             if (Complete(e, current) || Blocked(ref, current)) continue;
             // 展開は、保存場所の応答を待っているだけなら、複製から読んだほかのページを先に進める
-            const bool mine = work == Work::Decode ? e.file || e.UseCopy() || !ref.folder->findCopy : (e.UseCopy() ? copies : ref.folder->connection).get() == connection;
-            const bool unread = !e.file && !e.reading && !e.decoding;
-            const bool eligible = work == Work::Read ? mine && unread : e.file && !e.decoding && e.wantDecode && !PictureReady(e, current);
+            const bool mine = work != Work::Read ? e.file || e.UseCopy() || !ref.folder->findCopy : (e.UseCopy() ? copies : ref.folder->connection).get() == connection;
+            const bool unread = !e.file && !e.reading && !e.decoding && !ref.Lead().progress;
+            const bool eligible = work == Work::Read ? mine && unread
+                                                     : (work == Work::Pdf) == (ref.Info().pdfPage != 0) && e.file && !e.decoding && e.wantDecode && !PictureReady(e, current);
+            const uint64_t readBytes = unread ? ReadBytes(ref) : 0;
             if (eligible) {
                 // 元ファイルだけで枠が埋まって展開できなくならないよう、展開の分も空いてから読む。
-                const uint64_t need = work == Work::Decode ? DecodeBytes(e) : promised + ref.Info().bytes + (e.wantDecode ? DecodeBytes(e) : 0);
+                const uint64_t need = work != Work::Read ? DecodeBytes(e) : promised + readBytes + (e.wantDecode ? DecodeBytes(e) : 0);
                 // 表示中のページは上限の例外。ただし、手放した分の解放が済むまで待ち、超過が何枚も重ならないようにする。
                 if (meter->Used() + need <= limit || (current && garbage.empty() && !reaping)) return ref;
                 waitingForRoom = true; // 解放が進めば始められる。後ろの小さいものに先を越させない
-                if (work == Work::Decode && decoding == 0 && garbage.empty() && !reaping) MakeRoom(i);
+                if (work != Work::Read && decoding == 0 && garbage.empty() && !reaping) MakeRoom(i);
                 return std::nullopt;
             }
-            if (unread) promised += ref.Info().bytes; // ほかの接続先が読む分
+            promised += readBytes; // ほかの接続先が読む分
             if (!e.decoding && e.wantDecode && !PictureReady(e, current)) promised += DecodeBytes(e);
             // 表示中のページができるまで、ほかを始めない。別の接続先から読むのは、邪魔にならないので始める
             if (current && mine) return std::nullopt;
@@ -260,6 +292,19 @@ struct Preloader::Session {
         e.error = error;
         if (error == LoadError::OutOfMemory) Post({Event::Kind::OutOfMemory, ref.Key()});
         Post({Event::Kind::Failed, ref.Key()});
+    }
+    // PDF を読めなかった。同じ PDF を、ページの数だけ読み直さない
+    void OnPdfFailure(const Ref& ref, LoadError error)
+    {
+        OnFailure(ref, error);
+        if (ref.Get().error == LoadError::None) return; // もう一度試す
+        const size_t first = FirstOfFile(ref.Info(), ref.page);
+        for (size_t page = first; page < first + ref.Info().pdfPages; ++page) {
+            const Ref other{ref.folder, page};
+            if (page == ref.page || other.Get().error != LoadError::None) continue;
+            other.Get().error = error;
+            if (other.Get().wantDecode) Post({Event::Kind::Failed, other.Key()});
+        }
     }
 
     // 処理中のものは、終わったときに結果を捨てる。
@@ -320,9 +365,62 @@ struct Preloader::Session {
         return LoadError::ReadFailed;
     }
 
+    // PDF を読むか開き、同じ PDF のページに渡す。続けてよければ true
+    bool ReadPdf(const Ref& ref, std::unique_lock<std::mutex>& lock)
+    {
+        const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id);
+        if (ref.Info().error == LoadError::None && !ref.Info().direct && folder->connection->error == LoadError::Authentication)
+            return OnPdfFailure(ref, LoadError::Authentication), true;
+        std::shared_ptr<std::atomic<uint64_t>> progress;
+        if (const LoadError failed = Guard([&] { progress = std::make_shared<std::atomic<uint64_t>>(0); }); failed != LoadError::None) return OnPdfFailure(ref, failed), true;
+        ref.Lead().progress = progress;
+        ref.Get().reading = true;
+        ++reading;
+        ++folder->reading;
+        const PageList pages = folder->pages;
+        const PageInfo& info = (*pages)[ref.page];
+        std::shared_ptr<const File> file;
+        LoadError error = info.error; // 一覧を作るときに、開けないと分かっている
+        if (error == LoadError::None) {
+            Charge charge(meter, info.direct ? 0 : info.bytes);
+            lock.unlock();
+            error = Guard([&] {
+                const std::wstring path = JoinPath(folder->path, ToWide(info.name));
+                PdfSource source = info.direct ? OpenPdfFile(path) : PdfFromBytes(functions.readPdf(path, folder->stop.get_token(), *progress));
+                auto pdf = std::make_shared<const Pdf>(std::move(source), std::move(charge));
+                file = std::make_shared<const File>(FileBytes(), Charge(), false, Size{}, Size{}, std::move(pdf));
+            });
+            lock.lock();
+        }
+        if (!folder->entries) {
+            Discard(file);
+            if (folder->replaced == 0) return true;
+            --folder->replaced;
+            return false;
+        }
+        --reading;
+        --folder->reading;
+        ref.Get().reading = false;
+        ref.Lead().progress.reset();
+        if (closed) return true;
+        if (error != LoadError::None) return OnPdfFailure(ref, error), true;
+        folder->connection->error = LoadError::None;
+        ref.Lead().shared = file;
+        const size_t first = FirstOfFile(info, ref.page);
+        for (size_t page = first; page < first + info.pdfPages; ++page) {
+            Entry& e = (*folder->entries)[page];
+            e.error = LoadError::None;
+            if (e.wantDecode || e.wantFile) e.file = file;
+        }
+        firstPending = 0; // 失敗を取り消したページ
+        Discard(file);
+        return true;
+    }
+
     // このスレッドを続けてよければ true
     bool Read(const Ref& ref, std::unique_lock<std::mutex>& lock)
     {
+        if (ref.Info().pdfPage) return ReadPdf(ref, lock);
         const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id); // 途中で外されても残す
         const bool copy = ref.Get().UseCopy();
         if (!copy && folder->connection->error == LoadError::Authentication) return OnFailure(ref, LoadError::Authentication), true;
@@ -382,13 +480,52 @@ struct Preloader::Session {
         return true;
     }
 
-    void Decode(const Ref& ref, std::unique_lock<std::mutex>& lock)
+    // PDF を描くスレッドが開いている文書。続けて同じ PDF を描くので、しばらく開いておく
+    class PdfCache {
+    public:
+        const PdfDocument& Get(const std::shared_ptr<const Pdf>& pdf)
+        {
+            const auto it = std::ranges::find_if(open_, [&](const Item& item) { return item.key.lock() == pdf; });
+            if (it != open_.end() && it->drawn < kMaxDrawn) {
+                std::rotate(open_.begin(), it, it + 1);
+                ++open_.front().drawn;
+                return *open_.front().document;
+            }
+            if (it != open_.end()) open_.erase(it);
+            if (open_.size() >= kMaxOpen) open_.pop_back();
+            auto document = std::make_unique<PdfDocument>(std::shared_ptr<const PdfSource>(pdf, &pdf->source));
+            open_.insert(open_.begin(), Item{pdf, std::move(document), 1});
+            return *open_.front().document;
+        }
+        // 開いている文書のほかに、使うページがなくなったもの
+        bool HasUnused() const { return std::ranges::any_of(open_, Unused); }
+        void CloseUnused() { std::erase_if(open_, Unused); }
+
+    private:
+        static constexpr size_t kMaxOpen = 3;
+        // Windows の部品は、描いたページのデータを、文書を閉じるまで手放さない。1,000ページで 500MB を超えたので、開き直して返す
+        static constexpr int kMaxDrawn = 32;
+        struct Item {
+            std::weak_ptr<const Pdf> key;
+            std::unique_ptr<PdfDocument> document;
+            int drawn = 0;
+        };
+        static bool Unused(const Item& item) { return item.key.use_count() <= 1; } // 残りは、文書のストリームが持つ分
+
+        std::vector<Item> open_; // 最近使った順
+    };
+
+    void Decode(const Ref& ref, std::unique_lock<std::mutex>& lock, PdfCache& pdfs)
     {
         const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id);
-        const Size wanted = DecodeTarget(ref.Get().source, area, ref.Get().wantReduced), pixels = ref.Get().file->pixels;
+        const Size known = ref.Get().source; // PDF のページは、描く前に調べる
+        const Size wanted = DecodeTarget(known.width ? known : area, area, ref.Get().wantReduced), pixels = ref.Get().file->pixels;
         // 縮小版では足りない。先に表示し、元の画像を読んで差し替える(docs/behavior.md 7.4)。
         const bool tooSmall = pixels.width && (pixels.width < wanted.width || pixels.height < wanted.height);
-        const Size target = tooSmall ? pixels : wanted;
+        Size target = tooSmall ? pixels : wanted;
+        const uint32_t pdfPage = ref.Info().pdfPage;
+        const Size room = area;
+        const bool reduced = ref.Get().wantReduced;
         ref.Get().decoding = true;
         ++decoding;
         ++folder->decoding;
@@ -399,6 +536,14 @@ struct Preloader::Session {
             Charge charge(meter, DecodedBytes(target));
             lock.unlock();
             error = Guard([&] {
+                if (file->pdf) {
+                    const PdfDocument& document = pdfs.Get(file->pdf);
+                    if (!known.width) target = DecodeTarget(document.PageSize(pdfPage), room, reduced);
+                    Image image = document.Render(pdfPage, target);
+                    Charge drawn(meter, image.ByteCount()); // 大きさが分かる前は、画面いっぱいと見なしていた
+                    picture = std::make_shared<const Picture>(std::move(image), std::move(drawn));
+                    return;
+                }
                 Image image = functions.decode(file->bytes, target);
                 if (file->original.width) image.sourceSize = file->original;
                 picture = std::make_shared<const Picture>(std::move(image), std::move(charge));
@@ -423,6 +568,10 @@ struct Preloader::Session {
         }
         if (error != LoadError::None) return OnFailure(ref, error);
         e.memoryFailures = 0;
+        if (file->pdf && e.source != picture->image.sourceSize) {
+            e.source = picture->image.sourceSize;
+            Post({Event::Kind::Measured, ref.Key(), e.source});
+        }
         // 展開中に大きさや計画が変わっていても、ほかに何もなければ、とりあえず使う。
         const bool useful = target == DecodeTarget(e.source, area, e.wantReduced) || !e.picture || (tooSmall && target.width > e.picture->image.size.width);
         if (e.wantDecode && useful) {
@@ -445,8 +594,16 @@ struct Preloader::Session {
         const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(com)) LogFailure("CoInitializeEx", static_cast<DWORD>(com));
         {
+            PdfCache pdfs; // ロックの外で閉じる
             std::unique_lock lock(self->mutex);
             while (!self->closed && !(connection && connection->closed)) {
+                if (pdfs.HasUnused()) {
+                    lock.unlock();
+                    pdfs.CloseUnused();
+                    lock.lock();
+                    self->wake.notify_all(); // メモリが空いた
+                    continue;
+                }
                 bool waitingForRoom = false;
                 const std::optional<Ref> ref = self->Pick(work, connection.get(), waitingForRoom);
                 if (!ref) {
@@ -457,7 +614,7 @@ struct Preloader::Session {
                 }
                 bool stay = true;
                 if (work == Work::Read) stay = self->Read(*ref, lock);
-                else self->Decode(*ref, lock);
+                else self->Decode(*ref, lock, pdfs);
                 self->wake.notify_all();
                 if (!stay) break;
             }
@@ -581,12 +738,17 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
     folder->id = id;
     folder->entries = std::make_shared<std::vector<Session::Entry>>(pages->size());
     folder->pages = std::move(pages);
+    const bool pdf = std::ranges::any_of(*folder->pages, [](const PageInfo& page) { return page.pdfPage != 0; });
     const std::wstring name = ConnectionName(path);
     if (functions_.copies) folder->findCopy = functions_.copies(path);
     folder->path = std::move(path);
 
     Session& s = *session_;
     const std::scoped_lock lock(s.mutex);
+    if (pdf && !s.pdfThread) { // PDF を開くまで、スレッドを作らない
+        Session::Start(session_, Session::Work::Pdf, nullptr);
+        s.pdfThread = true;
+    }
     size_t carried = 0;
     if (const std::shared_ptr<Session::Folder> old = previous.empty() ? nullptr : s.FindFolder(id)) {
         for (size_t i = 0; i < std::min(previous.size(), folder->entries->size()); ++i) {
@@ -597,6 +759,7 @@ void Preloader::SetFolder(uint64_t id, std::wstring path, PageList pages, int re
             to.picture = from.picture;
             to.source = from.source;
             to.needOriginal = from.needOriginal;
+            to.shared = from.shared;
             to.wantFile = from.wantFile;
             to.wantDecode = from.wantDecode;
             to.wantReduced = from.wantReduced;
@@ -684,6 +847,7 @@ void Preloader::SetPlan(const Plan& plan, const std::vector<uint64_t>& ids, Size
         s.hasCurrent = hasCurrent;
         for (size_t i = 0; i < s.order.size(); ++i) {
             Session::Entry& e = s.order[i].Get();
+            if (e.wantFile || !s.PictureReady(e, s.IsCurrent(i))) Session::ShareFile(s.order[i]);
             if (!e.wantFile && s.PictureReady(e, s.IsCurrent(i))) s.Discard(e.file);
         }
         s.firstPending = 0;
@@ -744,8 +908,11 @@ void Preloader::Interrupt(PageKey key)
         same.resize(pages->size());
         for (size_t i = 0; i < same.size(); ++i) same[i] = i;
     }
-    SetFolder(key.folder, std::move(path), std::move(pages), threads, same);
+    SetFolder(key.folder, std::move(path), pages, threads, same);
     const std::scoped_lock lock(session_->mutex);
+    const size_t first = FirstOfFile((*pages)[key.page], key.page), last = first + std::max(1u, (*pages)[key.page].pdfPages);
+    for (size_t page = first; page < last; ++page)
+        if (Session::Entry* e = session_->FindEntry({key.folder, page}); e && !e->picture && !e->file) e->error = LoadError::Cancelled;
     if (Session::Entry* e = session_->FindEntry(key); e && !e->picture) e->error = LoadError::Cancelled;
 }
 
@@ -762,8 +929,27 @@ std::shared_ptr<const FileBytes> Preloader::FindFile(PageKey key) const
     if (!session_) return nullptr;
     const std::scoped_lock lock(session_->mutex);
     const Session::Entry* e = session_->FindEntry(key);
-    if (e && e->file && e->file->original.width) return nullptr; // 縮小版は、拡大に使えない
+    if (e && e->file && (e->file->original.width || e->file->pdf)) return nullptr; // 縮小版は、拡大に使えない
     return e && e->file ? std::shared_ptr<const FileBytes>(e->file, &e->file->bytes) : nullptr;
+}
+
+std::shared_ptr<const PdfSource> Preloader::FindPdf(PageKey key) const
+{
+    if (!session_) return nullptr;
+    const std::scoped_lock lock(session_->mutex);
+    const Session::Entry* e = session_->FindEntry(key);
+    return e && e->file && e->file->pdf ? std::shared_ptr<const PdfSource>(e->file->pdf, &e->file->pdf->source) : nullptr;
+}
+
+std::optional<Preloader::Progress> Preloader::ReadProgress(PageKey key) const
+{
+    if (!session_) return std::nullopt;
+    const std::scoped_lock lock(session_->mutex);
+    const std::shared_ptr<Session::Folder> folder = session_->FindFolder(key.folder);
+    if (!folder || key.page >= folder->pages->size()) return std::nullopt;
+    const Session::Ref ref{folder.get(), key.page};
+    if (!ref.Info().pdfPage || ref.Info().direct || !ref.Lead().progress) return std::nullopt;
+    return Progress{*ref.Lead().progress, ref.Info().bytes};
 }
 
 LoadError Preloader::Error(PageKey key) const

@@ -3,6 +3,7 @@
 #include "core/copy_index.h"
 #include "core/utf8.h"
 #include "sample_image.h"
+#include "sample_pdf.h"
 #include "temp_folder.h"
 #include "test.h"
 #include "ui/main_window.h"
@@ -4276,4 +4277,118 @@ TEST(UnseenPageIsNotMarked)
         app.window.PreTranslate(message);
     }
     CHECK(!loading || marks() == 1);
+}
+
+TEST(PdfPagesTurnLikeImages)
+{
+    const TempFolder folder, data;
+    folder.Write(L"1.jpg", MakeJpeg(300, 200));
+    folder.Write(L"2.pdf", MakePdf({3}));
+    folder.Write(L"3.pdf", MakePdf({2, true}));
+    folder.Write(L"4.pdf", std::vector<uint8_t>(100));
+    {
+        const App app(IV_APP_PATH, data);
+        app.Drop(folder.Path().wstring());
+        CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+        CHECK(app.PageText() == L"1/6");
+        for (const wchar_t* text : {L"2.pdf(1 / 3 ページ)", L"2.pdf(2 / 3 ページ)", L"2.pdf(3 / 3 ページ)", L"パスワード付きの PDF は表示できません\n3.pdf", L"PDF を開けません\n4.pdf"}) {
+            app.Key(VK_RIGHT);
+            CHECK(WaitUntil([&] { return app.ViewText() == text; }));
+        }
+        for (int i = 0; i < 3; ++i) app.Key(VK_LEFT);
+        CHECK(WaitUntil([&] { return app.ViewText() == L"2.pdf(2 / 3 ページ)"; }));
+        CHECK_EQ(app.Close(), 0);
+    }
+    const App app(IV_APP_PATH, data); // 最後に見たページから始まる
+    CHECK(WaitUntil([&] { return app.ListShown() && SendMessageW(app.Tiles(), LVM_GETITEMCOUNT, 0, 0) == 1; }));
+    app.Key(VK_RETURN);
+    CHECK(WaitUntil([&] { return app.ViewText() == L"2.pdf(2 / 3 ページ)"; }));
+    CHECK_EQ(app.Close(), 0);
+}
+
+TEST(PdfPageFillsScreenAndZoomsSharply)
+{
+    const TempFolder folder;
+    folder.Write(L"1.pdf", MakePdf({2}));
+    folder.Write(L"2.jpg", MakeJpeg(300, 200));
+    Local app;
+    iv::ImageView& view = app.window.View();
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.Shows("1.pdf"); }));
+    const iv::Size area = view.Area();
+    CHECK(app.window.FindImage(0)->size == iv::Fit({16384, 10923}, area)); // 元の大きさによらず、画面いっぱい
+    view.ZoomBy(10);
+    CHECK(app.Until([&] { return view.ZoomState().Percent() == 400 && !view.WantedDetail(); }));
+    CHECK(view.DetailBytes() > iv::DecodedBytes(area));
+    view.ZoomBy(-10);
+
+    // 印は、まだ付けられない。1ページのつもりで、全体を消さないため
+    app.Key(VK_DELETE);
+    app.Key(VK_END);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    app.Key(VK_DELETE);
+    CHECK(app.Until([&] { return view.Mark() == L"削除の印"; }));
+    app.Key(VK_HOME);
+    CHECK(app.Until([&] { return app.Shows("1.pdf"); }));
+    CHECK(view.Mark().empty());
+}
+
+TEST(LargePdfShowsReadProgress)
+{
+    const TempFolder folder;
+    const std::vector<uint8_t> file = MakePdf({3});
+    folder.Write(L"1.pdf", file);
+    const auto done = std::make_shared<std::atomic<uint64_t>>(0);
+    const auto stopped = std::make_shared<std::atomic<bool>>(false);
+    iv::MainWindow::Options options;
+    options.slowDelay = std::chrono::milliseconds(400);
+    options.readFolder = [](const std::wstring& path, const std::stop_token& stop) {
+        auto pages = iv::ReadFolder(path, stop);
+        for (iv::PageInfo& page : pages) page.direct = false; // NAS にあるものとする
+        return pages;
+    };
+    options.pageFunctions.readPdf = [=](const std::wstring&, const std::stop_token& stop, std::atomic<uint64_t>& progress) {
+        while (*done < file.size() && !stop.stop_requested()) {
+            progress = done->load();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (stop.stop_requested()) {
+            *stopped = true;
+            throw iv::LoadFailure(iv::LoadError::ReadFailed, "test");
+        }
+        return iv::FileBytes(file.begin(), file.end());
+    };
+    Local app(options);
+    const auto text = [&] {
+        wchar_t buffer[200]{};
+        GetWindowTextW(app.window.View().Handle(), buffer, 200);
+        return std::wstring(buffer);
+    };
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return text() == L"読み込み中 0%"; }));
+    CHECK(app.Until([&] { return text().starts_with(L"保存場所から応答がありません"); })); // 進まない
+    *done = file.size() / 2;
+    CHECK(app.Until([&] { return text() == L"読み込み中 49%" || text() == L"読み込み中 50%"; })); // 応答が戻った
+
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_CANCEL_LOADING, 0);
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Error && *stopped; }));
+    *done = file.size();
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.Shows("1.pdf"); }));
+}
+
+// 不具合: 画像を表示した後に PDF を開くと、終了するときに、Windows の PDF の部品が異常終了した
+TEST(PdfAfterImagesClosesCleanly)
+{
+    const TempFolder images, pdfs, data;
+    images.Write(L"1.jpg", MakeJpeg(300, 200));
+    pdfs.Write(L"1.pdf", MakePdf({3}));
+    const App app(IV_APP_PATH, data);
+    app.Drop(images.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+    app.Drop(pdfs.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.pdf(1 / 3 ページ)"; }));
+    app.Key(VK_RIGHT);
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.pdf(2 / 3 ページ)"; }));
+    CHECK_EQ(app.Close(), 0);
 }

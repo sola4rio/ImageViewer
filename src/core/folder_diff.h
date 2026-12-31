@@ -16,7 +16,7 @@ struct FolderDiff {
     bool same = true; // 一覧も中身も変わっていない
 };
 
-// 名前、更新日時、サイズで比べる。
+// 名前、更新日時、サイズと、PDF ならページ数で比べる。
 FolderDiff CompareFolders(const std::vector<PageInfo>& before, const std::vector<PageInfo>& after);
 
 } // namespace iv

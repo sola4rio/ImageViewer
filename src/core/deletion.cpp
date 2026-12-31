@@ -67,9 +67,9 @@ std::string PageAfterRemoval(const std::vector<PageInfo>& pages, size_t index, c
 {
     const NameSet removed(names);
     for (size_t i = index; i < pages.size(); ++i)
-        if (!removed.Contains(pages[i].name)) return pages[i].name;
+        if (!removed.Contains(pages[i].name)) return PagePosition(pages[i]);
     for (size_t i = std::min(index, pages.size()); i-- > 0;)
-        if (!removed.Contains(pages[i].name)) return pages[i].name;
+        if (!removed.Contains(pages[i].name)) return PagePosition(pages[i]);
     return {};
 }
 

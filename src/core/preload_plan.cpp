@@ -1,6 +1,7 @@
 #include "core/preload_plan.h"
 
 #include <algorithm>
+#include <set>
 #include <span>
 
 namespace iv {
@@ -40,6 +41,8 @@ public:
         item.decode = true;
         item.reduced = reduced;
         budget -= std::min(budget, Cost(folder, page, countReduced));
+        // PDF は、枠を超えても残す。手放すと、1ページめくるたびに全体を読み直すことになる
+        if (folders_[folder].pages[page].sharedWith != PlanPage::kOwnFile) fileLeft_ = std::max(fileLeft_, FileCost(folder, page));
         KeepFile(item);
     }
 
@@ -64,7 +67,7 @@ public:
     // 元ファイルだけを残す。枠が足りなければ false
     bool AddFile(size_t folder, size_t page)
     {
-        if (Position(folder, page) == kNone && fileLeft_ < folders_[folder].pages[page].fileBytes) return false;
+        if (Position(folder, page) == kNone && fileLeft_ < FileCost(folder, page)) return false;
         KeepFile(Item(folder, page));
         return true;
     }
@@ -113,16 +116,25 @@ private:
 
     void KeepFile(PlanItem& item)
     {
-        const uint64_t bytes = folders_[item.folder].pages[item.page].fileBytes;
+        const uint64_t bytes = FileCost(item.folder, item.page);
         if (item.keepFile || fileLeft_ < bytes) return;
         item.keepFile = true;
         fileLeft_ -= bytes;
+        if (const size_t shared = folders_[item.folder].pages[item.page].sharedWith; shared != PlanPage::kOwnFile) sharedFiles_.emplace(item.folder, shared);
+    }
+
+    // 元ファイルを残すために、新しく要る大きさ
+    uint64_t FileCost(size_t folder, size_t page) const
+    {
+        const PlanPage& p = folders_[folder].pages[page];
+        return p.sharedWith != PlanPage::kOwnFile && sharedFiles_.contains({folder, p.sharedWith}) ? 0 : p.fileBytes;
     }
 
     const std::span<const PlanFolder> folders_;
     uint64_t unknownBytes_;
     uint64_t fileLeft_;
     std::vector<std::vector<size_t>> positions_; // items の番号。使うフォルダーだけ確保する
+    std::set<std::pair<size_t, size_t>> sharedFiles_; // 残すことにした PDF。フォルダーと、最初のページ
 };
 
 } // namespace
