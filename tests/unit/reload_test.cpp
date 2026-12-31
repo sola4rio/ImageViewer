@@ -202,6 +202,29 @@ TEST(NoticeForList)
     CHECK(MakeNotice(s) == (Notice{NoticeText::Progress, LoadError::None, false, false, false, true}));
 }
 
+TEST(NoticeForFilter)
+{
+    NoticeState s;
+    s.list = s.filtered = true;
+    const auto expected = [](NoticeText text) {
+        Notice notice{text};
+        notice.unfilter = true;
+        return notice;
+    };
+    CHECK(MakeNotice(s) == expected(NoticeText::Filtered));
+    s.storage = StorageState::LowSpace; // ほかの知らせを出している間も、解除できる
+    CHECK(MakeNotice(s) == expected(NoticeText::LowSpace));
+    s.orderLocked = true;
+    CHECK(MakeNotice(s) == expected(NoticeText::FilterLocked));
+    s.noMatch = true; // 並べ替えられない理由より、何も見えない理由を優先する
+    CHECK(MakeNotice(s) == expected(NoticeText::NoMatch));
+    s = {};
+    s.filtered = true;
+    s.registered = true;
+    s.screen = Screen::Page;
+    CHECK(MakeNotice(s) == Notice{}); // 閲覧中は出さない
+}
+
 TEST(NoticeForCopies)
 {
     NoticeState s;

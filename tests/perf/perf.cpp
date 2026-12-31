@@ -770,6 +770,8 @@ void Sort(const std::vector<std::wstring>& folders)
         filled.reset();
         const auto begin = Clock::now();
         action();
+        drawn.reset(); // その場で処理する操作では、終わった後の描画を数える
+        filled.reset();
         wait("list pictures", [&] { return filled.has_value(); });
         first.push_back(Ms(*drawn - begin));
         pictures.push_back(Ms(*filled - begin));
@@ -793,6 +795,32 @@ void Sort(const std::vector<std::wstring>& folders)
         ok = ok && window.Folders().At(0).key == key && sorted(FolderOrder::Newest);
     }
     Expect("the order is correct", ok);
+
+    // 評価は、選んだすべてのフォルダーに付ける。絞り込みでは、半分のフォルダーを隠して戻す。
+    std::vector<double> rate, filter, filterPictures;
+    const auto select = [&](size_t step) {
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < folders.size(); i += step) indices.push_back(i);
+        tiles.Select(indices, 0);
+    };
+    select(1);
+    for (int i = 0; i < 30; ++i) {
+        std::vector<double> unused;
+        measure(rate, unused, [&] { PostMessageW(tiles.List(), WM_KEYDOWN, i % 2 ? '1' : '2', 1); });
+    }
+    select(2);
+    window.Rate(5);
+    RatingSet five;
+    five.Add(5);
+    bool filtered = true;
+    for (int i = 0; i < 30; ++i) {
+        measure(filter, filterPictures, [&] { window.SetFilter(i % 2 ? RatingSet() : five); });
+        filtered = filtered && window.Folders().Shown() == (i % 2 ? folders.size() : (folders.size() + 1) / 2);
+    }
+    Expect("the filter shows the rated folders", filtered);
+    JudgeTimes("rate all folders, first paint", rate, 100);
+    JudgeTimes("filter, first paint", filter, 300);
+    JudgeTimes("filter, all pictures", filterPictures, 300);
     JudgeTimes("sort, first paint", sort, 300);
     JudgeTimes("sort, all pictures", sortPictures, 300);
     JudgeTimes("open the sorted list, first paint", open, 300);

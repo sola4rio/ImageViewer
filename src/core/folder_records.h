@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/library.h"
+#include "core/rating.h"
 #include "core/saved_state.h"
 
 #include <cstdint>
@@ -18,8 +19,9 @@ struct FolderRecord {
     uint64_t viewedAt = 0;  // 最後に見た日時。1970年からの秒(UTC)。0 なら見ていない
     std::string lastViewed; // 最後に見たファイルの名前
     bool stretch = false;   // 小さい画像を引き伸ばす
+    int rating = 0;         // 評価(1〜5)。0 なら付けていない
     // 利用者が決めたことがある。履歴から消しても、これは残す
-    bool HasChoices() const { return stretch; }
+    bool HasChoices() const { return stretch || rating; }
     bool operator==(const FolderRecord&) const = default;
 };
 
@@ -44,6 +46,14 @@ public:
         return record && record->stretch;
     }
     void SetStretch(std::string_view path, bool stretch);
+    int Rating(const std::string& key) const
+    {
+        const FolderRecord* record = Find(key);
+        return record ? record->rating : 0;
+    }
+    void SetRating(std::string_view path, int rating);
+    // 評価を付けたもの。一覧になくても含む
+    std::vector<FolderRecord> Rated() const;
     // 履歴。保存日数を過ぎていないものを、新しい順に返す
     std::vector<FolderRecord> History(uint64_t now, uint64_t days) const;
     // 最終閲覧日時と、最後に見た位置を消す

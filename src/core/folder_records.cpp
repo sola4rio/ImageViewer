@@ -9,8 +9,8 @@ namespace iv {
 namespace {
 
 constexpr std::string_view kHeader = "ImageViewer-records ";
-constexpr unsigned kVersion = 2; // 2 で stretch を加えた
-constexpr std::string_view kStretch = "stretch";
+constexpr unsigned kVersion = 3; // 2 で stretch、3 で rating を加えた
+constexpr std::string_view kStretch = "stretch", kRating = "rating=";
 
 // パス、日時、最後に見たファイル、利用者が決めたことの順。最後は、あるものだけを書く
 std::optional<FolderRecord> ParseRecord(std::string_view line)
@@ -28,9 +28,16 @@ std::optional<FolderRecord> ParseRecord(std::string_view line)
     const auto viewedAt = ParseNumber<uint64_t>(*timeField);
     if (!path || path->empty() || !lastViewed || !viewedAt) return std::nullopt;
     FolderRecord record{std::move(*path), *viewedAt, std::move(*lastViewed)};
-    while (const auto field = next()) {
-        if (*field == kStretch) record.stretch = true;
-        else return std::nullopt;
+    while (auto field = next()) {
+        if (*field == kStretch) {
+            record.stretch = true;
+        } else if (TakePrefix(*field, kRating)) {
+            const auto rating = ParseNumber<int>(*field);
+            if (!rating || *rating < 1 || *rating > kMaxRating) return std::nullopt;
+            record.rating = *rating;
+        } else {
+            return std::nullopt;
+        }
     }
     return record;
 }
@@ -62,6 +69,21 @@ void FolderRecords::SetStretch(std::string_view path, bool stretch)
     FolderRecord& record = records_[pathKey_(path)];
     if (record.path.empty()) record.path = path;
     record.stretch = stretch;
+}
+
+void FolderRecords::SetRating(std::string_view path, int rating)
+{
+    FolderRecord& record = records_[pathKey_(path)];
+    if (record.path.empty()) record.path = path;
+    record.rating = rating;
+}
+
+std::vector<FolderRecord> FolderRecords::Rated() const
+{
+    std::vector<FolderRecord> rated;
+    for (const auto& [key, record] : records_)
+        if (record.rating) rated.push_back(record);
+    return rated;
 }
 
 void FolderRecords::Remove(const std::string& key)
@@ -117,8 +139,10 @@ void FolderRecords::Merge(std::vector<FolderRecord> saved)
         std::string key = pathKey_(record.path);
         const auto [it, added] = records_.try_emplace(std::move(key));
         const bool stretch = it->second.stretch || record.stretch;
+        const int rating = it->second.rating ? it->second.rating : record.rating;
         if (added || it->second.viewedAt < record.viewedAt) it->second = std::move(record);
         it->second.stretch = stretch;
+        it->second.rating = rating;
     }
 }
 
@@ -140,6 +164,7 @@ std::string FormatRecords(const std::vector<FolderRecord>& records)
         out += '\t' + std::to_string(record.viewedAt) + '\t';
         AppendEscaped(out, record.lastViewed);
         if (record.stretch) out.append(1, '\t').append(kStretch);
+        if (record.rating) out.append(1, '\t').append(kRating).append(std::to_string(record.rating));
         out += '\n';
     }
     out += "end\t" + std::to_string(records.size()) + '\n';

@@ -24,6 +24,7 @@ public:
         std::wstring message; // 画像の代わりに出す文。画像があれば、印だけを付ける。読み上げにも使う
         std::shared_ptr<const Image> picture; // なければ null
         std::wstring action; // タイルの中に出すボタンの文字。空なら出さない
+        int rating = 0; // 評価。左上の隅に、その数の星を出す
     };
     struct Handler {
         std::function<Tile(size_t index)> tile;
@@ -42,7 +43,7 @@ public:
     FolderTiles(HWND parent, Handler handler);
 
     // 件数と中身が変わった。selected を選び、見える位置までスクロールする。
-    // keep なら、複数を選んでいたときは、並びが変わっても同じものを選んだままにする
+    // keep なら、並びが変わっても同じものを選んだままにする。残っているものがなければ selected を選ぶ
     void Reset(size_t count, size_t selected, bool keep = false);
     void Redraw(size_t index);
     // DPI、配色、フォントが変わったときに作り直す。
