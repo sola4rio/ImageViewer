@@ -1438,6 +1438,53 @@ TEST(SettingsAreAppliedWithoutRestart)
     CHECK_EQ(app.window.CurrentSettings().copyDays, 30u);
 }
 
+TEST(SettingsSlidersFollowNumbers)
+{
+    const TempFolder data;
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Settled(); }));
+    const uint64_t memory = app.window.MemoryLimit() >> 20;
+    UseDialog(app.window, [&](HWND dialog) {
+        const auto position = [&](int id) { return SendMessageW(GetDlgItem(dialog, id), TBM_GETPOS, 0, 0); };
+        const auto last = [&](int id) { return SendMessageW(GetDlgItem(dialog, id), TBM_GETRANGEMAX, 0, 0); };
+        const auto press = [&](int id, WPARAM key) { SendMessageW(GetDlgItem(dialog, id), WM_KEYDOWN, key, 1), SendMessageW(GetDlgItem(dialog, id), WM_KEYUP, key, 1); };
+        CHECK(ItemText(dialog, IDC_MEMORY) == std::to_wstring(memory)); // 開いただけでは、刻みに合わせて値を変えない
+        CHECK(position(IDC_CAPACITY_SLIDER) == 5 && position(IDC_DAYS_SLIDER) == 13 && position(IDC_HISTORY_DAYS_SLIDER) == 29);
+
+        press(IDC_CAPACITY_SLIDER, VK_RIGHT);
+        CHECK(ItemText(dialog, IDC_CAPACITY) == L"60");
+        press(IDC_CAPACITY_SLIDER, VK_END);
+        CHECK(ItemText(dialog, IDC_CAPACITY) == L"500");
+        press(IDC_CAPACITY_SLIDER, VK_HOME);
+        CHECK(ItemText(dialog, IDC_CAPACITY) == L"1");
+        press(IDC_MEMORY_SLIDER, VK_END);
+        CHECK(position(IDC_MEMORY_SLIDER) == last(IDC_MEMORY_SLIDER) && ItemText(dialog, IDC_MEMORY_RANGE).find(L"〜" + ItemText(dialog, IDC_MEMORY)) != std::wstring::npos);
+        press(IDC_HISTORY_DAYS_SLIDER, VK_LEFT);
+        CHECK(ItemText(dialog, IDC_HISTORY_DAYS) == L"29");
+
+        SetItem(dialog, IDC_CAPACITY, L"123"); // 刻みの間の値は、そのまま残し、近い位置を示す
+        CHECK(position(IDC_CAPACITY_SLIDER) == 12 && ItemText(dialog, IDC_CAPACITY) == L"123");
+        SendMessageW(dialog, WM_HSCROLL, TB_ENDTRACK, reinterpret_cast<LPARAM>(GetDlgItem(dialog, IDC_CAPACITY_SLIDER))); // つまみに触れただけ
+        CHECK(ItemText(dialog, IDC_CAPACITY) == L"123");
+        SetItem(dialog, IDC_CAPACITY, L"9999"); // 範囲の外なら、動かさない
+        CHECK(position(IDC_CAPACITY_SLIDER) == 12);
+        SetItem(dialog, IDC_CAPACITY, L"123");
+
+        Click(dialog, IDC_COPY); // 複製をやめると、変えられない
+        CHECK(!Enabled(dialog, IDC_CAPACITY_SLIDER) && !Enabled(dialog, IDC_DAYS_SLIDER) && Enabled(dialog, IDC_MEMORY_SLIDER) && Enabled(dialog, IDC_HISTORY_DAYS_SLIDER));
+        Click(dialog, IDC_COPY);
+        CHECK(Enabled(dialog, IDC_CAPACITY_SLIDER));
+        const Automation automation;
+        CHECK(automation.NameOf(GetDlgItem(dialog, IDC_CAPACITY_SLIDER)) == L"容量の上限" && automation.NameOf(GetDlgItem(dialog, IDC_CAPACITY)).starts_with(L"容量の上限"));
+        Click(dialog, IDOK);
+    });
+    const iv::Settings& settings = app.window.CurrentSettings();
+    CHECK(settings.copyGb == 123 && settings.copyDays == 14 && settings.historyDays == 29);
+}
+
 TEST(SettingsOutsideRangeAreNotAccepted)
 {
     const Album album(1);
@@ -1713,7 +1760,8 @@ TEST(SettingsWorkByKeyboardAndAutomation)
         ++opened;
         const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
         // Tab で、画面の並びどおりに移る。選んでいる部品は、太い枠で囲む
-        for (const int id : {IDC_MEMORY, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_SHRINK, IDC_HISTORY_DAYS, IDOK, IDCANCEL, IDC_MEMORY}) {
+        for (const int id : {IDC_MEMORY, IDC_MEMORY_SLIDER, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_CAPACITY_SLIDER, IDC_DAYS, IDC_DAYS_SLIDER, IDC_SHRINK,
+                             IDC_HISTORY_DAYS, IDC_HISTORY_DAYS_SLIDER, IDOK, IDCANCEL, IDC_MEMORY}) {
             const HWND control = GetDlgItem(dialog, id);
             if (!CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; }))) {
                 const HWND actual = FocusOf(dialog);
@@ -1721,9 +1769,9 @@ TEST(SettingsWorkByKeyboardAndAutomation)
             }
             PostMessageW(control, WM_KEYDOWN, VK_TAB, 1);
         }
-        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_COPY); }));
+        CHECK(WaitUntil([&] { return FocusOf(dialog) == GetDlgItem(dialog, IDC_MEMORY_SLIDER); }));
         SetItem(dialog, IDC_CAPACITY, L"70");
-        PostMessageW(GetDlgItem(dialog, IDC_COPY), WM_KEYDOWN, VK_RETURN, 1);
+        PostMessageW(GetDlgItem(dialog, IDC_MEMORY_SLIDER), WM_KEYDOWN, VK_RETURN, 1);
         CHECK(WaitUntil([&] { return !IsWindow(dialog); }));
         if (IsWindow(dialog)) PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });

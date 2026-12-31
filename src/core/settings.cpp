@@ -24,6 +24,26 @@ void AppendLine(std::string& out, std::string_view name, std::string_view value)
 
 Range MemoryMbRange(uint64_t installed) { return {kSmallestMemoryMb, std::max(kSmallestMemoryMb, installed / 2 >> 20)}; }
 
+size_t SliderScale::Last() const
+{
+    if (range.max <= range.min) return 0;
+    return static_cast<size_t>((range.max - 1) / step - range.min / step) + 1; // 間にある倍数の数に、右端を加える
+}
+
+uint64_t SliderScale::ValueAt(size_t position) const
+{
+    if (position == 0) return range.min;
+    return position >= Last() ? range.max : (range.min / step + position) * step;
+}
+
+size_t SliderScale::PositionOf(uint64_t value) const
+{
+    if (value >= range.max) return Last();
+    if (value <= range.min) return 0;
+    const size_t below = static_cast<size_t>(value / step - range.min / step); // value 以下で、一番大きいもの
+    return below < Last() && ValueAt(below + 1) - value < value - ValueAt(below) ? below + 1 : below;
+}
+
 std::optional<uint64_t> ParseAmount(std::string_view text, Range range)
 {
     while (text.starts_with(' ')) text.remove_prefix(1);
