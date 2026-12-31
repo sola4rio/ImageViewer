@@ -20,8 +20,9 @@ constexpr int kLabelPadding = 8;
 constexpr int kPositionHeight = 4; // ボタンの上の余白に収まる
 
 constexpr int kPageCommand = 1, kZoomCommand = 2; // ページ番号と倍率を置く空き
-constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB, 0xE81C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え、履歴
+constexpr wchar_t kGlyphs[] = {0xE838, 0xE76B, 0xE76C, 0xE740, 0xE73F, 0xE71F, 0xE8A3, 0xE8A9, 0xE72C, 0xE713, 0xE8CB, 0xE81C, 0xE71C}; // 開く、前へ、次へ、全画面、全画面の解除、縮小、拡大、一覧、すべて再読み込み、設定、並べ替え、履歴、絞り込み
 constexpr int kExitFullscreenIcon = 4;
+constexpr int kListCommands[] = {IDC_RELOAD_ALL, IDC_ORDER, IDC_FILTER}; // 一覧モードだけに出すボタン
 
 } // namespace
 
@@ -131,7 +132,7 @@ void BottomBar::Rebuild()
         b.fsStyle = BTNS_SEP;
         return b;
     };
-    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), history = LoadText(IDS_HISTORY), reload = LoadText(IDS_RELOAD_ALL), order = LoadText(IDS_ORDER), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
+    const std::wstring open = LoadText(IDS_OPEN), list = LoadText(IDS_LIST), history = LoadText(IDS_HISTORY), reload = LoadText(IDS_RELOAD_ALL), order = LoadText(IDS_ORDER), filter = LoadText(IDS_FILTER_TITLE), previous = LoadText(IDS_PREVIOUS), next = LoadText(IDS_NEXT),
                        zoomOut = LoadText(IDS_ZOOM_OUT), zoomIn = LoadText(IDS_ZOOM_IN),
                        settings = LoadText(IDS_SETTINGS), full = LoadText(fullscreen_ ? IDS_EXIT_FULLSCREEN : IDS_FULLSCREEN);
     const int gap = ScaleForDpi(kLabelPadding, dpi);
@@ -141,6 +142,7 @@ void BottomBar::Rebuild()
         button(11, IDC_HISTORY, history),
         button(8, IDC_RELOAD_ALL, reload),
         button(10, IDC_ORDER, order),
+        button(12, IDC_FILTER, filter),
         space(gap, 0),
         button(1, IDC_PREVIOUS, previous),
         space(widthOf(L"000000/000000") + 2 * gap, kPageCommand),
@@ -163,7 +165,9 @@ void BottomBar::Rebuild()
     };
     pageLabel_ = label(page_); // 読み上げの順になるよう、画面の並びどおりに作る
     zoomLabel_ = label(zoom_);
-    for (const int command : {IDC_RELOAD_ALL, IDC_ORDER}) SendMessageW(toolbar_, TB_HIDEBUTTON, command, !listButtons_);
+    for (const int command : kListCommands) SendMessageW(toolbar_, TB_HIDEBUTTON, static_cast<WPARAM>(command), !listButtons_);
+    Enable(IDC_FILTER, canFilter_);
+    SendMessageW(toolbar_, TB_CHECKBUTTON, IDC_FILTER, filtering_);
     Enable(IDC_LIST, canOpenList_);
     Enable(IDC_PREVIOUS, canMoveBack_);
     Enable(IDC_NEXT, canMoveForward_);
@@ -265,8 +269,16 @@ void BottomBar::SetListButtons(bool visible)
 {
     if (visible == listButtons_) return;
     listButtons_ = visible;
-    for (const int command : {IDC_RELOAD_ALL, IDC_ORDER}) SendMessageW(toolbar_, TB_HIDEBUTTON, command, !visible);
+    for (const int command : kListCommands) SendMessageW(toolbar_, TB_HIDEBUTTON, static_cast<WPARAM>(command), !visible);
     Center();
+}
+
+void BottomBar::SetFilter(bool available, bool filtering)
+{
+    if (available != canFilter_) Enable(IDC_FILTER, available);
+    if (filtering != filtering_) SendMessageW(toolbar_, TB_CHECKBUTTON, IDC_FILTER, filtering);
+    canFilter_ = available;
+    filtering_ = filtering;
 }
 
 RECT BottomBar::ButtonRect(int command) const

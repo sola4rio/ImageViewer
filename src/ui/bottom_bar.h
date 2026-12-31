@@ -28,8 +28,10 @@ public:
     void SetFullscreen(bool fullscreen);
     // 一覧を開けるか
     void SetList(bool canOpen);
-    // 「すべて再読み込み」と「並べ替え」は、一覧モードだけに出す
+    // 「すべて再読み込み」「並べ替え」「絞り込み」は、一覧モードだけに出す
     void SetListButtons(bool visible);
+    // 絞り込めるか。絞り込んでいる間は、押したままに見せる
+    void SetFilter(bool available, bool filtering);
     // 画面上の範囲
     RECT ButtonRect(int command) const;
     // DPI、配色、フォントが変わったときに作り直す。
@@ -57,7 +59,7 @@ private:
     std::wstring page_, zoom_ = L"100%";
     size_t index_ = 0, count_ = 0; // 現在位置
     bool canMoveBack_ = false, canMoveForward_ = false, canZoomIn_ = false, canZoomOut_ = false;
-    bool canOpenList_ = false, listButtons_ = false;
+    bool canOpenList_ = false, listButtons_ = false, canFilter_ = false, filtering_ = false;
     bool fullscreen_ = false;
 };
 

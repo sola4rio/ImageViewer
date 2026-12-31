@@ -22,6 +22,7 @@
 #include "platform/thumbnail.h"
 #include "ui/bottom_bar.h"
 #include "ui/edge_button.h"
+#include "ui/filter_dialog.h"
 #include "ui/folder_picker.h"
 #include "ui/folder_tiles.h"
 #include "ui/history_dialog.h"
@@ -71,6 +72,7 @@ public:
         std::function<bool(HWND, size_t)> confirmRemove; // 複数のフォルダーを一覧から外すか。空なら確認画面を出す
         std::function<bool(HWND, size_t count, size_t hidden)> confirmReset; // すべてのフォルダーを最初のページに戻すか。空なら確認画面を出す
         std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings = ChooseRatings;
+        std::function<std::optional<FolderFilter>(HWND, const FilterContext&)> chooseFilter = iv::ChooseFilter;
         std::function<std::optional<std::wstring>(HWND)> pickCsvFile = PickCsvFile;
         std::function<DWORD(const std::wstring&, std::string_view, const std::stop_token&)> exportFile = ExportTextFile;
         std::function<bool(HWND, size_t count)> confirmClearMarks; // count 件の削除の印を外すか。空なら確認画面を出す
@@ -106,8 +108,8 @@ public:
     // 表示中か、一覧で選んだすべてのフォルダーの、印を付けた画像を消す。確認画面を出す
     void DeleteMarked();
     void ClearMarks();
-    // 一覧を、評価で絞り込む。空なら解除する
-    void SetFilter(RatingSet filter);
+    // 一覧を絞り込む。空なら解除する
+    void SetFilter(const FolderFilter& filter);
 
     NoticeBar& Notices() { return *notice_; }
     EdgeButton& Unregister() { return *edge_; }
@@ -191,6 +193,11 @@ private:
     void ShowEdges();
     void RemoveSelected(const std::vector<size_t>& indices);
     void ReloadFolders(const std::vector<size_t>& indices, bool urgent);
+    struct Batch;
+    void AnnounceListed(Batch& batch);
+    void ForgetListed(std::vector<uint64_t> ids);
+    void ReloadListed();
+    std::wstring ListedText() const;
     std::optional<size_t> MoveTiles(const std::vector<size_t>& indices, size_t before);
     void SetListMode(bool list);
     void RefreshTiles(size_t selected, bool keep = false);
@@ -208,6 +215,8 @@ private:
     void ArrangeFolders();
     void RearrangeTiles();
     void ClearFilter();
+    void RenewFilterDate();
+    bool Matches(const FolderEntry& entry) const;
     size_t AddFolder(const std::string& path, const std::string& lastViewed = {});
     size_t TileOf(uint64_t id) const;
     void ChooseFilter();
@@ -265,12 +274,14 @@ private:
         std::wstring current; // 読んでいるもの
         std::deque<std::wstring> rest;
         LoadError error = LoadError::None;
+        std::vector<uint64_t> added, listed; // 一覧に加えた番号と、すでにあった番号
     };
 
     Library library_;
     uint64_t current_ = 0; // 閲覧中のフォルダーの番号。0 ならない
     bool listMode_ = true;
     std::vector<Batch> batches_;
+    std::vector<uint64_t> listed_; // すでに一覧にあると知らせているフォルダー。昇順
     uint64_t lastBatch_ = 0;
     uint64_t showing_ = 0; // 最初の1件が見つかったら表示する Batch の番号
     std::deque<LoadedFolder> arrived_; // 処理を待っている結果
@@ -313,7 +324,9 @@ private:
     std::function<bool(HWND, size_t)> confirmClear_, confirmRemove_;
     std::function<bool(HWND, size_t, size_t)> confirmReset_;
     std::function<std::optional<RatingSet>(HWND, const RatingsContext&)> chooseRatings_;
-    RatingSet filter_; // 空なら絞り込んでいない。保存しない
+    std::function<std::optional<FolderFilter>(HWND, const FilterContext&)> chooseFilter_;
+    FolderFilter filter_; // 空なら絞り込んでいない。保存しない
+    uint64_t filterSince_ = 0; // filter_ の日数の、初めの日が始まる時刻
     std::function<bool(HWND, const CopyStore::Storage&, size_t)> confirmClearCopies_;
     std::unique_ptr<StateStore> store_; // 保存しないときは null
     struct SignInBox;

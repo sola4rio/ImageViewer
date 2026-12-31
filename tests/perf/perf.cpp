@@ -978,6 +978,39 @@ void ClearMarks(size_t count)
     Judge("longest UI stall", stall.Longest(), 50, "ms");
 }
 
+bool WaitForDialog(const std::function<bool()>& condition)
+{
+    const auto begin = Clock::now();
+    while (!condition()) {
+        if (Ms(Clock::now() - begin) > 10000) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    return true;
+}
+
+HWND FindOwnDialog()
+{
+    HWND dialog = nullptr;
+    while ((dialog = FindWindowExW(nullptr, dialog, L"#32770", nullptr)) != nullptr) {
+        DWORD id = 0;
+        GetWindowThreadProcessId(dialog, &id);
+        if (id == GetCurrentProcessId() && IsWindowVisible(dialog)) break;
+    }
+    return dialog;
+}
+
+// 別のスレッドから操作し、その間、このスレッドは画面の処理を続ける
+bool Operate(Session& session, const std::function<bool()>& action)
+{
+    std::atomic<bool> done = false, ok = false;
+    std::jthread user([&] {
+        ok = action();
+        done = true;
+    });
+    session.Until([&] { return done.load(); }, std::chrono::seconds(120));
+    return ok.load();
+}
+
 // 記録が1万件あるときの、並べ替えと、並べ直しを伴う一覧の表示。
 void Sort(const std::vector<std::wstring>& folders)
 {
@@ -1064,17 +1097,58 @@ void Sort(const std::vector<std::wstring>& folders)
     }
     select(2);
     window.Rate(5);
-    RatingSet five;
-    five.Add(5);
+    FolderFilter five;
+    five.ratings.Add(5);
     bool filtered = true;
     for (int i = 0; i < 30; ++i) {
-        measure(filter, filterPictures, [&] { window.SetFilter(i % 2 ? RatingSet() : five); });
+        measure(filter, filterPictures, [&] { window.SetFilter(i % 2 ? FolderFilter() : five); });
         filtered = filtered && window.Folders().Shown() == (i % 2 ? folders.size() : (folders.size() + 1) / 2);
     }
     Expect("the filter shows the rated folders", filtered);
+
+    // 最終閲覧日時でも、半分のフォルダーを隠して戻す
+    std::vector<double> viewed, viewedPictures;
+    size_t old = 0;
+    for (size_t i = 0; i < folders.size(); ++i) {
+        const std::string& path = window.Folders().At(i).path;
+        const_cast<FolderRecords&>(window.Records()).SetViewed(path, i % 2 ? clock : 1'700'000'000, "1.jpg");
+        old += i % 2 == 0;
+    }
+    filtered = true;
+    for (int i = 0; i < 30; ++i) {
+        measure(viewed, viewedPictures, [&] { window.SetFilter(i % 2 ? FolderFilter() : FolderFilter{{}, ViewedFilter::NotWithin, 30}); });
+        filtered = filtered && window.Folders().Shown() == (i % 2 ? folders.size() : old);
+    }
+    Expect("the filter shows the folders not viewed lately", filtered);
+
+    // 絞り込みの画面を開く。条件を変えて、件数を出し直す
+    std::vector<double> dialogOpen, count;
+    const bool operated = Operate(session, [&] {
+        HWND dialog = nullptr;
+        const auto done = [&] { return !GetUpdateRect(dialog, nullptr, FALSE); };
+        for (int i = 0; i < 33; ++i) {
+            const auto begin = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_FILTER, 0);
+            if (!WaitForDialog([&] { return (dialog = FindOwnDialog()) != nullptr; }) || !WaitForDialog(done)) return false;
+            SendMessageW(dialog, WM_NULL, 0, 0);
+            if (i >= 3) dialogOpen.push_back(Ms(Clock::now() - begin));
+            const auto change = Clock::now();
+            SendMessageW(GetDlgItem(dialog, i % 2 ? IDC_FILTER_NEVER : IDC_FILTER_NOT_WITHIN), BM_CLICK, 0, 0);
+            if (!WaitForDialog(done)) return false;
+            if (i >= 3) count.push_back(Ms(Clock::now() - change));
+            PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+            if (!WaitForDialog([&] { return !IsWindow(dialog) && IsWindowEnabled(window.Handle()); })) return false;
+        }
+        return true;
+    });
+    Expect("the filter dialog works", operated);
     JudgeTimes("rate all folders, first paint", rate, 100);
     JudgeTimes("filter, first paint", filter, 300);
     JudgeTimes("filter, all pictures", filterPictures, 300);
+    JudgeTimes("filter by last viewed, first paint", viewed, 300);
+    JudgeTimes("filter by last viewed, all pictures", viewedPictures, 300);
+    JudgeTimes("open the filter dialog", dialogOpen, 100);
+    JudgeTimes("change a condition in the dialog", count, 100);
     JudgeTimes("sort, first paint", sort, 300);
     JudgeTimes("sort, all pictures", sortPictures, 300);
     JudgeTimes("open the sorted list, first paint", open, 300);
@@ -1095,34 +1169,10 @@ void HistoryScreen(const std::vector<std::wstring>& folders, size_t records)
         options.confirmClear = [](HWND, size_t) { return true; };
         return options;
     };
-    const auto wait = [](const auto& condition) {
-        const auto begin = Clock::now();
-        while (!condition()) {
-            if (Ms(Clock::now() - begin) > 10000) return false;
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
-        }
-        return true;
-    };
-    const auto find = [] {
-        HWND dialog = nullptr;
-        while ((dialog = FindWindowExW(nullptr, dialog, L"#32770", nullptr)) != nullptr) {
-            DWORD id = 0;
-            GetWindowThreadProcessId(dialog, &id);
-            if (id == GetCurrentProcessId() && IsWindowVisible(dialog)) break;
-        }
-        return dialog;
-    };
+    const auto& wait = WaitForDialog;
+    const auto& find = FindOwnDialog;
     const auto drawn = [](HWND window) { return !GetUpdateRect(window, nullptr, FALSE); };
-    // 別のスレッドから操作し、その間、このスレッドは画面の処理を続ける
-    const auto operate = [](Session& session, const auto& action) {
-        std::atomic<bool> done = false, ok = false;
-        std::jthread user([&] {
-            ok = action();
-            done = true;
-        });
-        session.Until([&] { return done.load(); }, std::chrono::seconds(120));
-        return ok.load();
-    };
+    const auto operate = [](Session& session, const auto& action) { return Operate(session, action); };
     const auto openScreen = [&](HWND window, HWND& dialog) {
         PostMessageW(window, WM_COMMAND, IDC_HISTORY, 0);
         const bool ok = wait([&] { return (dialog = find()) != nullptr; }) && wait([&] { return drawn(dialog) && drawn(GetDlgItem(dialog, IDC_HISTORY_LIST)); });
@@ -1300,6 +1350,24 @@ void Reload(const fs::path& parent, size_t count)
             Judge("USER growth", growth(&Sample::user), 0, "objects");
             Judge("handle growth", growth(&Sample::handles), 3, "handles");
         }
+
+        // 登録済みのフォルダーをすべて渡し、出た知らせを閉じる
+        std::vector<double> again, dismiss;
+        const StallWatch adding(window.Handle());
+        for (int i = 0; i < 30; ++i) {
+            const auto begin = Clock::now();
+            window.OpenFolders(paths);
+            wait("notice", [&] { return window.Notices().Visible() && !GetUpdateRect(window.Notices().Handle(), nullptr, FALSE); });
+            again.push_back(Ms(Clock::now() - begin));
+            wait("idle", [&] { return window.Settled(); });
+            const auto close = Clock::now();
+            PostMessageW(window.Handle(), WM_COMMAND, IDC_DISMISS, 0);
+            wait("closed", [&] { return !window.Notices().Visible() && !GetUpdateRect(window.View().Handle(), nullptr, FALSE); });
+            dismiss.push_back(Ms(Clock::now() - close));
+        }
+        JudgeTimes("announce the folders already listed", again, 100);
+        JudgeTimes("close the notice", dismiss, 100);
+        Judge("longest UI stall while adding listed folders", adding.Longest(), 50, "ms");
     }
     {
         MainWindow& window = session->Window();

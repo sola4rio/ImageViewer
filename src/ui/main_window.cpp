@@ -241,7 +241,7 @@ std::optional<POINT> CursorOver(HWND window)
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), markFullscreen_(options.markFullscreen), taskbarCreated_(RegisterWindowMessageW(L"TaskbarCreated")), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), markFullscreen_(options.markFullscreen), taskbarCreated_(RegisterWindowMessageW(L"TaskbarCreated")), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -486,6 +486,10 @@ bool MainWindow::HandleKey(const MSG& message)
         if ((message.lParam & (1 << 30)) == 0) OpenHistory();
         return true;
     }
+    if (message.wParam == 'F' && listMode_ && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+        if ((message.lParam & (1 << 30)) == 0) ChooseFilter();
+        return true;
+    }
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
     const bool repeated = (message.lParam & (1 << 30)) != 0;
     for (const WPARAM zero : {WPARAM{'0'}, WPARAM{VK_NUMPAD0}}) {
@@ -599,6 +603,12 @@ void MainWindow::OnCommand(int command)
     // 帯のボタンは押すと消えることがあるので、操作の対象に戻す
     case IDC_RELOAD: Reload(); SetFocus(Content()); break;
     case IDC_SIGN_IN: StartSignIn(); SetFocus(Content()); break;
+    case IDC_RELOAD_LISTED: ReloadListed(); SetFocus(Content()); break;
+    case IDC_DISMISS:
+        listed_.clear();
+        UpdateNotice();
+        SetFocus(Content());
+        break;
     case IDC_CANCEL_LOADING:
         if (shownNotice_ == NoticeText::MarksChecking || shownNotice_ == NoticeText::Deleting) CancelDeletion();
         else if (listMode_ && exportShown_ && !reloadShown_) EndExport(ExportState::None);
@@ -766,11 +776,14 @@ void MainWindow::OpenNext(uint64_t batch)
         const std::wstring path = std::move(it->rest.front());
         it->rest.pop_front();
         if (const std::optional<size_t> existing = library_.Find(ToUtf8(path))) {
+            // 失敗していたものを表示するときは、自動で読み直すか、再読み込みのボタンが別に出る
+            if (showing_ != batch || library_.At(*existing).error == LoadError::None) it->listed.push_back(library_.At(*existing).id);
             if (showing_ == batch) ShowFolder(*existing);
             continue;
         }
         if (const PageList copied = copies_ ? copies_->Listing(ToUtf8(path)) : nullptr; copied && !copied->empty()) { // 前に複製したフォルダー。先に表示し、裏で確かめる
             const size_t index = AddFolder(ToUtf8(path));
+            it->added.push_back(library_.At(index).id);
             ShowCopy(index);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
             if (showing_ == batch) ShowFolder(index, false);
@@ -788,11 +801,56 @@ void MainWindow::OpenNext(uint64_t batch)
         }
     }
     const LoadError error = it->error;
+    AnnounceListed(*it);
     batches_.erase(it);
     if (showing_ != batch) return;
     showing_ = 0;
     state_.FinishOpen(openRequest_, error, nullptr);
     ShowState();
+}
+
+// 追加し終えたら、すでに一覧にあったフォルダーをまとめて知らせる(docs/behavior.md 5.7)。前の知らせとは置き換える
+void MainWindow::AnnounceListed(Batch& batch)
+{
+    std::ranges::sort(batch.listed);
+    std::ranges::sort(batch.added);
+    const auto repeated = std::ranges::unique(batch.listed);
+    batch.listed.erase(repeated.begin(), repeated.end());
+    // 同じ操作で2度渡したものと、追加している間に一覧から外したものは除く
+    std::erase_if(batch.listed, [&](uint64_t id) { return std::ranges::binary_search(batch.added, id) || !library_.IndexOf(id); });
+    if (batch.listed.empty()) return;
+    listed_ = std::move(batch.listed);
+    UpdateNotice();
+}
+
+// 読み直すか一覧から外したフォルダーを、知らせから除く
+void MainWindow::ForgetListed(std::vector<uint64_t> ids)
+{
+    if (listed_.empty()) return;
+    std::ranges::sort(ids);
+    std::erase_if(listed_, [&](uint64_t id) { return std::ranges::binary_search(ids, id); });
+}
+
+void MainWindow::ReloadListed()
+{
+    std::vector<size_t> indices;
+    for (const uint64_t id : listed_)
+        if (const std::optional<size_t> index = library_.IndexOf(id)) indices.push_back(*index);
+    std::ranges::sort(indices);
+    ReloadFolders(indices, true);
+}
+
+std::wstring MainWindow::ListedText() const
+{
+    constexpr size_t kLongest = 20; // 長い名前で、続きの文が隠れないようにする
+    const std::optional<size_t> index = listed_.size() == 1 ? library_.IndexOf(listed_.front()) : std::nullopt;
+    if (!index) return FormatText(IDS_ALREADY_LISTED_MANY, {std::to_wstring(listed_.size())});
+    std::wstring name = FolderName(ToWide(library_.At(*index).path));
+    if (name.size() > kLongest) {
+        name.resize(IS_HIGH_SURROGATE(name[kLongest - 2]) ? kLongest - 2 : kLongest - 1);
+        name += L'…';
+    }
+    return FormatText(IDS_ALREADY_LISTED, {name});
 }
 
 void MainWindow::OnLoaded()
@@ -834,6 +892,7 @@ void MainWindow::OnOpened(LoadedFolder& folder)
     const bool keep = error != LoadError::None && error != LoadError::NoImages && error != LoadError::NotFolder && error != LoadError::OutOfMemory;
     if (folder.pages || keep) {
         const size_t count = library_.Count(), index = AddFolder(ToUtf8(folder.path));
+        (library_.Count() != count ? batch->added : batch->listed).push_back(library_.At(index).id);
         if (library_.Count() != count) {
             SetFolderPages(index, error, std::move(folder.pages), folder.readConcurrency);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
@@ -1062,6 +1121,7 @@ void MainWindow::FinishParent(size_t index)
         break;
     }
     library_.Remove(index);
+    ForgetListed({id});
     preloader_->RemoveFolder(id);
     if (listMode_) RefreshTiles(tiles_->Selected() - (tiles_->Selected() > index ? 1 : 0), true);
     SaveState();
@@ -1152,7 +1212,10 @@ void MainWindow::Reload()
         ReloadFolders(selected, true);
         return;
     }
-    if (const std::optional<size_t> index = CurrentIndex()) Check(*index, true, true);
+    if (const std::optional<size_t> index = CurrentIndex()) {
+        ForgetListed({current_});
+        Check(*index, true, true);
+    }
     UpdateNotice();
 }
 
@@ -1165,6 +1228,10 @@ void MainWindow::ReloadAll()
 
 void MainWindow::ReloadFolders(const std::vector<size_t>& indices, bool urgent)
 {
+    std::vector<uint64_t> ids;
+    ids.reserve(indices.size());
+    for (const size_t i : indices) ids.push_back(library_.At(i).id);
+    ForgetListed(std::move(ids));
     for (const size_t i : indices) {
         ReloadFolder folder = Describe(i);
         retries_.Reset(folder.connection);
@@ -1321,10 +1388,12 @@ void MainWindow::UpdateNotice()
     state.reloading = reloadShown_;
     state.checking = checkingShown_;
     state.orderLocked = orderLocked_;
+    state.alreadyListed = !listed_.empty();
     if (export_ != ExportState::Running || exportShown_) state.exported = export_;
     if (deletionShown_) state.deletion = deletionState_;
     state.filtered = !filter_.Empty() && library_.Count() > 0;
     state.noMatch = state.filtered && library_.Shown() == 0;
+    bar_->SetFilter(library_.Count() > 0 && (!store_ || stateLoaded_), state.filtered);
     if (index) {
         state.folderError = library_.At(*index).error;
         state.fromCopy = library_.At(*index).fromCopy;
@@ -1352,6 +1421,8 @@ void MainWindow::UpdateNotice()
     if (notice.cancel) content.commands.push_back(IDC_CANCEL_LOADING);
     if (notice.settings) content.commands.push_back(IDC_SETTINGS);
     if (notice.unfilter) content.commands.push_back(IDC_CLEAR_FILTER);
+    if (notice.dismiss) content.commands.insert(content.commands.end(), {IDC_RELOAD_LISTED, IDC_DISMISS});
+    if (notice.text == NoticeText::AlreadyListed) content.text = ListedText();
     if (notice.text == NoticeText::Reloading) content.text = LoadText(IDS_RELOADING);
     if (notice.text == NoticeText::Progress)
         content.text = FormatText(IDS_RELOAD_PROGRESS, {std::to_wstring(state.progress.done), std::to_wstring(state.progress.total),
@@ -1377,11 +1448,16 @@ void MainWindow::UpdateNotice()
     if (notice.text == NoticeText::DeleteFinished) content.text = deletionText_;
     if (notice.text == NoticeText::LinkRefused) content.text = LoadText(IDS_MARK_LINK);
     if (notice.text == NoticeText::Filtered) {
-        std::wstring ratings;
+        std::wstring conditions;
         for (int rating = kMaxRating; rating >= 0; --rating)
-            if (filter_.Contains(rating))
-                ratings += (ratings.empty() ? L"" : L"、") + (rating ? FormatText(IDS_RATING_SHORT, {std::to_wstring(rating)}) : LoadText(IDS_RATING_NONE));
-        content.text = FormatText(IDS_FILTERED, {ratings});
+            if (filter_.ratings.Contains(rating))
+                conditions += (conditions.empty() ? L"" : L"、") + (rating ? FormatText(IDS_RATING_SHORT, {std::to_wstring(rating)}) : LoadText(IDS_RATING_NONE));
+        if (filter_.viewed != ViewedFilter::Any) {
+            if (!conditions.empty()) conditions += L" / ";
+            conditions += filter_.viewed == ViewedFilter::Never ? LoadText(IDS_FILTER_NEVER)
+                                                                : FormatText(filter_.viewed == ViewedFilter::Within ? IDS_FILTER_WITHIN : IDS_FILTER_NOT_WITHIN, {std::to_wstring(filter_.days)});
+        }
+        content.text = FormatText(IDS_FILTERED, {conditions});
     }
     const bool focused = notice_->HasFocus();
     if (!notice_->Show(std::move(content))) return;
@@ -1519,6 +1595,7 @@ void MainWindow::RemoveFolders(const std::vector<size_t>& indices)
     for (const size_t index : indices) ids.push_back(library_.At(index).id);
     std::ranges::sort(ids);
     library_.Remove(indices);
+    ForgetListed(ids);
     for (const uint64_t id : ids) reloads_.Cancel(id);
     loader_->CancelFolders(ids);
     preloader_->RemoveFolders(ids);
@@ -1560,6 +1637,7 @@ void MainWindow::ShowList()
     view_->ResetZoom();
     EndView();
     SetListMode(true);
+    RenewFilterDate();
     ArrangeFolders(); // 閲覧中のフォルダーも、当てはまらなければ隠す
     RefreshTiles(CurrentIndex() ? TileOf(current_) : library_.Count());
     SetWindowTextW(hwnd_, LoadText(IDS_APP_NAME).c_str());
@@ -1769,7 +1847,7 @@ void MainWindow::OnForgotten(bool viewing)
         EndView(); // 離れるときの更新で、復活させない
         forgotten_ = true;
     }
-    if (listMode_ && library_.Count() > 0 && settings_.order != FolderOrder::Manual) RearrangeTiles();
+    if (listMode_ && library_.Count() > 0 && (settings_.order != FolderOrder::Manual || filter_.viewed != ViewedFilter::Any)) RearrangeTiles();
     SaveState();
 }
 
@@ -1788,9 +1866,17 @@ void MainWindow::ExpireHistory()
 void MainWindow::ArrangeFolders()
 {
     library_.Arrange(settings_.order, [this](const FolderEntry& entry) { return records_.ViewedAt(entry.key); }, [this](const FolderEntry& entry) {
-        return filter_.Empty() || filter_.Contains(records_.Rating(entry.key)) || (!listMode_ && entry.id == current_); // 閲覧中のものは、一覧に戻るまで隠さない
+        return Matches(entry) || (!listMode_ && entry.id == current_); // 閲覧中のものは、一覧に戻るまで隠さない
     });
 }
+
+bool MainWindow::Matches(const FolderEntry& entry) const
+{
+    return filter_.Empty() || filter_.Matches(records_.Rating(entry.key), records_.ViewedAt(entry.key), filterSince_);
+}
+
+// 日付が変わっても、見ている途中では並びを変えないように、一覧に戻ったときと条件を選んだときだけ呼ぶ
+void MainWindow::RenewFilterDate() { filterSince_ = filter_.UsesDays() ? LocalDaysStart(now_(), filter_.days) : 0; }
 
 // 並び順か絞り込みが変わった。選んでいたフォルダーが見えていれば、選んだままにする
 void MainWindow::RearrangeTiles()
@@ -1812,7 +1898,7 @@ size_t MainWindow::TileOf(uint64_t id) const
 size_t MainWindow::AddFolder(const std::string& path, const std::string& lastViewed)
 {
     const size_t count = library_.Count(), index = library_.Add(path, lastViewed);
-    if (library_.Count() == count || filter_.Empty() || filter_.Contains(records_.Rating(library_.At(index).key))) return index;
+    if (library_.Count() == count || Matches(library_.At(index))) return index;
     const uint64_t id = library_.At(index).id;
     ClearFilter();
     return *library_.IndexOf(id);
@@ -1825,23 +1911,33 @@ void MainWindow::ClearFilter()
     ArrangeFolders();
 }
 
-void MainWindow::SetFilter(RatingSet filter)
+void MainWindow::SetFilter(const FolderFilter& filter)
 {
-    if (!listMode_ || filter == filter_ || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
+    if (!listMode_ || (filter.Empty() && filter_.Empty()) || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
     orderLocked_ = false;
     filter_ = filter;
+    RenewFilterDate(); // 同じ条件でも、日付が変わっていれば結果が変わる
     RearrangeTiles();
 }
 
 void MainWindow::ChooseFilter()
 {
-    if (editing_ || !listMode_ || (store_ && !stateLoaded_)) return;
-    RatingsContext context{false, filter_, {}};
-    for (size_t i = 0; i < library_.Count(); ++i) ++context.counts[static_cast<size_t>(records_.Rating(library_.At(i).key))];
-    std::optional<RatingSet> chosen;
+    if (editing_ || !listMode_ || library_.Count() == 0 || (store_ && !stateLoaded_)) return;
+    std::vector<std::pair<int, uint64_t>> folders; // 評価と最終閲覧日時
+    folders.reserve(library_.Count());
+    FilterContext context{filter_, {}, [&](const FolderFilter& filter) {
+        const uint64_t since = filter.UsesDays() ? LocalDaysStart(now_(), filter.days) : 0;
+        return static_cast<size_t>(std::ranges::count_if(folders, [&](const auto& folder) { return filter.Matches(folder.first, folder.second, since); }));
+    }};
+    for (size_t i = 0; i < library_.Count(); ++i) {
+        const std::string& key = library_.At(i).key;
+        folders.emplace_back(records_.Rating(key), records_.ViewedAt(key));
+        ++context.counts[static_cast<size_t>(folders.back().first)];
+    }
+    std::optional<FolderFilter> chosen;
     {
         const FlagScope showing(editing_);
-        chosen = chooseRatings_(hwnd_, context);
+        chosen = chooseFilter_(hwnd_, context);
     }
     if (chosen && hwnd_) SetFilter(*chosen); // 後者は、画面を出している間に終了した
 }
@@ -1856,7 +1952,7 @@ void MainWindow::AddRated()
     std::ranges::sort(keys);
     std::vector<FolderRecord> rated = records_.Rated();
     std::erase_if(rated, [&keys](const FolderRecord& record) { return std::ranges::binary_search(keys, PathKey(record.path)); });
-    RatingsContext context{true, {}, {}};
+    RatingsContext context;
     for (const FolderRecord& record : rated) ++context.counts[static_cast<size_t>(record.rating)];
     std::optional<RatingSet> chosen;
     {
@@ -1898,7 +1994,7 @@ void MainWindow::Rate(int rating)
             view_->SetNote(rating ? FormatText(IDS_RATING_SHORT, {std::to_wstring(rating)}) : LoadText(IDS_NOT_RATED));
             SetTimer(hwnd_, kRatingTimer, kRatingShownMs, nullptr);
         }
-    } else if (filter_.Empty()) {
+    } else if (filter_.ratings.Empty()) {
         for (const size_t index : indices) tiles_->Redraw(index);
     } else { // 当てはまらなくなったものは隠し、一覧から外したときと同じ位置を選ぶ
         ArrangeFolders();

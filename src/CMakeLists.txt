@@ -5,6 +5,7 @@ add_library(iv_core STATIC
     core/copy_plan.cpp core/copy_plan.h
     core/deletion.cpp core/deletion.h
     core/folder_diff.cpp core/folder_diff.h
+    core/folder_filter.h
     core/folder_order.h
     core/folder_records.cpp core/folder_records.h
     core/image_format.cpp core/image_format.h
@@ -65,6 +66,7 @@ add_library(iv_ui STATIC
     ui/image_view.cpp ui/image_view.h
     ui/main_window.cpp ui/main_window.h
     ui/notice_bar.cpp ui/notice_bar.h
+    ui/filter_dialog.cpp ui/filter_dialog.h
     ui/ratings_dialog.cpp ui/ratings_dialog.h
     ui/resource.h
     ui/settings_dialog.cpp ui/settings_dialog.h
