@@ -378,6 +378,58 @@ TEST(CapacityRemovesOlderFolders)
     CHECK(store.Bytes() == 500 && !Has(store, "\\\\nas\\3", Page(1)) && !Has(store, "\\\\nas\\2", Page(6))); // 自分の複製は消さず、入らない分をあきらめる
 }
 
+TEST(LowRatedCopiesMakeRoomFirst)
+{
+    const TempFolder temp;
+    const Clock clock;
+    const std::string high = "\\\\nas\\high", low = "\\\\nas\\low", middle = "\\\\nas\\middle", other = "\\\\nas\\other";
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    options.capacity = 400;
+    CopyStore store(options, kIgnore);
+    store.SetRatings({{PathKey(high), 5}, {PathKey(low), 1}, {PathKey(middle), 3}});
+    for (const std::string& path : {high, low}) {
+        Fill(store, path, {Page(1), Page(2)});
+        *clock.now += kDay;
+    }
+    Fill(store, middle, {Page(1), Page(2)}); // 一番古い high ではなく、評価の低い low を消す
+    CHECK(Has(store, high, Page(1)) && Has(store, high, Page(2)) && Has(store, middle, Page(2)) && !Has(store, low, Page(1)) && store.Bytes() == 400);
+    *clock.now += kDay;
+    Fill(store, other, {Page(1)}); // 評価がないので、ほかを消してまでは複製しない
+    CHECK(!Has(store, other, Page(1)) && store.Bytes() == 400);
+    store.Touch(middle);
+    store.SetRatings({{PathKey(other), 4}});
+    Fill(store, other, {Page(1)}); // 評価は低いが、開いている middle は消さない
+    CHECK(!Has(store, other, Page(1)) && Has(store, middle, Page(1)));
+    store.Touch(high);
+    store.SetRatings({{PathKey(middle), 0}});
+    Fill(store, other, {Page(1)});
+    CHECK(Has(store, other, Page(1)) && Has(store, high, Page(1)) && store.Bytes() <= 400);
+}
+
+TEST(HighRatedCopiesAreKeptAfterRetention)
+{
+    const TempFolder temp;
+    const Clock clock;
+    const std::string high = "\\\\nas\\high", low = "\\\\nas\\low";
+    CopyStore::Options options = OptionsFor(temp.Path(), clock);
+    {
+        CopyStore store(options, kIgnore);
+        for (const std::string& path : {high, low}) Fill(store, path, {Page(1)});
+    }
+    *clock.now += 20 * kDay;
+    options.cleanupDelay = 0ms;
+    options.waitForSettings = true;
+    CopyStore store(options, kIgnore);
+    store.SetRatings({{PathKey(high), 4}, {PathKey(low), 3}});
+    CopyStore::Settings settings{options.folder, true, options.capacity, options.keep, false, {}, {1920, 1080}, 4};
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 1; }));
+    CHECK(Has(store, high, Page(1)));
+    settings.keepRating = 5;
+    store.Configure(settings);
+    CHECK(WaitUntil([&] { return store.Idle() && store.Count() == 0; }));
+}
+
 TEST(LowDiskSpaceStopsAndResumesCopying)
 {
     const TempFolder temp;

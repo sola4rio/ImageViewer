@@ -38,7 +38,7 @@ struct Text {
 constexpr Text kTexts[] = {
     {IDC_PRELOAD_HEADING, IDS_PRELOAD_HEADING}, {IDC_MEMORY_LABEL, IDS_MEMORY_LABEL}, {IDC_COPY_HEADING, IDS_COPY_HEADING},
     {IDC_COPY, IDS_COPY_ENABLED}, {IDC_FOLDER_LABEL, IDS_FOLDER_LABEL}, {IDC_BROWSE, IDS_BROWSE},
-    {IDC_CAPACITY_LABEL, IDS_CAPACITY_LABEL}, {IDC_DAYS_LABEL, IDS_DAYS_LABEL}, {IDC_SHRINK, IDS_SHRINK},
+    {IDC_CAPACITY_LABEL, IDS_CAPACITY_LABEL}, {IDC_DAYS_LABEL, IDS_DAYS_LABEL}, {IDC_KEEP_RATING_LABEL, IDS_KEEP_RATING_LABEL}, {IDC_SHRINK, IDS_SHRINK},
     {IDC_SHRINK_NOTE, IDS_SHRINK_NOTE}, {IDC_SHRINK_SIZE_LABEL, IDS_SHRINK_SIZE_LABEL}, {IDC_SHRINK_TIMES, IDS_SHRINK_TIMES},
     {IDC_HISTORY_HEADING, IDS_HISTORY}, {IDC_HISTORY_DAYS_LABEL, IDS_HISTORY_DAYS_LABEL},
     {IDC_HISTORY_DAYS_NOTE, IDS_HISTORY_DAYS_NOTE}, {IDOK, IDS_OK}, {IDCANCEL, IDS_CANCEL},
@@ -58,7 +58,7 @@ constexpr Amount kAmounts[] = {
 };
 // 複製をオフにすると変えられないもの
 constexpr int kCopyControls[] = {IDC_FOLDER_LABEL, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY_LABEL, IDC_CAPACITY, IDC_CAPACITY_SLIDER, IDC_CAPACITY_RANGE,
-                                 IDC_DAYS_LABEL, IDC_DAYS, IDC_DAYS_SLIDER, IDC_DAYS_RANGE, IDC_SHRINK};
+                                 IDC_DAYS_LABEL, IDC_DAYS, IDC_DAYS_SLIDER, IDC_DAYS_RANGE, IDC_KEEP_RATING_LABEL, IDC_KEEP_RATING, IDC_SHRINK};
 // 縮小しなければ、変えられないもの
 constexpr int kShrinkControls[] = {IDC_SHRINK_SIZE_LABEL, IDC_SHRINK_SIZE, IDC_SHRINK_NOTE};
 constexpr int kSideControls[] = {IDC_SHRINK_WIDTH, IDC_SHRINK_TIMES, IDC_SHRINK_HEIGHT};
@@ -201,6 +201,7 @@ private:
         SetText(IDC_FOLDER, ToWide(settings.copyFolder));
         CheckDlgButton(hwnd_, IDC_COPY, settings.copy ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hwnd_, IDC_SHRINK, settings.shrink ? BST_CHECKED : BST_UNCHECKED);
+        PrepareRatings();
         PrepareSizes();
         EnableControls(true);
         UpdateUsage();
@@ -232,6 +233,18 @@ private:
     {
         const MSAAPROPID name = PROPID_ACC_NAME;
         if (names_) names_->ClearHwndProps(Item(id), static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &name, 1);
+    }
+
+    // 一覧の番号が、そのまま Settings::keepRating になる
+    void PrepareRatings() const
+    {
+        const HWND list = Item(IDC_KEEP_RATING);
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(LoadText(IDS_KEEP_RATING_NONE).c_str()));
+        for (int rating = 1; rating <= 5; ++rating)
+            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(FormatText(rating < 5 ? IDS_KEEP_RATING_FROM : IDS_RATING_SHORT, {std::to_wstring(rating)}).c_str()));
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        SendMessageW(list, CB_SETCURSEL, static_cast<WPARAM>(context_.settings.keepRating), 0);
     }
 
     // 縮小する大きさの一覧を作り、今の大きさを選ぶ。まだ選んでいなければ、一番大きいモニターにする
@@ -351,9 +364,9 @@ private:
 
     void OnCommand(int id, int notification)
     {
-        if (id == IDC_SHRINK_SIZE) {
+        if (id == IDC_SHRINK_SIZE || id == IDC_KEEP_RATING) {
             if (notification == CBN_SETFOCUS || notification == CBN_KILLFOCUS) InvalidateRect(hwnd_, nullptr, TRUE); // 太い枠を描き直す
-            if (notification == CBN_SELCHANGE) OnSizeChosen();
+            if (notification == CBN_SELCHANGE && id == IDC_SHRINK_SIZE) OnSizeChosen();
             return;
         }
         const bool edit = id == IDC_MEMORY || id == IDC_FOLDER || id == IDC_CAPACITY || id == IDC_DAYS || id == IDC_HISTORY_DAYS || id == IDC_SHRINK_WIDTH || id == IDC_SHRINK_HEIGHT;
@@ -403,6 +416,7 @@ private:
         next.copy = Checked(IDC_COPY);
         if (next.copy) { // オフなら、変えられない項目は前の値のままにする
             if (!ReadAmount(IDC_CAPACITY, IDS_CAPACITY_LABEL, kCopyGbRange, next.copyGb) || !ReadAmount(IDC_DAYS, IDS_DAYS_LABEL, kCopyDaysRange, next.copyDays)) return;
+            next.keepRating = std::clamp(static_cast<int>(SendMessageW(Item(IDC_KEEP_RATING), CB_GETCURSEL, 0, 0)), 0, 5);
             next.shrink = Checked(IDC_SHRINK);
             if (next.shrink) {
                 uint64_t width = 0, height = 0;

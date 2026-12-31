@@ -24,6 +24,7 @@ struct Settings {
     uint64_t historyDays = 30; // 履歴を残す日数
     uint64_t logMb = 10, logFiles = 10; // 調査用ログの、1ファイルの上限と個数。設定画面には出さず、次の起動から使う
     Size shrinkSize; // 複製を収める大きさ。空なら、まだ選んでいない
+    int keepRating = 4; // 評価がこれ以上のフォルダーの複製は、期限を過ぎても残す。0 なら残さない
     std::string openFolder; // フォルダーの選択画面を開く場所。UTF-8。空なら Windows に任せる
     bool operator==(const Settings&) const = default;
 };
