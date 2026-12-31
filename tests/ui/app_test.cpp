@@ -2047,7 +2047,7 @@ TEST(HistoryIsDeleted)
             Click(dialog, IDCANCEL);
         }, IDC_HISTORY);
         app.Key(VK_RIGHT);
-        CHECK(app.Until([&] { return app.Shows("2.jpg") && !std::filesystem::exists(damaged); }));
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && Gone(damaged); }));
         app.window.ShowList();
         CHECK_EQ(app.window.Records().Count(), 0u); // 閲覧中だったフォルダーを、離れるときに戻さない
         OpenFirst(app);
@@ -2196,6 +2196,85 @@ TEST(HistoryWorksByKeyboardAndAutomation)
     user.join();
     CHECK(handled && opened == 1);
     CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.State().Folder().ends_with("\\2"); }));
+}
+TEST(EscapeReturnsToList)
+{
+    const Album album(2);
+    Local app;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
+    const HWND window = app.window.Handle(), view = app.window.View().Handle();
+    const LONG_PTR normal = GetWindowLongPtrW(window, GWL_STYLE);
+    const auto press = [&](HWND target, WPARAM key, bool repeated = false) { app.window.PreTranslate({target, WM_KEYDOWN, key, repeated ? 1 | 1 << 30 : 1}); };
+
+    press(view, VK_ESCAPE);
+    CHECK(app.window.ListShown() && app.window.Tiles().Selected() == 0);
+    press(app.window.Tiles().List(), VK_ESCAPE); // 一覧では、何も起きない
+    CHECK(app.window.ListShown() && app.window.Folders().Count() == 2);
+    app.Key(VK_RETURN);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+
+    press(view, VK_F11);
+    CHECK((GetWindowLongPtrW(window, GWL_STYLE) & WS_POPUP) != 0);
+    press(view, VK_ESCAPE);
+    CHECK(GetWindowLongPtrW(window, GWL_STYLE) == normal && !app.window.ListShown()); // 全画面の解除だけ
+    press(view, VK_ESCAPE, true); // 押し続けている
+    CHECK(!app.window.ListShown());
+
+    press(view, VK_TAB);
+    press(view, VK_ESCAPE); // バーのボタンから、画像に戻るだけ
+    CHECK(!app.window.ListShown());
+    press(view, VK_ESCAPE);
+    CHECK(app.window.ListShown());
+}
+
+TEST(PositionIsShown)
+{
+    const TempFolder folder, single;
+    FillFolder(folder);
+    single.Write(L"1.jpg", MakeJpeg(600, 400));
+    Local app;
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const HWND bar = FindWindowExW(app.window.Handle(), nullptr, L"ImageViewerBar", nullptr), view = app.window.View().Handle();
+    // 上端の横棒で、進んだ分の割合(%)。横棒がなければ 0
+    const auto shown = [&] {
+        RECT client{};
+        GetClientRect(bar, &client);
+        const HDC screen = GetDC(nullptr);
+        const iv::UniqueMemoryDc dc(CreateCompatibleDC(screen));
+        const iv::UniqueBitmap bitmap(CreateCompatibleBitmap(screen, client.right, client.bottom));
+        ReleaseDC(nullptr, screen);
+        const HGDIOBJ previous = SelectObject(dc.Get(), bitmap.Get());
+        SendMessageW(bar, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc.Get()), 0);
+        const COLORREF background = GetPixel(dc.Get(), 0, client.bottom - 1), first = GetPixel(dc.Get(), 0, 0);
+        const int height = iv::ScaleForDpi(4, GetDpiForWindow(bar));
+        CHECK(first == background || (GetPixel(dc.Get(), 0, height - 1) == first && GetPixel(dc.Get(), 0, height) == background));
+        LONG x = 0;
+        while (first != background && x < client.right && GetPixel(dc.Get(), x, 0) == first) ++x;
+        SelectObject(dc.Get(), previous);
+        return static_cast<int>(std::lround(100.0 * x / client.right));
+    };
+    const auto press = [&](WPARAM key) { app.window.PreTranslate({view, WM_KEYDOWN, key, 1}); };
+    CHECK_EQ(shown(), 33);
+    press(VK_RIGHT);
+    CHECK_EQ(shown(), 67);
+    press(VK_END);
+    CHECK_EQ(shown(), 100);
+    const std::pair<size_t, size_t> none{0, 0}, last{2, 3}, middle{1, 3};
+    CHECK(app.window.View().ShownPosition() == none); // 全画面でなければ、画像には重ねない
+    press(VK_F11);
+    CHECK(app.window.View().ShownPosition() == last);
+    press(VK_LEFT);
+    CHECK(app.window.View().ShownPosition() == middle);
+    CHECK(app.Until([&] { return app.Shows("10.jpg") || app.Shows("2.png"); }));
+    press(VK_F11);
+    CHECK(app.window.View().ShownPosition() == none);
+    app.window.ShowList();
+    CHECK_EQ(shown(), 0);
+    app.window.OpenFolder(single.Path().wstring());
+    CHECK(app.Until([&] { return app.window.State().Position().Count() == 1 && app.Shows("1.jpg"); }));
+    CHECK_EQ(shown(), 0); // 1ページだけ
 }
 
 namespace {

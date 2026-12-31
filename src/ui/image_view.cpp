@@ -26,6 +26,7 @@ constexpr UINT_PTR kRestoreTimer = 1;
 constexpr UINT kRestoreIntervalMs = 200;
 constexpr int kTextSize = 16; // 96 DPI 基準
 constexpr int kTextMargin = 24;
+constexpr int kPositionHeight = 2;
 
 struct GraphicsFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -258,6 +259,15 @@ void ImageView::ShowText(const std::wstring& text)
     if (zoomObserver_) zoomObserver_();
 }
 
+void ImageView::SetPosition(size_t index, size_t count)
+{
+    if (count <= 1) index = count = 0;
+    if (index == index_ && count == count_) return;
+    index_ = index;
+    count_ = count;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 Size ImageView::Area() const
 {
     RECT r{};
@@ -365,6 +375,18 @@ void ImageView::Draw()
         g.context->DrawBitmap(bitmap, ToRect(place), 1.0f, zoom_.Stretch() && enlarged ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR);
     } else {
         g.DrawMessage(text_, highContrast ? GetSysColor(COLOR_WINDOWTEXT) : kDarkText);
+    }
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    if (const int length = PositionLength(index_, count_, static_cast<int>(g.size.width), ScaleForDpi(kPositionLeast, dpi)); length > 0) {
+        const float right = static_cast<float>(g.size.width), bottom = static_cast<float>(g.size.height), top = bottom - static_cast<float>(ScaleForDpi(kPositionHeight, dpi));
+        const auto fill = [&](float width, COLORREF color, float opacity) {
+            D2D1_COLOR_F translucent = ToColor(color);
+            translucent.a = highContrast ? 1.0f : opacity;
+            g.brush->SetColor(translucent);
+            g.context->FillRectangle(D2D1::RectF(0, top, width, bottom), g.brush.Get());
+        };
+        fill(right, highContrast ? GetSysColor(COLOR_WINDOW) : RGB(0, 0, 0), 0.5f);
+        fill(static_cast<float>(length), highContrast ? GetSysColor(COLOR_HIGHLIGHT) : kFocusOnDark, 0.8f);
     }
     Check(g.context->EndDraw(), "ID2D1DeviceContext::EndDraw");
     Check(g.swapChain->Present(1, 0), "IDXGISwapChain::Present");

@@ -186,6 +186,7 @@ private:
     void UpdateDetailCost();
     void ShowState();
     void UpdateBar();
+    void UpdatePosition();
 
     void SetFullscreen(bool fullscreen);
     void CoverMonitor();

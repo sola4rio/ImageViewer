@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace iv {
@@ -40,6 +41,10 @@ public:
     void ShowDetail(ImagePtr detail);
     void SetZoomObserver(std::function<void()> observer) { zoomObserver_ = std::move(observer); }
 
+    // 下端に重ねる現在位置。count が1以下なら出さない
+    void SetPosition(size_t index, size_t count);
+    std::pair<size_t, size_t> ShownPosition() const { return {index_, count_}; }
+
     // 表示領域の画素数
     Size Area() const;
 
@@ -63,6 +68,7 @@ private:
     ImagePtr detail_; // 拡大用に大きく展開した、同じページの画像
     std::vector<ImagePtr> prepared_;
     std::wstring text_;
+    size_t index_ = 0, count_ = 0;
     Zoom zoom_;
     std::optional<POINT> drag_; // 動かしている間の、前回の位置
     std::unique_ptr<Graphics> graphics_;

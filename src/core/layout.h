@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace iv {
@@ -31,5 +32,8 @@ Size OrientedSize(Size stored, int orientation);
 Size DecodeTarget(Size source, Size area, bool reduced);
 // 展開後のメモリ
 uint64_t DecodedBytes(Size size);
+
+// 現在位置を示す横棒の長さ。幅 width のうち、最後のページで全体になる。1ページ以下なら出さないので 0。least は、枚数が多くても見える長さ
+int PositionLength(size_t index, size_t count, int width, int least);
 
 } // namespace iv
