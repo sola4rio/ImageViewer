@@ -134,6 +134,7 @@ BEGIN
     IDS_MENU_OPEN "フォルダーを開く(&O)..."
     IDS_MENU_ORDER "並べ替え(&B)"
     IDS_MENU_RELOAD_ALL "すべて再読み込み(&R)\tCtrl+F5"
+    IDS_MENU_STRETCH "小さい画像を引き伸ばす(&Z)"
 END
 
 // 文字は、上の STRINGTABLE から実行時に入れる。FONT の 128 は SHIFTJIS_CHARSET

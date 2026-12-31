@@ -13,6 +13,16 @@ TEST(FitKeepsAspectRatio)
 
 TEST(FitDoesNotEnlarge) { CHECK(Fit({100, 50}, {1920, 1080}) == (Size{100, 50})); }
 
+TEST(FillEnlargesSmallImages)
+{
+    CHECK(Fill({100, 50}, {1920, 1080}) == (Size{1920, 960}));
+    CHECK(Fill({50, 100}, {1920, 1080}) == (Size{540, 1080}));
+    CHECK(Fill({3840, 1080}, {1920, 1080}) == Fit({3840, 1080}, {1920, 1080})); // 大きい画像は変わらない
+    CHECK(Fill({1, 1}, {3840, 2160}) == (Size{2160, 2160}));
+    CHECK(Fill({10000, 1}, {1920, 1080}) == (Size{1920, 1}));
+    CHECK(Fill({0, 5}, {1920, 1080}) == (Size{1, 1}));
+}
+
 TEST(FitExtremeSizes)
 {
     CHECK(Fit({100000, 1}, {1000, 1000}) == (Size{1000, 1}));

@@ -17,6 +17,9 @@ struct FolderRecord {
     std::string path;       // UTF-8
     uint64_t viewedAt = 0;  // 最後に見た日時。1970年からの秒(UTC)。0 なら見ていない
     std::string lastViewed; // 最後に見たファイルの名前
+    bool stretch = false;   // 小さい画像を引き伸ばす
+    // 利用者が決めたことがある。履歴から消しても、これは残す
+    bool HasChoices() const { return stretch; }
     bool operator==(const FolderRecord&) const = default;
 };
 
@@ -35,13 +38,20 @@ public:
         return record ? record->viewedAt : 0;
     }
     void SetViewed(std::string_view path, uint64_t at, std::string lastViewed);
+    bool Stretch(const std::string& key) const
+    {
+        const FolderRecord* record = Find(key);
+        return record && record->stretch;
+    }
+    void SetStretch(std::string_view path, bool stretch);
     // 履歴。保存日数を過ぎていないものを、新しい順に返す
     std::vector<FolderRecord> History(uint64_t now, uint64_t days) const;
-    void Remove(const std::string& key) { records_.erase(key); }
-    void Clear() { records_.clear(); }
-    // 保存日数を過ぎた記録を消し、件数を返す。keep が true のもの(一覧にあるフォルダー)は残す
+    // 最終閲覧日時と、最後に見た位置を消す
+    void Remove(const std::string& key);
+    void Clear();
+    // 保存日数を過ぎた記録を Remove し、件数を返す。keep が true のもの(一覧にあるフォルダー)は残す
     size_t RemoveExpired(uint64_t now, uint64_t days, const std::function<bool(const std::string& key)>& keep);
-    // 保存していた記録を加える。同じフォルダーは、新しいほうを残す
+    // 保存していた記録を加える。同じフォルダーは、日時の新しいほうを残す
     void Merge(std::vector<FolderRecord> saved);
 
     size_t Count() const { return records_.size(); }

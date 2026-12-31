@@ -131,6 +131,8 @@ private:
     void ShowFolder(size_t index, bool retry = true);
     void ApplyFolder();
     void MoveFolder(int delta);
+    bool Stretched() const;
+    void ToggleStretch();
     // 前か次のフォルダーの位置。なければ nullopt
     std::optional<size_t> NextFolder(int delta) const;
     void OpenNext(uint64_t batch);

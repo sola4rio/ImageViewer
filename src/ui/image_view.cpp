@@ -224,6 +224,14 @@ void ImageView::ResetZoom()
     if (zoomObserver_) zoomObserver_();
 }
 
+void ImageView::SetStretch(bool stretch)
+{
+    if (stretch == zoom_.Stretch()) return;
+    zoom_.SetStretch(stretch);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (zoomObserver_) zoomObserver_(); // 拡大中なら、必要な画像の大きさが変わる
+}
+
 std::optional<Size> ImageView::WantedDetail() const
 {
     if (!image_ || !zoom_.CanZoomOut()) return std::nullopt;
@@ -362,7 +370,9 @@ void ImageView::Draw()
     g.context->Clear(ToColor(highContrast ? GetSysColor(COLOR_WINDOW) : kDarkBackground));
     if (image_) {
         // 大きさが変わった直後は、今ある画像を引き伸ばして描く。
-        g.context->DrawBitmap(bitmap, ToRect(zoom_.Place(image_->sourceSize, g.size)), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        const Rect place = zoom_.Place(image_->sourceSize, g.size);
+        const bool enlarged = static_cast<uint32_t>(place.right - place.left) > bitmap->GetPixelSize().width;
+        g.context->DrawBitmap(bitmap, ToRect(place), 1.0f, zoom_.Stretch() && enlarged ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR);
     } else {
         g.DrawMessage(text_, highContrast ? GetSysColor(COLOR_WINDOWTEXT) : kDarkText);
     }

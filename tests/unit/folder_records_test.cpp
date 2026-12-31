@@ -42,7 +42,8 @@ TEST(MergeKeepsNewerRecord)
 
 TEST(RecordsRoundTrip)
 {
-    const std::vector<FolderRecord> records{{"C:\\写真\\旅行", 1798675200, "10.jpg"}, {"\\\\nas\\a\tb\nc", 0, ""}, {"D:\\\\t", UINT64_MAX, "x\ty\\n"}};
+    const std::vector<FolderRecord> records{{"C:\\写真\\旅行", 1798675200, "10.jpg"}, {"\\\\nas\\a\tb\nc", 0, ""}, {"D:\\\\t", UINT64_MAX, "x\ty\\n"},
+                                            {"E:\\small", 5, "1.png", true}, {"F:\\", 0, "", true}};
     const ParsedRecords parsed = ParseRecords(FormatRecords(records));
     CHECK(parsed.status == StateStatus::Ok);
     CHECK(parsed.records == records);
@@ -52,7 +53,7 @@ TEST(RecordsRoundTrip)
 
 TEST(ReadableRecordsSurviveDamage)
 {
-    const std::vector<FolderRecord> records{{"C:\\a", 1, "1.jpg"}, {"C:\\b", 2, "2.jpg"}, {"C:\\c", 3, "3.jpg"}};
+    const std::vector<FolderRecord> records{{"C:\\a", 1, "1.jpg"}, {"C:\\b", 2, "2.jpg", true}, {"C:\\c", 3, "3.jpg"}};
     const std::string text = FormatRecords(records);
     for (size_t length = 0; length < text.size(); ++length) { // どこで途切れても気付き、読めた分は正しい
         const ParsedRecords parsed = ParseRecords(std::string_view(text).substr(0, length));
@@ -75,9 +76,47 @@ TEST(ReadableRecordsSurviveDamage)
 TEST(NewerRecordsAreNotMisread)
 {
     std::string text = FormatRecords({{"C:\\a", 1, ""}});
-    text.replace(text.find(" 1\n"), 3, " 2\n");
+    text.replace(text.find(" 2\n"), 3, " 3\n");
     const ParsedRecords parsed = ParseRecords(text);
     CHECK(parsed.status == StateStatus::Newer && parsed.records.empty());
+}
+
+TEST(RecordsOfFirstVersionAreRead)
+{
+    const ParsedRecords parsed = ParseRecords("ImageViewer-records 1\nfolder\tC:\\\\a\t100\t1.jpg\nend\t1\n");
+    CHECK(parsed.status == StateStatus::Ok);
+    CHECK(parsed.records == (std::vector<FolderRecord>{{"C:\\a", 100, "1.jpg"}}));
+    const ParsedRecords unknown = ParseRecords("ImageViewer-records 2\nfolder\tC:\\\\a\t100\t1.jpg\tother\nend\t1\n");
+    CHECK(unknown.status == StateStatus::Damaged && unknown.records.empty());
+}
+
+TEST(ChoicesOutliveHistory)
+{
+    constexpr uint64_t kDay = 86400, kNow = 1000 * kDay;
+    FolderRecords records(Lower);
+    records.SetStretch("C:\\A", true); // 見たと数える前でも決められる
+    CHECK(records.Stretch("c:\\a") && !records.Stretch("c:\\b") && records.History(kNow, 30).empty());
+    records.SetViewed("C:\\A", kNow - 9 * kDay, "1.jpg");
+    records.SetViewed("C:\\B", kNow - 9 * kDay, "2.jpg");
+    CHECK(records.Stretch("c:\\a"));
+    const auto none = [](const std::string&) { return false; };
+    CHECK_EQ(records.RemoveExpired(kNow, 1, none), 2u);
+    CHECK_EQ(records.RemoveExpired(kNow, 1, none), 0u); // 残したものを、何度も数えない
+    CHECK(records.Count() == 1 && records.Stretch("c:\\a") && records.ViewedAt("c:\\a") == 0 && records.Find("c:\\a")->lastViewed.empty());
+    records.SetViewed("C:\\A", kNow, "1.jpg");
+    records.Remove("c:\\a");
+    CHECK(records.Stretch("c:\\a") && records.ViewedAt("c:\\a") == 0);
+    records.SetViewed("C:\\A", kNow, "1.jpg");
+    records.SetViewed("C:\\B", kNow, "2.jpg");
+    records.Clear();
+    CHECK(records.Count() == 1 && records.Stretch("c:\\a") && records.ViewedAt("c:\\a") == 0);
+    records.SetStretch("C:\\A", false);
+    CHECK_EQ(records.RemoveExpired(kNow, 1, none), 1u); // 決めたことがなくなれば、残さない
+
+    FolderRecords current(Lower); // 前回の記録を読み終える前に見ていても、決めたことは失わない
+    current.SetViewed("a", 200, "new");
+    current.Merge({{"A", 100, "old", true}});
+    CHECK(current.Stretch("a") && current.Find("a")->lastViewed == "new");
 }
 
 TEST(HistoryIsNewestFirstWithinDays)

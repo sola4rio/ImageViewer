@@ -17,6 +17,8 @@ struct Rect {
 
 // 縦横比を保って area に収める。拡大はしない。どちらの辺も1以上になる。
 Size Fit(Size image, Size area);
+// 縦横比を保って、小さければ拡大して、area いっぱいに収める
+Size Fill(Size image, Size area);
 // area の中央に置く。
 Rect Center(Size image, Size area);
 // 96 DPI 基準の寸法を画素数に換算する。

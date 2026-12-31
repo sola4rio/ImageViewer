@@ -432,6 +432,7 @@ void MainWindow::OnCommand(int command)
     case IDC_LAST: AfterMove(state_.MoveToLast()); break;
     case IDC_PREVIOUS_FOLDER: MoveFolder(-1); break;
     case IDC_NEXT_FOLDER: MoveFolder(1); break;
+    case IDC_STRETCH: ToggleStretch(); break;
     case IDC_OPEN_TILE:
         if (listMode_ && library_.Count() > 0) ShowFolder(tiles_->Selected());
         break;
@@ -1175,6 +1176,23 @@ void MainWindow::MoveFolder(int delta)
     if (const std::optional<size_t> next = NextFolder(delta)) ShowFolder(*next);
 }
 
+// 表示中のフォルダーで、小さい画像を引き伸ばすか
+bool MainWindow::Stretched() const
+{
+    const std::optional<size_t> index = CurrentIndex();
+    return index && records_.Stretch(library_.At(*index).key);
+}
+
+void MainWindow::ToggleStretch()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    if (!index || listMode_ || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
+    records_.SetStretch(library_.At(*index).path, !Stretched());
+    recordsChanged_ = true;
+    view_->SetStretch(Stretched());
+    SaveSoon();
+}
+
 std::optional<size_t> MainWindow::NextFolder(int delta) const
 {
     const size_t count = library_.Count();
@@ -1547,8 +1565,10 @@ void MainWindow::OnContextMenu(HWND from, LPARAM position)
         menu = MakeMenu({{IDC_PREVIOUS, IDS_MENU_PREVIOUS, page.CanMoveBack()}, {IDC_NEXT, IDS_MENU_NEXT, page.CanMoveForward()},
                          {IDC_FIRST, IDS_MENU_FIRST, page.CanMoveBack()}, {IDC_LAST, IDS_MENU_LAST, page.CanMoveForward()}, {0},
                          {IDC_PREVIOUS_FOLDER, IDS_MENU_PREVIOUS_FOLDER, NextFolder(-1).has_value()}, {IDC_NEXT_FOLDER, IDS_MENU_NEXT_FOLDER, NextFolder(1).has_value()}, {0},
-                         {IDC_ZOOM_IN, IDS_MENU_ZOOM_IN, image && zoom.CanZoomIn()}, {IDC_ZOOM_OUT, IDS_MENU_ZOOM_OUT, image && zoom.CanZoomOut()}, {0},
+                         {IDC_ZOOM_IN, IDS_MENU_ZOOM_IN, image && zoom.CanZoomIn()}, {IDC_ZOOM_OUT, IDS_MENU_ZOOM_OUT, image && zoom.CanZoomOut()},
+                         {IDC_STRETCH, IDS_MENU_STRETCH, CurrentIndex().has_value() && (!store_ || stateLoaded_)}, {0},
                          {IDC_RELOAD, IDS_MENU_RELOAD, CurrentIndex().has_value()}, fullscreen, {IDC_LIST, IDS_MENU_LIST}, settings});
+        if (menu && Stretched()) CheckMenuItem(menu.Get(), IDC_STRETCH, MF_BYCOMMAND | MF_CHECKED);
     } else if (library_.Count() > 0 && (byKey ? !tiles_->SelectedAll().empty() : tiles_->SelectAt(at).has_value())) {
         if (byKey) at = tiles_->MenuPosition();
         menu = MakeMenu({{IDC_OPEN_TILE, IDS_MENU_OPEN_TILE, tiles_->SelectedAll().size() == 1}, {0}, {IDC_RELOAD, IDS_MENU_RELOAD}, {IDC_REMOVE_TILES, IDS_MENU_REMOVE_TILES}});
@@ -1589,6 +1609,7 @@ void MainWindow::OnStateLoaded()
     const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
     if (!saved) return;
     if (std::optional<std::vector<FolderRecord>> records = store_->TakeRecords()) records_.Merge(std::move(*records));
+    if (!listMode_) view_->SetStretch(Stretched());
     const bool added = library_.Count() > 0; // 読み終える前に、利用者が追加した
     std::vector<uint64_t> restored;
     uint64_t selected = 0;
@@ -1783,6 +1804,7 @@ void MainWindow::ShowPage()
     if (ImageView::ImagePtr image = preloader_->Find({current_, page})) {
         const bool newPage = state_.FinishPage(pageRequest_, LoadError::None);
         if (newPage) view_->ResetZoom();
+        view_->SetStretch(Stretched());
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
         view_->ShowImage(std::move(image), ToWide(state_.PageName()));

@@ -9,19 +9,36 @@ namespace iv {
 namespace {
 
 constexpr std::string_view kHeader = "ImageViewer-records ";
-constexpr unsigned kVersion = 1;
+constexpr unsigned kVersion = 2; // 2 で stretch を加えた
+constexpr std::string_view kStretch = "stretch";
 
-// パス、日時、最後に見たファイルの順
+// パス、日時、最後に見たファイル、利用者が決めたことの順。最後は、あるものだけを書く
 std::optional<FolderRecord> ParseRecord(std::string_view line)
 {
-    const size_t first = line.find('\t');
-    if (first == std::string_view::npos) return std::nullopt;
-    const size_t second = line.find('\t', first + 1);
-    if (second == std::string_view::npos) return std::nullopt;
-    auto path = Unescape(line.substr(0, first)), lastViewed = Unescape(line.substr(second + 1));
-    const auto viewedAt = ParseNumber<uint64_t>(line.substr(first + 1, second - first - 1));
+    const auto next = [&line]() -> std::optional<std::string_view> {
+        if (!line.data()) return std::nullopt;
+        const size_t end = line.find('\t');
+        const std::string_view field = line.substr(0, end);
+        line = end == std::string_view::npos ? std::string_view() : line.substr(end + 1);
+        return field;
+    };
+    const auto pathField = next(), timeField = next(), nameField = next();
+    if (!nameField) return std::nullopt;
+    auto path = Unescape(*pathField), lastViewed = Unescape(*nameField);
+    const auto viewedAt = ParseNumber<uint64_t>(*timeField);
     if (!path || path->empty() || !lastViewed || !viewedAt) return std::nullopt;
-    return FolderRecord{std::move(*path), *viewedAt, std::move(*lastViewed)};
+    FolderRecord record{std::move(*path), *viewedAt, std::move(*lastViewed)};
+    while (const auto field = next()) {
+        if (*field == kStretch) record.stretch = true;
+        else return std::nullopt;
+    }
+    return record;
+}
+
+void Forget(FolderRecord& record)
+{
+    record.viewedAt = 0;
+    record.lastViewed.clear();
 }
 
 } // namespace
@@ -40,6 +57,27 @@ void FolderRecords::SetViewed(std::string_view path, uint64_t at, std::string la
     record.lastViewed = std::move(lastViewed);
 }
 
+void FolderRecords::SetStretch(std::string_view path, bool stretch)
+{
+    FolderRecord& record = records_[pathKey_(path)];
+    if (record.path.empty()) record.path = path;
+    record.stretch = stretch;
+}
+
+void FolderRecords::Remove(const std::string& key)
+{
+    const auto it = records_.find(key);
+    if (it == records_.end()) return;
+    if (it->second.HasChoices()) Forget(it->second);
+    else records_.erase(it);
+}
+
+void FolderRecords::Clear()
+{
+    std::erase_if(records_, [](const auto& item) { return !item.second.HasChoices(); });
+    for (auto& [key, record] : records_) Forget(record);
+}
+
 std::vector<FolderRecord> FolderRecords::History(uint64_t now, uint64_t days) const
 {
     std::vector<const FolderRecord*> shown;
@@ -55,7 +93,22 @@ std::vector<FolderRecord> FolderRecords::History(uint64_t now, uint64_t days) co
 
 size_t FolderRecords::RemoveExpired(uint64_t now, uint64_t days, const std::function<bool(const std::string& key)>& keep)
 {
-    return std::erase_if(records_, [&](const auto& item) { return Expired(item.second.viewedAt, now, days) && !keep(item.first); });
+    size_t removed = 0;
+    for (auto it = records_.begin(); it != records_.end();) {
+        FolderRecord& record = it->second;
+        if (!Expired(record.viewedAt, now, days) || (record.HasChoices() && record.viewedAt == 0) || keep(it->first)) {
+            ++it;
+            continue;
+        }
+        ++removed;
+        if (record.HasChoices()) Forget(record);
+        else {
+            it = records_.erase(it);
+            continue;
+        }
+        ++it;
+    }
+    return removed;
 }
 
 void FolderRecords::Merge(std::vector<FolderRecord> saved)
@@ -63,7 +116,9 @@ void FolderRecords::Merge(std::vector<FolderRecord> saved)
     for (FolderRecord& record : saved) {
         std::string key = pathKey_(record.path);
         const auto [it, added] = records_.try_emplace(std::move(key));
+        const bool stretch = it->second.stretch || record.stretch;
         if (added || it->second.viewedAt < record.viewedAt) it->second = std::move(record);
+        it->second.stretch = stretch;
     }
 }
 
@@ -84,6 +139,7 @@ std::string FormatRecords(const std::vector<FolderRecord>& records)
         AppendEscaped(out, record.path);
         out += '\t' + std::to_string(record.viewedAt) + '\t';
         AppendEscaped(out, record.lastViewed);
+        if (record.stretch) out.append(1, '\t').append(kStretch);
         out += '\n';
     }
     out += "end\t" + std::to_string(records.size()) + '\n';
