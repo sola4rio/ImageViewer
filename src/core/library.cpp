@@ -35,15 +35,16 @@ size_t Library::Add(std::string path, std::string lastViewed)
     entry.manual = count;
     entry.path = std::move(path);
     entry.lastViewed = std::move(lastViewed);
-    entries_.push_back(std::move(entry));
-    plans_.emplace_back();
-    sources_.emplace_back();
-    return count;
+    const auto at = static_cast<std::ptrdiff_t>(shown_);
+    entries_.insert(entries_.begin() + at, std::move(entry));
+    plans_.emplace(plans_.begin() + at);
+    sources_.emplace(sources_.begin() + at);
+    return shown_++;
 }
 
 size_t Library::Move(const std::vector<size_t>& indices, size_t before)
 {
-    if (order_ != FolderOrder::Manual) return indices.front();
+    if (order_ != FolderOrder::Manual || shown_ != Count()) return indices.front();
     std::vector<size_t> order;
     order.reserve(Count());
     const auto rest = [&](size_t from, size_t to) { // 動かさないもの
@@ -75,6 +76,7 @@ void Library::Remove(const std::vector<size_t>& indices)
         next += stays;
     }
     Reorder(kept);
+    shown_ -= static_cast<size_t>(std::ranges::lower_bound(indices, shown_) - indices.begin());
     for (FolderEntry& entry : entries_) entry.manual = manual[entry.manual];
 }
 
@@ -97,16 +99,18 @@ void Library::Reorder(const std::vector<size_t>& order)
     sources_ = std::move(sources);
 }
 
-void Library::Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt)
+void Library::Arrange(FolderOrder order, const std::function<uint64_t(const FolderEntry&)>& viewedAt, const std::function<bool(const FolderEntry&)>& shown)
 {
     struct Place {
+        bool hidden;
         uint64_t viewedAt;
         size_t manual, index;
     };
     std::vector<Place> places;
     places.reserve(Count());
-    for (size_t i = 0; i < Count(); ++i) places.push_back({order == FolderOrder::Manual ? 0 : viewedAt(entries_[i]), entries_[i].manual, i});
+    for (size_t i = 0; i < Count(); ++i) places.push_back({!shown(entries_[i]), order == FolderOrder::Manual ? 0 : viewedAt(entries_[i]), entries_[i].manual, i});
     std::ranges::sort(places, [order](const Place& a, const Place& b) {
+        if (a.hidden != b.hidden) return b.hidden;
         if (a.viewedAt == b.viewedAt) return a.manual < b.manual;
         if (a.viewedAt == 0 || b.viewedAt == 0) return b.viewedAt == 0;
         return order == FolderOrder::Newest ? a.viewedAt > b.viewedAt : a.viewedAt < b.viewedAt;
@@ -114,6 +118,7 @@ void Library::Arrange(FolderOrder order, const std::function<uint64_t(const Fold
     std::vector<size_t> indices(Count());
     std::ranges::transform(places, indices.begin(), &Place::index);
     Reorder(indices);
+    shown_ = static_cast<size_t>(std::ranges::count(places, false, &Place::hidden));
     order_ = order;
 }
 

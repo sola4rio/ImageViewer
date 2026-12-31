@@ -8,14 +8,16 @@ struct Point {
     double x = 0, y = 0;
 };
 
-// 拡大の倍率と表示位置。100% は、表示領域に合わせた大きさ。
+// 拡大の倍率と表示位置。100% は、表示領域に合わせた大きさ。小さい画像は、引き伸ばすときだけ拡大する
 class Zoom {
 public:
     int Percent() const;
     bool CanZoomIn() const;
     bool CanZoomOut() const { return level_ > 0; }
 
-    void Reset();
+    void Reset(); // 引き伸ばすかどうかは変えない
+    void SetStretch(bool stretch) { stretch_ = stretch; }
+    bool Stretch() const { return stretch_; }
     // steps だけ倍率を変える。at(表示領域の座標)にある点が動かないようにする。変わったら true
     bool Step(int steps, Point at, Size source, Size area);
     // 画像を動かす。画像の端より外側は見せない。
@@ -29,6 +31,7 @@ private:
     Size DisplaySize(Size source, Size area) const;
     void Clamp(Size display, Size area);
 
+    bool stretch_ = false;
     int level_ = 0;
     Point offset_; // 中央からのずれ
 };

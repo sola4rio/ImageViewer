@@ -15,6 +15,7 @@ struct FileEntry {
     uint64_t bytes = 0;
     bool notDownloaded = false; // クラウド同期の、まだ手元にないファイル
     uint64_t modified = 0;      // 更新日時。違いを調べるためだけに使う
+    bool link = false;          // シンボリックリンクなど。削除の対象にしない
 };
 
 struct PageInfo {
@@ -22,6 +23,7 @@ struct PageInfo {
     uint64_t bytes = 0;
     bool notDownloaded = false;
     uint64_t modified = 0;
+    bool link = false;
 };
 
 // 件数が多いので、作った後は変更せずに共有する。

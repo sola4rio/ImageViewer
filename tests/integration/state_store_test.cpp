@@ -1,4 +1,5 @@
 #include "platform/state_store.h"
+#include "platform/text_file.h"
 #include "platform/handles.h"
 #include "temp_folder.h"
 #include "test.h"
@@ -180,7 +181,7 @@ const std::vector<FolderRecord> kRecords{{"C:\\a", 100, "1.jpg"}, {"C:\\日本�
 
 std::vector<FolderRecord> LoadRecords(const std::filesystem::path& folder)
 {
-    StateStore store(folder.wstring(), kIgnore);
+    StateStore store(folder.wstring(), kIgnore, kRetry, kExit);
     std::optional<std::vector<FolderRecord>> loaded;
     CHECK(WaitUntil([&] { return (loaded = store.TakeRecords()).has_value(); }));
     return loaded.value_or(std::vector<FolderRecord>{});
@@ -243,11 +244,31 @@ TEST(DamagedRecordsCopyIsRemoved)
         CHECK(WaitUntil([&] { return ReadText(temp.Path() / L"records.txt") == FormatRecords(kRecords); }));
         CHECK(!store.Failing() && std::filesystem::exists(file));
     }
-    CHECK(WaitUntil([&] {
-        std::error_code error; // 消している途中は「アクセス拒否」になる。例外にせず、消え終わるまで待つ
-        return !std::filesystem::exists(file, error) && !error;
-    }));
+    CHECK(WaitUntil([&] { return Gone(file); }));
     store.RemoveDamagedRecords(); // もうない
     CHECK(store.Flush(5s));
     CHECK_EQ(ReadText(temp.Path() / L"folders.damaged.txt"), "keep");
+}
+
+TEST(ExportKeepsPreviousFileOnFailure)
+{
+    const TempFolder temp;
+    const auto file = temp.Path() / L"評価.csv";
+    const auto files = [&] { return std::distance(std::filesystem::directory_iterator(temp.Path()), std::filesystem::directory_iterator()); };
+    WriteText(temp.Path() / L"評価.csv.tmp", "利用者のファイル"); // 名前が似ていても、触れない
+    CHECK_EQ(ExportTextFile(file.wstring(), "1"), DWORD{ERROR_SUCCESS});
+    CHECK_EQ(ReadText(file), "1");
+    CHECK_EQ(ExportTextFile(file.wstring(), "2"), DWORD{ERROR_SUCCESS});
+    CHECK(ReadText(file) == "2" && files() == 2);
+    {
+        const UniqueHandle lock(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)); // Excel で開いている
+        CHECK(static_cast<bool>(lock));
+        CHECK(ExportTextFile(file.wstring(), "3") != ERROR_SUCCESS);
+    }
+    std::stop_source stop;
+    stop.request_stop();
+    CHECK_EQ(ExportTextFile(file.wstring(), "4", stop.get_token()), DWORD{ERROR_CANCELLED});
+    CHECK(ReadText(file) == "2" && files() == 2); // 一時ファイルを残さない
+    CHECK(ExportTextFile((temp.Path() / L"ない" / L"a.csv").wstring(), "5") != ERROR_SUCCESS);
+    CHECK_EQ(ReadText(temp.Path() / L"評価.csv.tmp"), "利用者のファイル");
 }

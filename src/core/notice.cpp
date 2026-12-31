@@ -10,19 +10,41 @@ Notice MakeNotice(const NoticeState& state)
         notice.centered = notice.cancel;
         return notice;
     }
+    if (state.deletion != DeletionState::None && state.deletion != DeletionState::Asking) { // 今の操作への答えなので、失敗の画面でも出す
+        notice.unfilter = state.list && state.filtered;
+        notice.cancel = state.deletion == DeletionState::Checking || state.deletion == DeletionState::Running;
+        switch (state.deletion) {
+        case DeletionState::Checking: notice.text = NoticeText::MarksChecking; break;
+        case DeletionState::Running: notice.text = NoticeText::Deleting; break;
+        case DeletionState::Stopping: notice.text = NoticeText::DeleteStopping; break;
+        case DeletionState::LinkRefused: notice.text = NoticeText::LinkRefused; break;
+        default: notice.text = NoticeText::DeleteFinished; break;
+        }
+        return notice;
+    }
     if (!state.list && state.screen == Screen::Error) {
         if (!state.registered) return notice;
         notice.centered = notice.reload = true;
         notice.signIn = state.pageError == LoadError::Authentication;
         return notice;
     }
+    notice.unfilter = state.list && state.filtered; // ほかの知らせを出している間も、解除できる
     if (state.reloading) {
         notice.text = state.progress.total > 1 ? NoticeText::Progress : NoticeText::Reloading;
         notice.cancel = true;
         return notice;
     }
+    if (state.list && state.exported != ExportState::None) {
+        notice.text = state.exported == ExportState::Running ? NoticeText::Exporting : state.exported == ExportState::Done ? NoticeText::Exported : NoticeText::ExportFailed;
+        notice.cancel = state.exported == ExportState::Running;
+        return notice;
+    }
+    if (state.list && state.noMatch) {
+        notice.text = NoticeText::NoMatch;
+        return notice;
+    }
     if (state.list && state.orderLocked) {
-        notice.text = NoticeText::OrderLocked;
+        notice.text = state.filtered ? NoticeText::FilterLocked : NoticeText::OrderLocked;
         return notice;
     }
     const LoadError reason = state.list ? (state.signInNeeded ? LoadError::Authentication : LoadError::None) : state.folderError;
@@ -39,6 +61,8 @@ Notice MakeNotice(const NoticeState& state)
             notice.settings = true;
         } else if (state.storage == StorageState::LowSpace) {
             notice.text = NoticeText::LowSpace;
+        } else if (notice.unfilter) {
+            notice.text = NoticeText::Filtered;
         }
         return notice;
     }
