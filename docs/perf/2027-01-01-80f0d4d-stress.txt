@@ -1,0 +1,328 @@
+﻿date: 2027-01-01 00:57
+commit: 80f0d4d
+os: Microsoft Windows 11 Enterprise 10.0.26300
+cpu: AMD Ryzen 9 9950X3D 16-Core Processor
+ram: 17 GB, free 7.3 GB
+gpu: Microsoft Hyper-V ビデオ 1024x768
+gpu: Microsoft Remote Display Adapter 3040x1625
+--- folder with 500 images
+--- 500 images
+OK   opens
+     open to first image: 14 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 2.3 ms (target <= 50)
+     private 17.9 MB
+OK   close while opening: 38.3 ms (target <= 1000)
+0 item(s) missed
+--- folder with 10000 images
+--- 10000 images
+OK   opens
+     open to first image: 26 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 2.2 ms (target <= 50)
+     private 23.4 MB
+OK   close while opening: 35.4 ms (target <= 1000)
+0 item(s) missed
+--- folder with 100000 images
+--- 100000 images
+OK   opens
+     open to first image: 172 ms
+OK   page count is correct
+OK   first page is 1.jpg
+OK   last page is shown
+OK   longest UI stall: 7.5 ms (target <= 50)
+     private 39.9 MB
+OK   close while opening: 38.7 ms (target <= 1000)
+0 item(s) missed
+--- mark and delete 10,000 images
+     mark an image: n=30 median 31.2 p95 31.7 max 31.7 ms
+OK   mark an image: 31.7 ms p95 (target <= 100)
+OK   marks are kept
+     rate while viewing: n=30 median 31.3 p95 31.6 max 31.6 ms
+OK   rate while viewing: 31.6 ms p95 (target <= 100)
+OK   the rating is back to none
+     asked after 20 ms, deleted 9000 images in 1634 ms
+OK   only marked images are deleted
+OK   longest UI stall: 31.0 ms (target <= 50)
+OK   peak memory without preloading: 66.2 MB (target <= 300)
+0 item(s) missed
+--- clear the marks of 1000 folders
+     clear the marks of the other folders: 3.1 ms
+OK   no marks are left
+     clear the marks of a folder: n=30 median 1.2 p95 1.6 max 1.7 ms
+OK   clear the marks of a folder: 1.6 ms p95 (target <= 100)
+OK   longest UI stall: 14.4 ms (target <= 50)
+0 item(s) missed
+--- select and remove 1000 folders soon after startup
+     no copies, 300 ms after startup, 13 read: select stall 4.0 ms, removed in 12.3 ms, stall 1.2 ms
+     no copies, 3000 ms after startup, 184 read: select stall 4.9 ms, removed in 12.9 ms, stall 2.0 ms
+     no copies, 8000 ms after startup, 497 read: select stall 3.5 ms, removed in 12.9 ms, stall 12.7 ms
+     many left, 3000 ms after startup, 184 read: select stall 3.2 ms, removed in 14.6 ms, stall 2.3 ms
+     copies, 8000 ms after startup, 499 read: select stall 3.3 ms, removed in 14.0 ms, stall 1.1 ms
+     copies, 300 ms after startup, 584 read: select stall 3.4 ms, removed in 14.1 ms, stall 2.4 ms
+     copies, 3000 ms after startup, 584 read: select stall 3.1 ms, removed in 37.4 ms, stall 27.4 ms
+OK   longest UI stall while selecting many folders: 4.9 ms (target <= 50)
+OK   longest UI stall while removing many folders: 27.4 ms (target <= 50)
+0 item(s) missed
+--- cleanup of 50,000 copies
+OK   longest UI stall: 0.5 ms (target <= 50)
+OK   cleanup starts
+     49957 copies found, 1.2 s
+OK   close during cleanup: 43.4 ms (target <= 1000)
+OK   cleanup stops halfway
+OK   longest UI stall: 2.0 ms (target <= 50)
+OK   cleanup ends
+     44155 copies found, 9.2 s
+OK   close: 34.7 ms (target <= 1000)
+OK   nothing is left
+0 item(s) missed
+--- clearing 50,000 copies
+OK   copies are found
+OK   folder opens
+     copies: 48708 to 35272 while flipping
+OK   longest UI stall: 1.4 ms (target <= 50)
+OK   cancel clearing (max of 5): 16.2 ms (target <= 1000)
+OK   flipping while clearing
+     key to image while clearing: n=60 median 1.6 p95 2.2 max 2.4 ms
+OK   key to image while clearing: 2.2 ms p95 (target <= 100)
+OK   close during clearing: 129.3 ms (target <= 1000)
+OK   the rest is usable after restart
+OK   clearing ends
+     30167 copies cleared in 5.7 s (5301 per second)
+OK   nothing is left
+0 item(s) missed
+--- moving 50,000 copies
+OK   copies are found
+OK   longest UI stall: 0.6 ms (target <= 50)
+OK   clearing starts
+     1.7 s
+OK   close during clearing: 33.8 ms (target <= 1000)
+OK   clearing stops halfway
+OK   longest UI stall: 1.2 ms (target <= 50)
+OK   clearing continues after restart and ends
+     9.7 s
+OK   close: 34.3 ms (target <= 1000)
+0 item(s) missed
+--- 1000 folders
+     open 1000 folders: first image 15 ms, all listed 478 ms, preloaded 674 ms (13 MB)
+OK   longest UI stall while opening: 3.3 ms (target <= 50)
+     move to the next folder: n=80 median 31.2 p95 31.7 max 31.9 ms
+OK   move to the next folder: 31.7 ms p95 (target <= 100)
+     open the list, first paint: n=31 median 12.2 p95 15.9 max 16.2 ms
+OK   open the list, first paint: 15.9 ms p95 (target <= 300)
+     open the list, all pictures: n=31 median 12.3 p95 16.2 max 24.5 ms
+OK   open the list, all pictures: 16.2 ms p95 (target <= 300)
+     select or scroll in the list: n=90 median 2.3 p95 6.8 max 7.4 ms
+OK   select or scroll in the list: 6.8 ms p95 (target <= 100)
+     reorder: n=30 median 3.8 p95 7.1 max 7.5 ms
+OK   reorder: 7.1 ms p95 (target <= 300)
+     reorder a group: n=30 median 6.2 p95 6.7 max 6.8 ms
+OK   reorder a group: 6.7 ms p95 (target <= 300)
+     open the context menu: n=30 median 2.8 p95 4.3 max 4.7 ms
+OK   open the context menu: 4.3 ms p95 (target <= 100)
+     open a folder from the list: n=30 median 11.9 p95 16.8 max 21.8 ms
+OK   open a folder from the list: 16.8 ms p95 (target <= 300)
+OK   longest UI stall: 28.5 ms (target <= 50)
+OK   peak memory without preloading: 24.6 MB (target <= 300)
+     round 20: other private 24.3 MB, gdi 60, user 57, handles 312
+     round 40: other private 24.3 MB, gdi 60, user 57, handles 312
+     round 60: other private 24.3 MB, gdi 60, user 57, handles 312
+     round 80: other private 24.3 MB, gdi 60, user 57, handles 312
+     round 100: other private 24.3 MB, gdi 60, user 57, handles 312
+OK   other private bytes growth over 70 rounds: 0.0 MB (target <= 5)
+OK   GDI growth: 0.0 objects (target <= 0)
+OK   USER growth: 0.0 objects (target <= 0)
+OK   handle growth: 0.0 handles (target <= 3)
+OK   remove all folders but one: 7.7 ms (target <= 300)
+0 item(s) missed
+--- 1000 folders, 10,000 records: sort, rate, filter
+     1000 folders, 10000 records
+OK   the order is correct
+OK   the filter shows the rated folders
+OK   the filter shows the folders not viewed lately
+OK   the filter dialog works
+     rate all folders, first paint: n=30 median 1.5 p95 2.0 max 2.4 ms
+OK   rate all folders, first paint: 2.0 ms p95 (target <= 100)
+     filter, first paint: n=30 median 29.3 p95 32.4 max 32.6 ms
+OK   filter, first paint: 32.4 ms p95 (target <= 300)
+     filter, all pictures: n=30 median 32.3 p95 36.9 max 38.9 ms
+OK   filter, all pictures: 36.9 ms p95 (target <= 300)
+     filter by last viewed, first paint: n=30 median 28.9 p95 30.8 max 38.8 ms
+OK   filter by last viewed, first paint: 30.8 ms p95 (target <= 300)
+     filter by last viewed, all pictures: n=30 median 28.9 p95 30.8 max 38.8 ms
+OK   filter by last viewed, all pictures: 30.8 ms p95 (target <= 300)
+     open the filter dialog: n=30 median 35.1 p95 48.8 max 48.9 ms
+OK   open the filter dialog: 48.8 ms p95 (target <= 100)
+     change a condition in the dialog: n=30 median 12.7 p95 15.4 max 15.7 ms
+OK   change a condition in the dialog: 15.4 ms p95 (target <= 100)
+     sort, first paint: n=33 median 0.5 p95 0.8 max 0.9 ms
+OK   sort, first paint: 0.8 ms p95 (target <= 300)
+     sort, all pictures: n=33 median 7.6 p95 12.5 max 12.6 ms
+OK   sort, all pictures: 12.5 ms p95 (target <= 300)
+     open the sorted list, first paint: n=30 median 11.3 p95 13.4 max 13.4 ms
+OK   open the sorted list, first paint: 13.4 ms p95 (target <= 300)
+     open the sorted list, all pictures: n=30 median 11.3 p95 13.4 max 13.4 ms
+OK   open the sorted list, all pictures: 13.4 ms p95 (target <= 300)
+OK   longest UI stall: 36.6 ms (target <= 50)
+OK   peak memory without preloading: 39.7 MB (target <= 300)
+0 item(s) missed
+--- 1000 folders: reload, unresponsive location
+     reload 1000 folders: n=10 median 110 p95 112 max 112 ms
+OK   no folder failed
+OK   longest UI stall while reloading: 5.0 ms (target <= 50)
+     announce the folders already listed: n=30 median 11.3 p95 12.6 max 14.2 ms
+OK   announce the folders already listed: 12.6 ms p95 (target <= 100)
+     close the notice: n=30 median 19.7 p95 20.6 max 21.3 ms
+OK   close the notice: 20.6 ms p95 (target <= 100)
+OK   longest UI stall while adding listed folders: 24.6 ms (target <= 50)
+     the location stops responding
+     unresponsive: move to the next folder: n=30 median 24.4 p95 26.6 max 28.3 ms
+OK   unresponsive: move to the next folder: 26.6 ms p95 (target <= 100)
+     unresponsive: flip, first paint: n=60 median 30.1 p95 88.1 max 96.9 ms
+OK   unresponsive: flip, first paint: 88.1 ms p95 (target <= 100)
+     unresponsive: open the list: n=30 median 10.8 p95 11.7 max 12.2 ms
+OK   unresponsive: open the list: 11.7 ms p95 (target <= 300)
+     unresponsive: select in the list: n=30 median 0.4 p95 1.3 max 3.2 ms
+OK   unresponsive: select in the list: 1.3 ms p95 (target <= 100)
+     unresponsive: cancel reloading: n=30 median 20.9 p95 22.2 max 23.1 ms
+OK   unresponsive: cancel reloading: 22.2 ms p95 (target <= 1000)
+OK   unresponsive: longest UI stall: 24.2 ms (target <= 50)
+OK   peak memory without preloading: 34.7 MB (target <= 300)
+     unresponsive: cancel loading a page: n=30 median 12.0 p95 13.4 max 13.7 ms
+OK   unresponsive: cancel loading a page: 13.4 ms p95 (target <= 1000)
+OK   unresponsive: close: 826.1 ms (target <= 1000)
+0 item(s) missed
+--- process limited to 300 MB
+     process limit 300 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 3.7 ms (target <= 50)
+     preload limit went down to 115 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 450 MB
+     process limit 450 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 3.3 ms (target <= 50)
+     preload limit went down to 205 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- process limited to 600 MB
+     process limit 600 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 3.0 ms (target <= 50)
+     preload limit went down to 364 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- PDF of 1000 pages and 500 MB
+     open 1: 123.9 ms
+     open 2: 105.5 ms
+     open 3: 113.8 ms
+     1000 pages, preloaded 2047 MB
+     open to first page: n=30 median 96.4 p95 125.1 max 125.3 ms
+OK   open to first page: 125.1 ms p95 (target <= 300)
+     jump to an undrawn page, first paint: n=33 median 57.7 p95 66.1 max 66.2 ms
+OK   jump to an undrawn page, first paint: 66.1 ms p95 (target <= 100)
+     jump to image: median 65.4 p95 91.7 ms
+     turn to a preloaded page: n=60 median 31.2 p95 31.6 max 47.3 ms
+OK   turn to a preloaded page: 31.6 ms p95 (target <= 100)
+OK   longest UI stall: 28.9 ms (target <= 50)
+OK   peak memory without preloading: 168.8 MB (target <= 300)
+     process limit 450 MB
+OK   limit is applied
+OK   opens
+OK   keeps moving
+OK   keeps moving
+OK   keeps moving
+OK   current page is shown
+OK   longest UI stall: 21.0 ms (target <= 50)
+     preload limit went down to 153 of 2048 MB
+OK   the limit was reached
+OK   limit is removed
+OK   preload limit is restored
+OK   full quality is shown again
+0 item(s) missed
+--- PDF of 1000 pages and 500 MB, copied locally
+     open 1: 290.7 ms
+OK   PDF is copied
+     open 2: 103.8 ms
+OK   PDF is copied
+     open 3: 104.3 ms
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+OK   PDF is copied
+     1000 pages, preloaded 29 MB
+     open to first page: n=30 median 108.9 p95 128.3 max 136.0 ms
+OK   open to first page: 128.3 ms p95 (target <= 300)
+     jump to an undrawn page, first paint: n=33 median 62.4 p95 65.4 max 65.9 ms
+OK   jump to an undrawn page, first paint: 65.4 ms p95 (target <= 100)
+     jump to image: median 67.6 p95 89.9 ms
+     turn to a preloaded page: n=60 median 2.0 p95 28.9 max 31.4 ms
+OK   turn to a preloaded page: 28.9 ms p95 (target <= 100)
+OK   longest UI stall: 31.1 ms (target <= 50)
+OK   peak memory without preloading: 154.5 MB (target <= 300)
+0 item(s) missed
+--- huge images
+--- huge images (12000x9000)
+OK   JPEG is shown
+     JPEG: 39 ms
+OK   PNG is shown
+     PNG: 64 ms
+OK   longest UI stall: 2.4 ms (target <= 50)
+0 item(s) missed
+steps with missed items: 0
