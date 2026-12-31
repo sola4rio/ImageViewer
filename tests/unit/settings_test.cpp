@@ -41,6 +41,30 @@ TEST(AmountsOutsideRangeAreRejected)
     for (const char* text : {"0", "501", "", " ", "-1", "+1", "1.5", "1 0", "１", "99999999999999999999999"}) CHECK(!ParseAmount(text, kCopyGbRange));
 }
 
+TEST(ShrinkSizeIsRestored)
+{
+    Settings settings;
+    CHECK(ParseSettings(FormatSettings(settings)).settings.shrinkSize == Size{}); // まだ選んでいない
+    settings.shrinkSize = {2560, 1440};
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings); // オフでも、前に選んだ大きさを残す
+    settings.shrink = true;
+    CHECK(ParseSettings(FormatSettings(settings)).settings == settings);
+    const ParsedSettings old = ParseSettings("ImageViewer-settings 1\nshrink\t1\nend\n");
+    CHECK(old.settings.shrink && ShrinkArea(old.settings) == Size(1920, 1080)); // 大きさを選べなかった版の設定
+    CHECK((ParseSettings("ImageViewer-settings 1\nshrink-size\t1\t99999\nend\n").settings.shrinkSize == Size{320, 16384}));
+    for (const char* bad : {"", "1920", "1920\t", "1920\tx", "1920\t1080\t1"})
+        CHECK(ParseSettings("ImageViewer-settings 1\nshrink-size\t" + std::string(bad) + "\nend\n").status == StateStatus::Damaged);
+}
+
+TEST(ShrinkChoicesStartWithMonitors)
+{
+    using Choices = std::vector<ShrinkChoice>;
+    CHECK(ShrinkChoices({}) == (Choices{{{1920, 1080}, false}, {{2560, 1440}, false}, {{3840, 2160}, false}}));
+    // 大きい順。同じ大きさは1つにまとめる
+    CHECK(ShrinkChoices({{1920, 1080}, {3840, 2160}, {1920, 1080}, {1200, 1920}}) ==
+          (Choices{{{3840, 2160}, true}, {{1200, 1920}, true}, {{1920, 1080}, true}, {{2560, 1440}, false}}));
+}
+
 TEST(SlidersCoverWholeRange)
 {
     const SliderScale capacity{kCopyGbRange, 10}, days{kCopyDaysRange, 1}, memory{{512, 8086}, 256};

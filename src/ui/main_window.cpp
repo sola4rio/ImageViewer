@@ -114,7 +114,7 @@ struct MainWindow::SignInBox {
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), now_(options.now), monitorSizes_(options.monitorSizes), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -434,6 +434,7 @@ void MainWindow::OpenSettings()
     SettingsContext context{settings_, MemoryMbRange(GetMemoryStatus().installed), defaultMemory_ >> 20,
         [this] { return PreloadUsage{preloader_ ? preloader_->UsedBytes() : 0, budget_.Limit()}; }, defaultCopyFolder_, {}};
     for (size_t i = 0; i < library_.Count(); ++i) context.opened.push_back(library_.At(i).key);
+    context.monitors = monitorSizes_();
     if (copies_) {
         context.copiesUsed = [this] { return copies_ ? copies_->Used() : CopyStore::Storage{}; }; // 画面を出している間に終了すると、なくなる
         context.clearCopies = [this] { if (copies_) copies_->Clear(); };
@@ -472,7 +473,7 @@ void MainWindow::UseSettings()
     const Range range = MemoryMbRange(GetMemoryStatus().installed);
     budget_.SetLimit(settings_.memoryMb ? std::clamp(settings_.memoryMb, range.min, range.max) << 20 : defaultMemory_);
     if (!copies_) return;
-    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}};
+    CopyStore::Settings copies{CopyFolder(), settings_.copy, settings_.copyGb << 30, std::chrono::hours(24 * settings_.copyDays), settings_.shrink, {}, ShrinkArea(settings_)};
     for (const std::string& folder : settings_.oldFolders) copies.oldFolders.push_back(ToWide(folder));
     copies_->Configure(std::move(copies));
 }

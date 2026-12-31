@@ -34,6 +34,7 @@ add_library(iv_platform STATIC
     platform/handles.h
     platform/image_decoder.cpp platform/image_decoder.h
     platform/image_shrinker.cpp platform/image_shrinker.h
+    platform/monitors.cpp platform/monitors.h
     platform/latest_runner.cpp platform/latest_runner.h
     platform/location.cpp platform/location.h
     platform/natural_order.cpp platform/natural_order.h

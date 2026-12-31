@@ -23,6 +23,7 @@ struct SettingsContext {
     std::function<PreloadUsage()> preloadUsed; // 空なら示さない
     std::wstring defaultFolder;  // Settings::copyFolder が空のときの保存先
     std::vector<std::string> opened; // 一覧にあるフォルダー。PathKey の形
+    std::vector<Size> monitors; // 接続中のモニターの画素数
     // 複製の使用量と全削除。OK を待たずに働く。空なら、複製はない
     std::function<CopyStore::Storage()> copiesUsed;
     std::function<void()> clearCopies, cancelClearing;

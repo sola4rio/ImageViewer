@@ -24,6 +24,20 @@ void AppendLine(std::string& out, std::string_view name, std::string_view value)
 
 Range MemoryMbRange(uint64_t installed) { return {kSmallestMemoryMb, std::max(kSmallestMemoryMb, installed / 2 >> 20)}; }
 
+Size ShrinkArea(const Settings& settings) { return settings.shrinkSize.width ? settings.shrinkSize : Size{1920, 1080}; }
+
+std::vector<ShrinkChoice> ShrinkChoices(const std::vector<Size>& monitors)
+{
+    std::vector<ShrinkChoice> choices;
+    const auto add = [&choices](Size size, bool monitor) {
+        if (size.width && size.height && std::ranges::find(choices, size, &ShrinkChoice::size) == choices.end()) choices.push_back({size, monitor});
+    };
+    for (const Size& size : monitors) add(size, true);
+    std::ranges::stable_sort(choices, std::ranges::greater(), [](const ShrinkChoice& choice) { return uint64_t{choice.size.width} * choice.size.height; });
+    for (const Size& size : {Size{1920, 1080}, Size{2560, 1440}, Size{3840, 2160}}) add(size, false);
+    return choices;
+}
+
 size_t SliderScale::Last() const
 {
     if (range.max <= range.min) return 0;
@@ -65,6 +79,7 @@ std::string FormatSettings(const Settings& settings)
     for (const std::string& folder : settings.oldFolders) AppendLine(out, "old-folder", folder);
     AppendLine(out, "order", settings.order == FolderOrder::Newest ? "newest" : settings.order == FolderOrder::Oldest ? "oldest" : "manual");
     AppendLine(out, "history-days", std::to_string(settings.historyDays));
+    if (settings.shrinkSize.width) out += "shrink-size\t" + std::to_string(settings.shrinkSize.width) + '\t' + std::to_string(settings.shrinkSize.height) + '\n';
     out += "end\n";
     return out;
 }
@@ -101,6 +116,12 @@ ParsedSettings ParseSettings(std::string_view text)
         else if (TakePrefix(*line, "copy-gb\t")) settings.copyGb = std::clamp(number(*line), kCopyGbRange.min, kCopyGbRange.max);
         else if (TakePrefix(*line, "copy-days\t")) settings.copyDays = std::clamp(number(*line), kCopyDaysRange.min, kCopyDaysRange.max);
         else if (TakePrefix(*line, "shrink\t")) settings.shrink = number(*line) != 0;
+        else if (TakePrefix(*line, "shrink-size\t")) {
+            const size_t tab = line->find('\t');
+            ok &= tab != std::string_view::npos;
+            const auto side = [&](std::string_view value) { return static_cast<uint32_t>(std::clamp(number(value), kShrinkSideRange.min, kShrinkSideRange.max)); };
+            if (ok) settings.shrinkSize = {side(line->substr(0, tab)), side(line->substr(tab + 1))};
+        }
         else if (TakePrefix(*line, "order\t")) settings.order = *line == "newest" ? FolderOrder::Newest : *line == "oldest" ? FolderOrder::Oldest : FolderOrder::Manual;
         else if (TakePrefix(*line, "history-days\t")) settings.historyDays = std::clamp(number(*line), kHistoryDaysRange.min, kHistoryDaysRange.max);
         else if (TakePrefix(*line, "old-folder\t")) settings.oldFolders.push_back(string(*line));
