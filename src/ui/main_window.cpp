@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <numeric>
+#include <set>
 #include <thread>
 
 namespace iv {
@@ -67,6 +68,8 @@ constexpr UINT_PTR kExportTimer = 16; // 「書き出し中」を出すまでと
 constexpr UINT kExportedMs = 5000;
 constexpr UINT_PTR kDeletionTimer = 17; // 削除の進み具合を示す間隔と、終わった知らせを消すまで
 constexpr UINT kDeletionIntervalMs = 100, kDeletedMs = 5000, kDeletionTroubleMs = 30000; // 消せなかった理由は、長めに出す
+constexpr UINT_PTR kOpeningTimer = 20; // 開いている間、進捗を更新する。1件ごとに描き直すと、多数を開くのが遅くなる
+constexpr UINT_PTR kCompletionTimer = 21; // 終わった知らせを消すまで
 constexpr UINT_PTR kProgressTimer = 19; // PDF を読んでいる間、割合を更新する
 constexpr UINT kProgressMs = 200;
 constexpr UINT_PTR kRatingTimer = 18; // 変えた評価を、画像の上に示しておく間
@@ -245,7 +248,7 @@ std::optional<POINT> CursorOver(HWND window)
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), completedTime_(options.completedTime), troubleTime_(options.troubleTime), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -616,7 +619,11 @@ void MainWindow::OnCommand(int command)
         break;
     case IDC_CANCEL_LOADING:
         if (shownNotice_ == NoticeText::MarksChecking || shownNotice_ == NoticeText::Deleting) CancelDeletion();
-        else if (listMode_ && exportShown_ && !reloadShown_) EndExport(ExportState::None);
+        else if (shownNotice_ == NoticeText::Exporting) EndExport(ExportState::None);
+        else if (shownNotice_ == NoticeText::Opening) {
+            CancelOpening();
+            UpdateNotice();
+        }
         else CancelLoading();
         SetFocus(Content());
         break;
@@ -754,7 +761,13 @@ void MainWindow::OnDrop(WPARAM wParam)
 
 void MainWindow::OpenFolders(std::vector<std::wstring> paths)
 {
+    std::set<std::string> given; // 2度渡したものは、1件と数える
+    std::vector<std::wstring> repeated;
+    repeated.swap(paths);
+    for (std::wstring& path : repeated)
+        if (given.insert(PathKey(ToUtf8(path))).second) paths.push_back(std::move(path));
     if (paths.empty()) return;
+    ClearCompletion();
     RememberPosition();
     EndView();
     current_ = 0;
@@ -767,9 +780,11 @@ void MainWindow::OpenFolders(std::vector<std::wstring> paths)
     UpdateBar();
 
     const uint64_t id = ++lastBatch_ | kBatchBit;
-    batches_.push_back({id, {}, {std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end())}});
+    const OpenTally tally(paths.size());
+    batches_.push_back({id, {}, {std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end())}, LoadError::None, {}, {}, tally});
     showing_ = id;
     OpenNext(id);
+    UpdateNotice();
 }
 
 // まとめて開いたフォルダーの、次の1件を読む。1件ずつ読むので、渡した順に並ぶ。
@@ -783,12 +798,14 @@ void MainWindow::OpenNext(uint64_t batch)
         if (const std::optional<size_t> existing = library_.Find(ToUtf8(path))) {
             // 失敗していたものを表示するときは、自動で読み直すか、再読み込みのボタンが別に出る
             if (showing_ != batch || library_.At(*existing).error == LoadError::None) it->listed.push_back(library_.At(*existing).id);
+            it->tally.Finish(OpenTally::Result::Listed);
             if (showing_ == batch) ShowFolder(*existing);
             continue;
         }
         if (const PageList copied = copies_ ? copies_->Listing(ToUtf8(path)) : nullptr; copied && !copied->empty()) { // 前に複製したフォルダー。先に表示し、裏で確かめる
             const size_t index = AddFolder(ToUtf8(path));
             it->added.push_back(library_.At(index).id);
+            it->tally.Finish(OpenTally::Result::Added);
             ShowCopy(index);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
             if (showing_ == batch) ShowFolder(index, false);
@@ -803,14 +820,75 @@ void MainWindow::OpenNext(uint64_t batch)
         } catch (const std::exception& e) { // メモリかスレッドが足りない
             LogFailure(e.what(), 0);
             it->error = LoadError::OutOfMemory;
+            it->tally.Finish(OpenTally::Result::Failed);
         }
     }
     const LoadError error = it->error;
     AnnounceListed(*it);
+    if (it->tally.Several()) {
+        opened_.loaded += it->tally.Added();
+        opened_.failed += it->tally.Failed();
+    }
     batches_.erase(it);
+    FinishOpening();
     if (showing_ != batch) return;
     showing_ = 0;
     state_.FinishOpen(openRequest_, error, nullptr);
+    ShowState();
+}
+
+// 開いている途中の、複数のフォルダーの進み具合。なければ total は 0
+OpenTally::Progress MainWindow::Opening() const
+{
+    OpenTally::Progress sum;
+    for (const Batch& batch : batches_) {
+        if (!batch.tally.Several()) continue;
+        sum.done += batch.tally.Shown().done;
+        sum.total += batch.tally.Shown().total;
+    }
+    return sum;
+}
+
+// まとめて開いたものが、すべて終わっていれば知らせる
+void MainWindow::FinishOpening()
+{
+    if (std::ranges::any_of(batches_, [](const Batch& batch) { return batch.tally.Several(); })) return;
+    const Completion opened = std::exchange(opened_, {});
+    if (opened.loaded + opened.failed > 0) Complete(opened.loaded, opened.failed, false);
+}
+
+void MainWindow::Complete(size_t loaded, size_t failed, bool reloaded)
+{
+    ClearCompletion();
+    const std::chrono::milliseconds time = failed > 0 ? troubleTime_ : completedTime_;
+    if (time.count() > 0 && SetTimer(hwnd_, kCompletionTimer, static_cast<UINT>(time.count()), nullptr) != 0) completion_ = {loaded, failed, reloaded};
+}
+
+void MainWindow::ClearCompletion()
+{
+    if (completion_) KillTimer(hwnd_, kCompletionTimer);
+    completion_.reset();
+}
+
+std::wstring MainWindow::CompletionText() const
+{
+    const std::wstring loaded = std::to_wstring(completion_->loaded), failed = std::to_wstring(completion_->failed);
+    if (completion_->failed == 0) return FormatText(completion_->reloaded ? IDS_RELOADED : IDS_OPENED, {loaded});
+    if (completion_->loaded == 0) return FormatText(IDS_NONE_LOADED, {failed});
+    return FormatText(completion_->reloaded ? IDS_RELOADED_PARTLY : IDS_OPENED_PARTLY, {loaded, failed});
+}
+
+// 複数のフォルダーを開くのをやめる。読み終えた分は一覧に残す。
+void MainWindow::CancelOpening()
+{
+    opened_ = {};
+    for (Batch& batch : batches_) {
+        loader_->CancelFolder(batch.id);
+        AnnounceListed(batch);
+    }
+    batches_.clear();
+    if (std::exchange(showing_, 0) == 0) return;
+    state_.FinishOpen(openRequest_, LoadError::Cancelled, nullptr);
     ShowState();
 }
 
@@ -890,14 +968,18 @@ void MainWindow::OnOpened(LoadedFolder& folder)
     const auto batch = std::ranges::find(batches_, folder.id, &Batch::id);
     if (batch == batches_.end()) return;
     const LoadError error = folder.error;
+    const bool hasPages = folder.pages != nullptr;
     LogFolder("opened", folder);
     RememberListing(folder);
     if (error != LoadError::None && batch->error == LoadError::None) batch->error = error;
     // 接続できないなど、後で開ける見込みがあれば、エラーのまま一覧に残す。
     const bool keep = error != LoadError::None && error != LoadError::NoImages && error != LoadError::NotFolder && error != LoadError::OutOfMemory;
+    OpenTally::Result result = OpenTally::Result::Failed;
     if (folder.pages || keep) {
         const size_t count = library_.Count(), index = AddFolder(ToUtf8(folder.path));
         (library_.Count() != count ? batch->added : batch->listed).push_back(library_.At(index).id);
+        if (library_.Count() == count) result = OpenTally::Result::Listed;
+        else if (error == LoadError::None) result = OpenTally::Result::Added;
         if (library_.Count() != count) {
             SetFolderPages(index, error, std::move(folder.pages), folder.readConcurrency);
             if (listMode_) RefreshTiles(tiles_->Selected(), true);
@@ -909,6 +991,9 @@ void MainWindow::OnOpened(LoadedFolder& folder)
         }
         SaveState();
     }
+    if (!folder.last) batch->tally.Subfolder(result, folder.remaining, folder.unread);
+    else if (error == LoadError::None && !hasPages) batch->tally.FinishParent(folder.unread);
+    else batch->tally.Finish(result);
     if (folder.last) OpenNext(folder.id);
 }
 
@@ -1098,6 +1183,7 @@ void MainWindow::OnChecked(LoadedFolder& folder)
         loader_->CancelFolder(id);
         givenUp_.emplace_back(id, folder.error);
     }
+    if (const auto finished = reloads_.TakeFinished()) Complete(finished->total - finished->failed, finished->failed, true);
     if (folder.error == LoadError::None) retries_.Succeeded(described);
     else retries_.Failed(described, folder.error, std::chrono::steady_clock::now());
     if (!retryTimer_ && retries_.Pending()) retryTimer_ = SetTimer(hwnd_, kRetryTimer, kRetryIntervalMs, nullptr) != 0;
@@ -1237,6 +1323,7 @@ void MainWindow::ReloadFolders(const std::vector<size_t>& indices, bool urgent)
     ids.reserve(indices.size());
     for (const size_t i : indices) ids.push_back(library_.At(i).id);
     ForgetListed(std::move(ids));
+    ClearCompletion();
     for (const size_t i : indices) {
         ReloadFolder folder = Describe(i);
         retries_.Reset(folder.connection);
@@ -1278,6 +1365,7 @@ void MainWindow::CancelLoading()
         if (batch == batches_.end()) return;
         const std::wstring path = std::move(batch->current);
         batches_.erase(batch);
+        FinishOpening();
         const size_t added = AddFolder(ToUtf8(path));
         if (library_.At(added).status == FolderStatus::Reading) library_.SetError(added, LoadError::Cancelled);
         ShowFolder(added, false);
@@ -1384,6 +1472,13 @@ void MainWindow::UpdateNotice()
     } else if (!reloadShown_ && !noticeTimer_) {
         noticeTimer_ = SetTimer(hwnd_, kNoticeTimer, kNoticeDelayMs, nullptr) != 0;
     }
+    if (Opening().total == 0) {
+        if (openingTimer_) KillTimer(hwnd_, kOpeningTimer);
+        openingTimer_ = false;
+        opening_ = {};
+    } else if (!openingTimer_) {
+        openingTimer_ = SetTimer(hwnd_, kOpeningTimer, kNoticeDelayMs, nullptr) != 0;
+    }
     state.list = listMode_;
     state.screen = state_.CurrentScreen();
     state.pageError = state_.Error();
@@ -1408,6 +1503,8 @@ void MainWindow::UpdateNotice()
     }
     // 全画面では、見るのを妨げないように出さない。閲覧はそのまま続けられる
     if (!beforeFullscreen_) {
+        state.opening = opening_.total > 0;
+        if (completion_) state.completion = completion_->failed > 0 ? CompletionState::Partly : CompletionState::Done;
         const CopyStore::Status status = copies_ ? copies_->State() : CopyStore::Status::Ok;
         state.storage = store_ && store_->Failing()                    ? StorageState::SaveFailed
                         : status == CopyStore::Status::Unavailable ? StorageState::CopyUnavailable
@@ -1428,11 +1525,19 @@ void MainWindow::UpdateNotice()
     if (notice.settings) content.commands.push_back(IDC_SETTINGS);
     if (notice.unfilter) content.commands.push_back(IDC_CLEAR_FILTER);
     if (notice.dismiss) content.commands.insert(content.commands.end(), {IDC_RELOAD_LISTED, IDC_DISMISS});
+    content.done = notice.done;
+    if (notice.text == NoticeText::Opening) {
+        content.text = FormatText(IDS_OPENING, {std::to_wstring(opening_.done), std::to_wstring(opening_.total)});
+        content.progress = static_cast<int>(opening_.done * 1000 / opening_.total);
+    }
+    if (notice.text == NoticeText::Completed) content.text = CompletionText();
     if (notice.text == NoticeText::AlreadyListed) content.text = ListedText();
     if (notice.text == NoticeText::Reloading) content.text = LoadText(IDS_RELOADING);
-    if (notice.text == NoticeText::Progress)
+    if (notice.text == NoticeText::Progress) {
+        content.progress = static_cast<int>(state.progress.done * 1000 / state.progress.total);
         content.text = FormatText(IDS_RELOAD_PROGRESS, {std::to_wstring(state.progress.done), std::to_wstring(state.progress.total),
                                                         std::to_wstring(state.progress.failed)});
+    }
     if (notice.text == NoticeText::Reason) {
         content.text = LoadText(ErrorText(notice.reason, false));
         if (!listMode_) content.text = FormatText(notice.copy ? IDS_COPY_SHOWN : IDS_STALE, {content.text});
@@ -2615,6 +2720,12 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kNoticeTimer);
         noticeTimer_ = false;
         reloadShown_ = true;
+        UpdateNotice();
+    } else if (timer == kOpeningTimer) {
+        opening_ = Opening();
+        UpdateNotice();
+    } else if (timer == kCompletionTimer) {
+        ClearCompletion();
         UpdateNotice();
     } else if (timer == kCheckingTimer) {
         KillTimer(hwnd_, kCheckingTimer);

@@ -16,6 +16,7 @@ add_library(iv_core STATIC
     core/memory_budget.cpp core/memory_budget.h
     core/navigator.cpp core/navigator.h
     core/notice.cpp core/notice.h
+    core/open_tally.cpp core/open_tally.h
     core/page_list.cpp core/page_list.h
     core/preload_plan.cpp core/preload_plan.h
     core/rating.h

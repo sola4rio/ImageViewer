@@ -8,6 +8,7 @@
 #include "test.h"
 #include "ui/main_window.h"
 #include "ui/resource.h"
+#include "ui/theme.h"
 
 #include <dbt.h>
 
@@ -157,10 +158,16 @@ namespace {
 
 // 同じプロセスでウィンドウを動かし、内部の状態を確かめる。
 struct Local {
-    explicit Local(const iv::MainWindow::Options& options = {}) : window(options)
+    // announce でなければ、数秒で消える完了の知らせを出さない。ほかの知らせを調べるテストの邪魔になるため
+    explicit Local(const iv::MainWindow::Options& options = {}, bool announce = false) : window(announce ? options : Quiet(options))
     {
         window.View().SetPaintObserver([this](bool image) { ++(image ? images : texts); });
         ShowWindow(window.Handle(), SW_SHOWNOACTIVATE);
+    }
+    static iv::MainWindow::Options Quiet(iv::MainWindow::Options options)
+    {
+        options.completedTime = options.troubleTime = std::chrono::milliseconds(0);
+        return options;
     }
     bool Until(const std::function<bool()>& condition)
     {
@@ -1179,6 +1186,131 @@ TEST(TileButtonReloads)
     app.Key(VK_F5); // 選択中のフォルダー
     CHECK(app.Until([&] { return app.window.FindThumbnail(0) != nullptr; }));
     CHECK(app.window.Folders().At(1).error == iv::LoadError::NotFound);
+}
+
+namespace {
+
+// 番号が allowed までのフォルダーだけを読めるようにする
+struct Gate {
+    std::shared_ptr<std::atomic<int>> allowed = std::make_shared<std::atomic<int>>(0);
+
+    iv::MainWindow::Options Options() const
+    {
+        iv::MainWindow::Options options;
+        options.completedTime = options.troubleTime = std::chrono::minutes(1);
+        options.readFolder = [allowed = allowed](const std::wstring& path, const std::stop_token& stop) {
+            const int number = _wtoi(iv::FolderName(path).c_str());
+            WaitUntil([&] { return stop.stop_requested() || number <= *allowed; });
+            return iv::ReadFolder(path, stop);
+        };
+        return options;
+    }
+};
+
+COLORREF NoticeColor(iv::MainWindow& window)
+{
+    const iv::UniqueMemoryDc dc(CreateCompatibleDC(nullptr));
+    const HDC screen = GetDC(nullptr);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, 8, 8);
+    ReleaseDC(nullptr, screen);
+    const HGDIOBJ previous = SelectObject(dc.Get(), bitmap);
+    SendMessageW(window.Notices().Handle(), WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc.Get()), 0);
+    const COLORREF color = GetPixel(dc.Get(), 1, 1);
+    SelectObject(dc.Get(), previous);
+    DeleteObject(bitmap);
+    return color;
+}
+
+} // namespace
+
+TEST(OpeningFoldersShowsProgressAndCompletion)
+{
+    const Album album(4);
+    const Gate gate;
+    Local app(gate.Options(), true);
+    iv::MainWindow& window = app.window;
+    *gate.allowed = 2;
+    window.OpenFolders({album.Path(1), album.Path(2), album.Path(3), album.Path(4)});
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(window) == L"フォルダーを読み込み中 2/4"; })); // 最初のフォルダーは、もう見られる
+    CHECK(NoticeButton(window, IDC_CANCEL_LOADING) && window.Notices().Shown().progress == 500 && !window.Notices().Shown().done);
+    const COLORREF normal = NoticeColor(window);
+    app.Key(VK_F11); // 全画面では、画像を隠さない
+    CHECK(app.Until([&] { return !window.Notices().Visible(); }));
+    app.Key(VK_F11);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"フォルダーを読み込み中 2/4"; }));
+    window.ShowList();
+    CHECK(NoticeLine(window) == L"フォルダーを読み込み中 2/4");
+    *gate.allowed = 4;
+    CHECK(app.Until([&] { return NoticeLine(window) == L"4件のフォルダーを読み込みました"; }));
+    CHECK(window.Folders().Count() == 4 && window.Notices().Shown().done && !NoticeButton(window, IDC_CANCEL_LOADING) && window.Notices().Shown().progress < 0);
+    CHECK(NoticeColor(window) == (iv::HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : iv::kDoneBackground) && NoticeColor(window) != normal);
+
+    *gate.allowed = 1; // すべて再読み込みも、同じように知らせる
+    window.ReloadAll();
+    CHECK(app.Until([&] { return NoticeLine(window).starts_with(L"1/4 完了"); }));
+    CHECK(window.Notices().Shown().progress == 250);
+    *gate.allowed = 4;
+    CHECK(app.Until([&] { return NoticeLine(window) == L"4件のフォルダーを再読み込みしました" && window.Notices().Shown().done; }));
+    std::filesystem::rename(album.Path(4), album.Path(9));
+    window.ReloadAll();
+    CHECK(app.Until([&] { return NoticeLine(window) == L"3件を再読み込みしました。1件は読み込めませんでした" && !window.Notices().Shown().done; }));
+}
+
+TEST(OpeningSubfoldersShowsProgress)
+{
+    const Album album(5);
+    const Gate gate;
+    iv::MainWindow::Options options = gate.Options();
+    options.completedTime = std::chrono::milliseconds(500);
+    Local app(options, true);
+    *gate.allowed = 2;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"フォルダーを読み込み中 2/5"; }));
+    *gate.allowed = 5;
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"5件のフォルダーを読み込みました"; }));
+    CHECK(app.Until([&] { return !app.window.Notices().Visible(); })); // しばらくすると消える
+    CHECK_EQ(app.window.Folders().Count(), 5u);
+}
+
+TEST(OpeningCanBeCancelled)
+{
+    const Album album(4);
+    const Gate gate;
+    Local app(gate.Options(), true);
+    iv::MainWindow& window = app.window;
+    const std::vector<std::wstring> paths{album.Path(1), album.Path(2), album.Path(3), album.Path(4)};
+    window.OpenFolders(paths); // 1件も読めないうちに、一覧へ戻って中止する
+    window.ShowList();
+    CHECK(app.Until([&] { return NoticeLine(window) == L"フォルダーを読み込み中 0/4"; }));
+    SendMessageW(NoticeButton(window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(!window.Notices().Visible() && window.Settled() && window.Folders().Count() == 0);
+
+    *gate.allowed = 2;
+    window.OpenFolders(paths);
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(window) == L"フォルダーを読み込み中 2/4"; }));
+    SendMessageW(NoticeButton(window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(!window.Notices().Visible());
+    *gate.allowed = 4;
+    CHECK(app.Until([&] { return window.Settled(); }));
+    CHECK(Names(window) == L"1 2 " && app.Shows("1.jpg") && !window.Notices().Visible()); // 読み終えた分は残る
+}
+
+TEST(UnreadableFoldersAreCountedAfterOpening)
+{
+    const Album album(3);
+    iv::MainWindow::Options options;
+    options.completedTime = options.troubleTime = std::chrono::milliseconds(500);
+    Local app(options, true);
+    iv::MainWindow& window = app.window;
+    window.OpenFolders({album.Path(1), album.Path(2), album.Path(9)});
+    CHECK(app.Until([&] { return NoticeLine(window) == L"2件を読み込みました。1件は読み込めませんでした"; }));
+    CHECK(!window.Notices().Shown().done && window.Folders().Count() == 3);
+    CHECK(app.Until([&] { return !window.Notices().Visible(); }));
+    window.OpenFolders({album.Path(2), album.Path(3), album.Path(1)}); // 登録済みの知らせは、その後に出す
+    CHECK(app.Until([&] { return NoticeLine(window) == L"1件のフォルダーを読み込みました"; }));
+    CHECK(app.Until([&] { return NoticeLine(window) == L"2件のフォルダーは、すでに一覧にあります"; }));
+    window.OpenFolders({album.Path(2), album.Path(3)}); // 読み込んだものがなければ、完了は知らせない
+    CHECK(app.Until([&] { return window.Settled() && NoticeLine(window) == L"2件のフォルダーは、すでに一覧にあります"; }));
 }
 
 TEST(ReloadAllShowsProgressAndStops)

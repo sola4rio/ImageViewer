@@ -96,6 +96,7 @@ std::vector<uint64_t> ReloadQueue::Finish(uint64_t id, LoadError error)
             Settle(other, true);
         }
     }
+    if (progress_.total > 1 && progress_.done == progress_.total) finished_ = progress_;
     Remove(id);
     for (const uint64_t other : given) Remove(other);
     return given;

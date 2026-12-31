@@ -46,6 +46,8 @@ struct LoadedFolder {
     PageList pages;
     int readConcurrency = 1; // この保存場所で同時に読む数
     bool external = false;   // 手元に複製する保存場所
+    size_t remaining = 0;    // まだ調べていないサブフォルダーの数
+    size_t unread = 0;       // これまでに調べて、読めなかったサブフォルダーの数
 };
 
 // フォルダーの一覧と、拡大用の画像を裏で読む。めくるための画像は Preloader が読む。
