@@ -79,6 +79,8 @@ std::string FormatSettings(const Settings& settings)
     for (const std::string& folder : settings.oldFolders) AppendLine(out, "old-folder", folder);
     AppendLine(out, "order", settings.order == FolderOrder::Newest ? "newest" : settings.order == FolderOrder::Oldest ? "oldest" : "manual");
     AppendLine(out, "history-days", std::to_string(settings.historyDays));
+    AppendLine(out, "log-mb", std::to_string(settings.logMb));
+    AppendLine(out, "log-files", std::to_string(settings.logFiles));
     if (settings.shrinkSize.width) out += "shrink-size\t" + std::to_string(settings.shrinkSize.width) + '\t' + std::to_string(settings.shrinkSize.height) + '\n';
     if (!settings.openFolder.empty()) AppendLine(out, "open-folder", settings.openFolder);
     out += "end\n";
@@ -125,6 +127,8 @@ ParsedSettings ParseSettings(std::string_view text)
         }
         else if (TakePrefix(*line, "order\t")) settings.order = *line == "newest" ? FolderOrder::Newest : *line == "oldest" ? FolderOrder::Oldest : FolderOrder::Manual;
         else if (TakePrefix(*line, "history-days\t")) settings.historyDays = std::clamp(number(*line), kHistoryDaysRange.min, kHistoryDaysRange.max);
+        else if (TakePrefix(*line, "log-mb\t")) settings.logMb = std::clamp(number(*line), kLogMbRange.min, kLogMbRange.max);
+        else if (TakePrefix(*line, "log-files\t")) settings.logFiles = std::clamp(number(*line), kLogFilesRange.min, kLogFilesRange.max);
         else if (TakePrefix(*line, "old-folder\t")) settings.oldFolders.push_back(string(*line));
         else if (TakePrefix(*line, "open-folder\t")) settings.openFolder = string(*line);
     }

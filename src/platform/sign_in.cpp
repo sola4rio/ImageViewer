@@ -36,7 +36,7 @@ SignInResult SignIn(HWND owner, const std::wstring& path)
     const DWORD code = WNetAddConnection3W(owner, &resource, nullptr, nullptr, CONNECT_INTERACTIVE | CONNECT_PROMPT | CONNECT_TEMPORARY);
     if (code == NO_ERROR) return SignInResult::Connected;
     if (code == ERROR_CANCELLED) return SignInResult::Cancelled;
-    LogFailure("WNetAddConnection3W", code);
+    LogFailure("WNetAddConnection3W", code, share.c_str());
     return SignInResult::Failed;
 }
 

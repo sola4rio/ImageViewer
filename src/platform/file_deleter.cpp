@@ -63,7 +63,7 @@ enum class Found { Same, Changed, Missing, Failed };
 struct Target {
     Target(const std::wstring& path, const FileMark& mark, DWORD access, LocationKind location)
         // リンクなら、指す先ではなくリンク自体を開く
-        : file(CreateFileW(ExtendedPath(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr))
+        : path(path), file(CreateFileW(ExtendedPath(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr))
     {
         if (file) {
             Compare(mark, location);
@@ -87,11 +87,12 @@ struct Target {
     }
     void Fail(const char* api, DWORD code, LocationKind location)
     {
-        LogFailure(api, code);
+        LogFailure(api, code, path.c_str());
         found = Found::Failed;
         reason = ReasonOf(code, location);
     }
 
+    std::wstring path;
     UniqueHandle file;
     Found found = Found::Failed;
     LoadError reason = LoadError::None;
@@ -163,7 +164,7 @@ Target Recycle(const std::wstring& path, const FileMark& mark, LocationKind loca
     Target target(path, mark, FILE_READ_DATA | FILE_READ_ATTRIBUTES, location);
     if (target.found != Found::Same) return target;
     if (const HRESULT hr = MoveToRecycleBin(path); FAILED(hr)) {
-        LogFailure("IFileOperation", static_cast<DWORD>(hr));
+        LogFailure("IFileOperation", static_cast<DWORD>(hr), path.c_str());
         const LoadError reason = HRESULT_FACILITY(hr) == FACILITY_WIN32 ? ClassifyError(static_cast<DWORD>(HRESULT_CODE(hr)), location) : LoadError::NotRecycled;
         target.found = Found::Failed;
         target.reason = hr == COPYENGINE_E_SHARING_VIOLATION_SRC ? LoadError::InUse

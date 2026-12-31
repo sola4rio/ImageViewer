@@ -8,6 +8,7 @@
 #include "platform/handles.h"
 #include "platform/image_decoder.h"
 #include "platform/image_shrinker.h"
+#include "platform/log.h"
 #include "platform/text_file.h"
 #include "platform/win_error.h"
 
@@ -68,7 +69,7 @@ bool RemoveFile(const std::wstring& path)
     if (DeleteFileW(path.c_str())) return true;
     const DWORD code = GetLastError();
     if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return true;
-    LogFailure("DeleteFileW", code);
+    LogFailure("DeleteFileW", code, path.c_str());
     return false;
 }
 
@@ -244,6 +245,7 @@ struct CopyStore::Shared {
             if (status == next) return;
             status = next;
         }
+        LogEvent(next == Status::Ok ? "copies: resumed" : next == Status::LowSpace ? "copies: stopped, low disk space" : "copies: stopped, folder unavailable");
         room.notify_all();
         notify();
     }

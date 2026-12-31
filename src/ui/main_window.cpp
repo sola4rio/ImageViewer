@@ -1,10 +1,12 @@
 #include "ui/main_window.h"
 
 #include "core/amount_text.h"
+#include "core/log_text.h"
 #include "core/rating_csv.h"
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/handles.h"
+#include "platform/log.h"
 #include "ui/confirm.h"
 #include "ui/resource.h"
 #include "ui/theme.h"
@@ -167,6 +169,13 @@ void InsertSubmenu(const UniqueMenu& menu, UINT position, UniqueMenu child, UINT
 }
 
 // ワーカースレッドから、結果があることだけを知らせる。
+// フォルダーを読んだ結果を、ログに残す。
+void LogFolder(const char* action, const LoadedFolder& folder)
+{
+    const std::string result = folder.error != LoadError::None ? ErrorName(folder.error) : folder.pages ? std::to_string(folder.pages->size()) + " images" : "no images of its own";
+    LogEvent(std::string("folder ") + action + ": " + result + " " + ToUtf8(folder.path));
+}
+
 std::function<void()> Notifier(HWND window, UINT message)
 {
     return [=] {
@@ -423,6 +432,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case WM_ERASEBKGND: return 1; // 子ウィンドウが全体を覆う
     case WM_ENDSESSION: // Windows の終了。この後すぐに止められるので、ここで書き終える
         if (wParam) {
+            LogEvent("the session is ending");
             RememberPosition();
             SaveState();
             store_.reset();
@@ -673,6 +683,7 @@ void MainWindow::OpenSettings()
     std::erase_if(old, [&key](const std::string& folder) { return PathKey(folder) == key; });
     if (copies_ && PathKey(ToUtf8(before)) != key) old.push_back(ToUtf8(before));
     settings_.oldFolders = std::move(old);
+    LogEvent("settings changed: " + OneLine(FormatSettings(settings_)));
     if (store_) store_->SaveSettings(settings_);
     ExpireHistory(); // 保存日数を短くしたとき
     UseSettings();
@@ -796,6 +807,7 @@ void MainWindow::OnOpened(LoadedFolder& folder)
     const auto batch = std::ranges::find(batches_, folder.id, &Batch::id);
     if (batch == batches_.end()) return;
     const LoadError error = folder.error;
+    LogFolder("opened", folder);
     RememberListing(folder);
     if (error != LoadError::None && batch->error == LoadError::None) batch->error = error;
     // 接続できないなど、後で開ける見込みがあれば、エラーのまま一覧に残す。
@@ -814,6 +826,14 @@ void MainWindow::OnOpened(LoadedFolder& folder)
         SaveState();
     }
     if (folder.last) OpenNext(folder.id);
+}
+
+void MainWindow::LogPage(size_t index, size_t page) const
+{
+    const FolderEntry& entry = library_.At(index);
+    const LoadError error = preloader_->Error({entry.id, page});
+    if (error != LoadError::None && entry.pages && page < entry.pages->size())
+        LogEvent(std::string("image: ") + ErrorName(error) + " " + entry.path + "\\" + (*entry.pages)[page].name);
 }
 
 // 保存場所で確かめた一覧を、複製の記録に伝える。preloader_ に渡す前に呼ぶ。
@@ -973,6 +993,7 @@ void MainWindow::StartChecks()
 void MainWindow::OnChecked(LoadedFolder& folder)
 {
     if (!reloads_.Active(folder.id)) return; // 中止した後に届いた
+    LogFolder("checked", folder);
     const std::optional<size_t> index = library_.IndexOf(folder.id);
     if (!index) {
         reloads_.Cancel(folder.id);
@@ -1218,6 +1239,7 @@ void MainWindow::OnSignedIn()
         result.swap(signInBox_->result);
     }
     if (!result) return;
+    LogEvent(*result == SignInResult::Connected ? "sign-in: connected" : *result == SignInResult::Cancelled ? "sign-in: cancelled" : "sign-in: failed");
     const std::string connection = std::exchange(signingIn_, {});
     // 取り消したか失敗したときは試さない。繰り返すと、アカウントがロックされることがある。
     for (size_t i = 0; *result == SignInResult::Connected && i < library_.Count(); ++i) {
@@ -2169,6 +2191,7 @@ void MainWindow::SetOrder(FolderOrder order)
     orderLocked_ = false;
     if (order != settings_.order) {
         settings_.order = order;
+        LogEvent("settings changed: " + OneLine(FormatSettings(settings_)));
         if (store_) store_->SaveSettings(settings_);
         RearrangeTiles();
     }
@@ -2264,6 +2287,7 @@ void MainWindow::OnStateLoaded()
 {
     if (std::optional<Settings> settings = store_ ? store_->TakeSettings() : std::nullopt) {
         settings_ = std::move(*settings);
+        LogEvent("settings: " + OneLine(FormatSettings(settings_)));
         UseSettings();
     }
     const std::optional<SavedState> saved = store_ ? store_->TakeLoaded() : std::nullopt;
@@ -2331,6 +2355,7 @@ void MainWindow::OnPreloaded()
         }
         if (event.key.folder != id) index = library_.IndexOf(id = event.key.folder);
         if (!index) continue;
+        if (event.kind == Preloader::Event::Kind::Failed) LogPage(*index, event.key.page);
         if (event.kind == Preloader::Event::Kind::Measured) {
             library_.SetSource(*index, event.key.page, event.size);
             ReplanSoon();

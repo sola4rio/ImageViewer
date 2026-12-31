@@ -142,6 +142,7 @@ private:
     void OnCopies();
     void ShowCopy(size_t index);
     void RememberListing(const LoadedFolder& folder);
+    void LogPage(size_t index, size_t page) const; // 読み込みに失敗したページを、ログに残す
     bool ConfirmExit();
     std::wstring CopyFolder() const;
     void UseSettings();

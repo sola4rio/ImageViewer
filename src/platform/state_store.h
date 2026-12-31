@@ -48,5 +48,7 @@ private:
 
 // 設定などを保存する場所。%LOCALAPPDATA%\ImageViewer。取得できなければ空
 std::wstring DefaultStateFolder();
+// 保存した設定だけを読む。StateStore の準備を待てない、調査用ログのためのもの
+Settings ReadSettings(const std::wstring& folder);
 
 } // namespace iv
