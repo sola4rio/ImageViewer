@@ -1388,12 +1388,16 @@ void DeleteImages(int count)
     wait("first image", [&] { return session.ImageShown().has_value() && window.Settled(); });
     const StallWatch stall(window.Handle());
     std::vector<double> mark;
-    for (int i = 0; i < 34; ++i) { // 偶数回なので、元に戻る
+    for (int i = 0; i < 34; ++i) { // 1枚目の印を、交互に外して付ける。偶数回なので、元に戻る
         session.Reset();
         const auto begin = Clock::now();
         session.Key(VK_DELETE);
         wait("mark drawn", [&] { return session.ImageShown().has_value(); });
         if (i >= 4) mark.push_back(Ms(*session.ImageShown() - begin));
+        if (window.State().Position().Index() == 0) continue;
+        session.Reset(); // 付けると次の画像へ進むので、戻る
+        session.Key(VK_LEFT);
+        wait("back", [&] { return session.ImageShown().has_value() && window.Settled(); });
     }
     JudgeTimes("mark an image", mark, 100);
     Expect("marks are kept", window.Records().Marks(key).size() == marked);
