@@ -4333,6 +4333,43 @@ TEST(PdfPageFillsScreenAndZoomsSharply)
     CHECK(view.Mark().empty());
 }
 
+TEST(PdfIsShownFromCopyWhileDisconnected)
+{
+    const TempFolder folder, data;
+    folder.Write(L"1.pdf", MakePdf({5, false, 300000}));
+    const auto connected = std::make_shared<std::atomic<bool>>(true);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    options.copies.freeSpace = [](const std::wstring&) { return std::optional<uint64_t>(100ull << 30); };
+    options.readFolder = [connected](const std::wstring& path, const std::stop_token& stop) {
+        if (!*connected) throw iv::LoadFailure(iv::LoadError::Unreachable, "test");
+        auto pages = iv::ReadFolder(path, stop);
+        for (iv::PageInfo& page : pages) page.direct = false, page.notDownloaded = true; // 内蔵ドライブでも、複製の対象にする
+        return pages;
+    };
+    {
+        Local app(options);
+        app.window.OpenFolder(folder.Path().wstring());
+        CHECK(app.Until([&] { return app.Shows("1.pdf") && app.window.Settled(); }));
+        app.Key(VK_RIGHT);
+        CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Copies()->Count() == 1; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 見ていた位置を保存する
+    }
+    *connected = false;
+    std::filesystem::remove(folder.Path() / L"1.pdf");
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 1 && app.window.Folders().At(0).fromCopy; }));
+    app.Key(VK_RETURN);
+    const auto shows = [&](size_t page) { return app.window.State().Position().Index() == page && app.Shows("1.pdf"); };
+    CHECK(app.Until([&] { return shows(1); })); // 前に見ていたページ
+    app.Key(VK_END);
+    CHECK(app.Until([&] { return shows(4); }));
+    app.window.View().ZoomBy(10);
+    CHECK(app.Until([&] { return app.window.View().ZoomState().Percent() == 400 && !app.window.View().WantedDetail(); }));
+    CHECK(app.Until([&] { return NoticeLine(app.window).ends_with(L"(複製を表示中)"); }));
+}
+
 TEST(LargePdfShowsReadProgress)
 {
     const TempFolder folder;

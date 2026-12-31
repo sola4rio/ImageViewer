@@ -47,6 +47,9 @@ public:
         // 手元の複製。CopyStore がつなぐ。使わないときは空
         std::function<FindCopyFunction(const std::wstring& folder)> copies; // 複製しないフォルダーなら空を返す
         std::function<Copy(const std::wstring& folder, const PageInfo&, const std::stop_token&)> readCopy;
+        std::function<PdfSource(const std::wstring& folder, const PageInfo&)> openCopy; // PDF の複製を、直接開く
+        // PDF を保存場所から少しずつ読み、複製に書いてから開く。複製できなければ空を返し、readPdf で読む。保存場所から読めなければ例外を投げる
+        std::function<std::optional<PdfSource>(const std::wstring& folder, const PageInfo&, const std::stop_token&, std::atomic<uint64_t>& done)> copyPdf;
         std::function<void(const std::wstring& folder, const PageInfo&)> badCopy; // 読めないか、開けない
         std::function<void(const std::wstring& folder, const PageInfo&, std::shared_ptr<const FileBytes>)> loaded; // 保存場所から読んだ
     };

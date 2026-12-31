@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <unordered_map>
 
 namespace iv {
 
@@ -60,13 +61,21 @@ void ForEachEntry(const std::wstring& path, const std::stop_token& stop, Visit&&
 }
 
 // PDF を開いて、ページ数を調べる。開けないものは、理由を1ページ分のエラーとして残す。保存場所そのものが使えなければ、全体の失敗とする。
-void CountPages(const std::wstring& folder, std::vector<FileEntry>& files, const std::stop_token& stop)
+// known にあり、大きさと更新日時が同じなら、開かずにそのページ数を使う。
+void CountPages(const std::wstring& folder, std::vector<FileEntry>& files, std::span<const PageInfo> known, const std::stop_token& stop)
 {
+    std::unordered_map<std::string_view, const PageInfo*> counted;
+    for (const PageInfo& page : known)
+        if (page.pdfPage == 1 && page.pdfPages > 0 && page.error == LoadError::None) counted.emplace(page.name, &page);
     std::optional<bool> external; // PDF がなければ調べない
     for (FileEntry& file : files) {
         if (!IsPdf(file.name)) continue;
         if (!external) external = IsExternalLocation(folder);
         file.direct = !*external && !file.notDownloaded;
+        if (const auto it = counted.find(file.name); it != counted.end() && it->second->bytes == file.bytes && it->second->modified == file.modified) {
+            file.pdfPages = it->second->pdfPages;
+            continue;
+        }
         try {
             file.pdfPages = CountPdfPages(JoinPath(folder, ToWide(file.name)), stop);
         } catch (const LoadFailure& e) {
@@ -78,7 +87,9 @@ void CountPages(const std::wstring& folder, std::vector<FileEntry>& files, const
 
 } // namespace
 
-std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop)
+std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop) { return ReadFolderAgain(path, {}, stop); }
+
+std::vector<PageInfo> ReadFolderAgain(const std::wstring& path, std::span<const PageInfo> known, const std::stop_token& stop)
 {
     std::vector<FileEntry> files;
     ForEachEntry(path, stop, [&files](const WIN32_FIND_DATAW& data) {
@@ -91,7 +102,7 @@ std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token
                          uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime,
                          (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(data.dwReserved0)});
     });
-    CountPages(path, files, stop);
+    CountPages(path, files, known, stop);
     return BuildPageList(std::move(files), CompareNatural);
 }
 

@@ -41,6 +41,7 @@ $pdf = Join-Path $Root 'testdata\pdf'
 Invoke-Step 'PDF, local, 1920x1080: open, turn, jump' $perf @('pdf', $pdf, 1920, 1080)
 Invoke-Step 'PDF, local, 3840x2160: open, turn, jump' $perf @('pdf', $pdf, 3840, 2160)
 Invoke-Step 'PDF, read into memory: open, turn, jump' $perf @('pdf', $pdf, 1920, 1080, 'external')
+Invoke-Step 'PDF, copied locally: open, turn, jump' $perf @('pdf', $pdf, 1920, 1080, 'copies')
 Invoke-Step 'PDF: jump, zoom, pan' $perf @('zoom', $pdf)
 Invoke-Step 'PDF: open, flip, close x100' $perf @('cycles', $pdf)
 Invoke-Step 'stretch small images' $perf @('stretch', 3840, 2160)

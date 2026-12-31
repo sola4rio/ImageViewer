@@ -47,9 +47,9 @@ LoadError Guard(Function&& function) noexcept
 }
 
 // 拡大した PDF のページ
-Image RenderPdf(const PageRequest& page, const std::stop_token& stop)
+Image RenderPdf(const PageRequest& page, const PageLoader::LoadPdfFunction& load, const std::stop_token& stop)
 {
-    const PdfDocument document(page.pdf ? page.pdf : std::make_shared<const PdfSource>(LoadPdf(page.path, page.direct, stop)));
+    const PdfDocument document(page.pdf ? page.pdf : std::make_shared<const PdfSource>(load(page.path, page.direct, stop)));
     if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "RenderPdf: stopped");
     return document.Render(page.pdfPage, Fit(document.PageSize(page.pdfPage), page.area));
 }
@@ -76,8 +76,8 @@ LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFold
 
 } // namespace
 
-PageLoader::PageLoader(std::function<void()> notify, LoadImageFunction load, ReadFolderFunction readFolder)
-    : mailbox_(std::make_shared<Mailbox>()), load_(std::move(load)), readFolder_(std::move(readFolder))
+PageLoader::PageLoader(std::function<void()> notify, LoadImageFunction load, ReadFolderFunction readFolder, LoadPdfFunction loadPdf)
+    : mailbox_(std::make_shared<Mailbox>()), load_(std::move(load)), readFolder_(std::move(readFolder)), loadPdf_(std::move(loadPdf))
 {
     mailbox_->notify = std::move(notify);
 }
@@ -110,11 +110,11 @@ void PageLoader::OpenFolder(uint64_t id, std::wstring path, FolderOptions option
 
 void PageLoader::RequestPages(std::vector<PageRequest> pages)
 {
-    pages_.Submit([mailbox = mailbox_, load = load_, pages = std::move(pages)](const std::stop_token& stop) {
+    pages_.Submit([mailbox = mailbox_, load = load_, loadPdf = loadPdf_, pages = std::move(pages)](const std::stop_token& stop) {
         for (const PageRequest& page : pages) {
             if (stop.stop_requested()) return;
             LoadedPage result{page.id};
-            result.error = Guard([&] { result.image = page.pdfPage ? RenderPdf(page, stop) : page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
+            result.error = Guard([&] { result.image = page.pdfPage ? RenderPdf(page, loadPdf, stop) : page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
             mailbox->Post(mailbox->pages, std::move(result), stop);
         }
     });

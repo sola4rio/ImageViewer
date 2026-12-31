@@ -99,6 +99,7 @@ struct Preloader::Session {
         std::weak_ptr<const File> shared;
         std::shared_ptr<std::atomic<uint64_t>> progress; // 読んでいる途中でなければ null
         uint64_t counted = 0; // 最後に大きさを数えた Pick の番号
+        bool inMemory = false; // 複製できなかった。全体をメモリに読む
 
         bool UseCopy() const { return hasCopy && !needOriginal; }
     };
@@ -194,11 +195,16 @@ struct Preloader::Session {
         return e.error != LoadError::None || ((!e.wantDecode || PictureReady(e, current)) && (!e.wantFile || e.file));
     }
 
+    // PDF を、メモリに載せずに、複製へ書きながら読む
+    bool Streams(const Ref& ref) const
+    {
+        return ref.Info().pdfPage && !ref.Info().direct && !ref.Get().UseCopy() && ref.folder->findCopy && functions.copyPdf && !ref.Lead().inMemory;
+    }
     // 読むと増えるメモリの量。PDF は、読むまでの間に1回だけ数える
     uint64_t ReadBytes(const Ref& ref) const
     {
         const PageInfo& info = ref.Info();
-        if (info.direct || info.error != LoadError::None) return 0;
+        if (info.direct || info.error != LoadError::None || (info.pdfPage && (ref.Get().UseCopy() || Streams(ref)))) return 0;
         if (info.pdfPage && std::exchange(ref.Lead().counted, picks) == picks) return 0;
         return info.bytes;
     }
@@ -293,6 +299,18 @@ struct Preloader::Session {
         if (error == LoadError::OutOfMemory) Post({Event::Kind::OutOfMemory, ref.Key()});
         Post({Event::Kind::Failed, ref.Key()});
     }
+    // 複製が壊れていた。同じ PDF のほかのページも、使うのをやめる
+    void DropPdfCopy(const Ref& ref)
+    {
+        const std::shared_ptr<const File> bad = ref.Get().file;
+        ref.Lead().shared.reset();
+        const size_t first = FirstOfFile(ref.Info(), ref.page);
+        for (size_t page = first; page < first + ref.Info().pdfPages; ++page) {
+            Entry& e = (*ref.folder->entries)[page];
+            e.hasCopy = false;
+            if (bad && e.file == bad) Discard(e.file);
+        }
+    }
     // PDF を読めなかった。同じ PDF を、ページの数だけ読み直さない
     void OnPdfFailure(const Ref& ref, LoadError error)
     {
@@ -369,42 +387,54 @@ struct Preloader::Session {
     bool ReadPdf(const Ref& ref, std::unique_lock<std::mutex>& lock)
     {
         const std::shared_ptr<Folder> folder = FindFolder(ref.folder->id);
-        if (ref.Info().error == LoadError::None && !ref.Info().direct && folder->connection->error == LoadError::Authentication)
+        const bool copy = ref.Get().UseCopy(), streams = Streams(ref);
+        if (!copy && ref.Info().error == LoadError::None && !ref.Info().direct && folder->connection->error == LoadError::Authentication)
             return OnPdfFailure(ref, LoadError::Authentication), true;
         std::shared_ptr<std::atomic<uint64_t>> progress;
         if (const LoadError failed = Guard([&] { progress = std::make_shared<std::atomic<uint64_t>>(0); }); failed != LoadError::None) return OnPdfFailure(ref, failed), true;
         ref.Lead().progress = progress;
         ref.Get().reading = true;
         ++reading;
-        ++folder->reading;
+        ++(copy ? folder->copying : folder->reading);
         const PageList pages = folder->pages;
         const PageInfo& info = (*pages)[ref.page];
         std::shared_ptr<const File> file;
         LoadError error = info.error; // 一覧を作るときに、開けないと分かっている
         if (error == LoadError::None) {
-            Charge charge(meter, info.direct ? 0 : info.bytes);
+            Charge charge(meter, info.direct || copy || streams ? 0 : info.bytes);
             lock.unlock();
             error = Guard([&] {
                 const std::wstring path = JoinPath(folder->path, ToWide(info.name));
-                PdfSource source = info.direct ? OpenPdfFile(path) : PdfFromBytes(functions.readPdf(path, folder->stop.get_token(), *progress));
-                auto pdf = std::make_shared<const Pdf>(std::move(source), std::move(charge));
-                file = std::make_shared<const File>(FileBytes(), Charge(), false, Size{}, Size{}, std::move(pdf));
+                std::optional<PdfSource> source;
+                if (copy) source = functions.openCopy(folder->path, info);
+                else if (streams) source = functions.copyPdf(folder->path, info, folder->stop.get_token(), *progress);
+                else source = info.direct ? OpenPdfFile(path) : PdfFromBytes(functions.readPdf(path, folder->stop.get_token(), *progress));
+                if (!source) return; // 複製できない
+                auto pdf = std::make_shared<const Pdf>(std::move(*source), std::move(charge));
+                file = std::make_shared<const File>(FileBytes(), Charge(), copy, Size{}, Size{}, std::move(pdf));
             });
+            if (copy && error != LoadError::None && error != LoadError::OutOfMemory && !folder->stop.stop_requested()) functions.badCopy(folder->path, info);
             lock.lock();
         }
         if (!folder->entries) {
             Discard(file);
-            if (folder->replaced == 0) return true;
+            if (copy || folder->replaced == 0) return true;
             --folder->replaced;
             return false;
         }
         --reading;
-        --folder->reading;
+        --(copy ? folder->copying : folder->reading);
         ref.Get().reading = false;
         ref.Lead().progress.reset();
         if (closed) return true;
+        if (copy && error != LoadError::None && error != LoadError::OutOfMemory) { // 保存場所から読み直す
+            DropPdfCopy(ref);
+            return true;
+        }
         if (error != LoadError::None) return OnPdfFailure(ref, error), true;
-        folder->connection->error = LoadError::None;
+        ref.Lead().inMemory = !file; // 次に読むときは、また複製を試す
+        if (!file) return true;
+        if (!copy) folder->connection->error = LoadError::None;
         ref.Lead().shared = file;
         const size_t first = FirstOfFile(info, ref.page);
         for (size_t page = first; page < first + info.pdfPages; ++page) {
@@ -562,6 +592,7 @@ struct Preloader::Session {
         e.decoding = false;
         if (closed) return;
         if (file->copy && error != LoadError::None && error != LoadError::OutOfMemory) {
+            if (file->pdf) return DropPdfCopy(ref);
             e.hasCopy = false; // 複製が壊れていた。保存場所から読み直す
             Discard(e.file);
             return;

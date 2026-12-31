@@ -52,7 +52,7 @@ public:
         std::wstring stateFolder; // 一覧を保存する場所。空なら保存しない
         std::chrono::milliseconds saveDelay = std::chrono::seconds(5); // 最後に見た位置を保存するまで
         std::chrono::milliseconds slowDelay = std::chrono::seconds(10); // 「応答がありません」と知らせるまで
-        PageLoader::ReadFolderFunction readFolder = ReadFolder;
+        PageLoader::ReadFolderFunction readFolder; // 空なら、保存場所から読む
         Preloader::Functions pageFunctions;
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
         CopyStore::Options copies; // folder が空なら複製しない

@@ -137,6 +137,29 @@ TEST(LoaderReadsRealFolder)
     CHECK(missing.size() == 1 && missing[0].id == 10 && missing[0].error == LoadError::NotFound);
 }
 
+// 中止は別のスレッドで行われるが、範囲を抜けた後の I/O は打ち切らない
+TEST(LateCancellationDoesNotHitNextRead)
+{
+    for (int i = 0; i < 200; ++i) {
+        HANDLE readEnd = nullptr, writeEnd = nullptr;
+        CHECK(CreatePipe(&readEnd, &writeEnd, nullptr, 0));
+        const UniqueHandle reader(readEnd), writer(writeEnd);
+        std::stop_source stop;
+        {
+            const IoCancelScope scope(stop.get_token());
+            stop.request_stop();
+        }
+        const std::jthread later([&writer] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            DWORD written = 0;
+            WriteFile(writer.Get(), "x", 1, &written, nullptr);
+        });
+        char byte = 0;
+        DWORD read = 0;
+        if (!CHECK(ReadFile(reader.Get(), &byte, 1, &read, nullptr) && read == 1)) return;
+    }
+}
+
 TEST(BlockedReadIsCancelled)
 {
     HANDLE readEnd = nullptr, writeEnd = nullptr;

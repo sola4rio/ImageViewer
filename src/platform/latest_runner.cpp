@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <exception>
+#include <new>
 #include <thread>
 
 namespace iv {
@@ -89,16 +90,43 @@ void LatestRunner::Work(const std::shared_ptr<State>& state) noexcept
 }
 
 struct IoCancelScope::Impl {
-    struct Cancel {
-        HANDLE thread;
-        void operator()() const noexcept { CancelSynchronousIo(thread); } // 待ちがなければ失敗するだけ
+    struct Target {
+        std::mutex mutex;
+        UniqueHandle thread{OpenThread(THREAD_TERMINATE, FALSE, GetCurrentThreadId())};
+        bool active = true; // 範囲を抜けたら false。その後の I/O を打ち切らない
+
+        void Cancel() noexcept
+        {
+            const std::scoped_lock lock(mutex);
+            if (active) CancelSynchronousIo(thread.Get()); // 待ちがなければ失敗するだけ
+        }
+    };
+    // 共有フォルダーの I/O を打ち切るには 100ms を超えることがあるので、中止を求めた側(UI スレッドなど)では待たない
+    struct Request {
+        std::shared_ptr<Target> target;
+        void operator()() const noexcept
+        {
+            auto* context = new (std::nothrow) std::shared_ptr<Target>(target);
+            if (context && TrySubmitThreadpoolCallback(Run, context, nullptr)) return;
+            delete context;
+            target->Cancel();
+        }
+        static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context)
+        {
+            const std::unique_ptr<std::shared_ptr<Target>> owned(static_cast<std::shared_ptr<Target>*>(context));
+            (*owned)->Cancel();
+        }
     };
 
-    explicit Impl(const std::stop_token& stop)
-        : thread(OpenThread(THREAD_TERMINATE, FALSE, GetCurrentThreadId())), callback(stop, Cancel{thread.Get()}) {}
+    explicit Impl(const std::stop_token& stop) : callback(stop, Request{target}) {}
+    ~Impl()
+    {
+        const std::scoped_lock lock(target->mutex);
+        target->active = false;
+    }
 
-    UniqueHandle thread; // callback より後に破棄する
-    std::stop_callback<Cancel> callback;
+    std::shared_ptr<Target> target = std::make_shared<Target>();
+    std::stop_callback<Request> callback;
 };
 
 IoCancelScope::IoCancelScope(const std::stop_token& stop)

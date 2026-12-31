@@ -54,9 +54,11 @@ class PageLoader {
 public:
     using ReadFolderFunction = std::function<std::vector<PageInfo>(const std::wstring&, const std::stop_token&)>;
     using LoadImageFunction = std::function<Image(const std::wstring&, Size, const std::stop_token&)>;
+    using LoadPdfFunction = std::function<PdfSource(const std::wstring&, bool direct, const std::stop_token&)>;
 
     // notify はワーカースレッドから呼ぶ。PageLoader の破棄後には呼ばない。
-    explicit PageLoader(std::function<void()> notify, LoadImageFunction load = LoadImageFile, ReadFolderFunction readFolder = ReadFolder);
+    explicit PageLoader(std::function<void()> notify, LoadImageFunction load = LoadImageFile, ReadFolderFunction readFolder = ReadFolder,
+                        LoadPdfFunction loadPdf = LoadPdf);
     ~PageLoader();
 
     // 接続先ごとに分けて読むので、応答しない場所がほかを止めない。
@@ -75,6 +77,7 @@ private:
     std::shared_ptr<Mailbox> mailbox_;
     LoadImageFunction load_;
     ReadFolderFunction readFolder_;
+    LoadPdfFunction loadPdf_;
     GroupRunner folders_;
     LatestRunner pages_;
 };
