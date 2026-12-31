@@ -1522,6 +1522,16 @@ void DeleteImages(int count)
     }
     JudgeTimes("mark an image", mark, 100);
     Expect("marks are kept", window.Records().Marks(key).size() == marked);
+    std::vector<double> rate;
+    for (int i = 0; i < 36; ++i) { // 6回で一周する
+        session.Reset();
+        const auto begin = Clock::now();
+        session.Key(VK_PRIOR);
+        wait("rating drawn", [&] { return session.ImageShown().has_value(); });
+        if (i >= 6) rate.push_back(Ms(*session.ImageShown() - begin));
+    }
+    JudgeTimes("rate while viewing", rate, 100);
+    Expect("the rating is back to none", window.Records().Rating(key) == 0);
 
     const auto begin = Clock::now();
     PostMessageW(window.Handle(), WM_COMMAND, IDC_DELETE_MARKED, 0);

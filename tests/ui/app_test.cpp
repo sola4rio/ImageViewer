@@ -1438,6 +1438,58 @@ TEST(SettingsAreAppliedWithoutRestart)
     CHECK_EQ(app.window.CurrentSettings().copyDays, 30u);
 }
 
+TEST(SettingsListsShowEveryChoiceWhenOpened)
+{
+    Local app;
+    UseDialog(app.window, [&](HWND dialog) {
+        for (const int id : {IDC_KEEP_RATING, IDC_SHRINK_SIZE}) {
+            const HWND list = GetDlgItem(dialog, id);
+            SendMessageW(list, CB_SHOWDROPDOWN, TRUE, 0);
+            COMBOBOXINFO info{sizeof info};
+            CHECK(GetComboBoxInfo(list, &info));
+            RECT area{};
+            GetClientRect(info.hwndList, &area);
+            const LRESULT count = SendMessageW(list, CB_GETCOUNT, 0, 0), height = SendMessageW(list, CB_GETITEMHEIGHT, 0, 0);
+            CHECK(count > 1 && area.bottom >= count * height);
+            SendMessageW(list, CB_SHOWDROPDOWN, FALSE, 0);
+        }
+        Click(dialog, IDCANCEL);
+    });
+}
+
+TEST(HighRatedCopiesSurviveRestart)
+{
+    const Nas nas(2);
+    const TempFolder data;
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    const auto now = std::make_shared<std::atomic<uint64_t>>(1000 * 86400);
+    options.copies.now = [now] { return now->load(); };
+    options.copies.cleanupDelay = std::chrono::milliseconds(0);
+    const std::string rated = iv::ToUtf8(nas.Paths(2)[0]), other = iv::ToUtf8(nas.Paths(2)[1]);
+    const auto copied = [](const Local& app, const std::string& path) { return app.window.Copies()->HasCopies(path); };
+    {
+        Local app(options);
+        app.window.OpenFolders(nas.Paths(2));
+        CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled() && app.window.Copies()->Idle() && copied(app, rated) && copied(app, other); }));
+        SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RATE_NONE + 3, 0);
+        CHECK_EQ(app.window.Records().Rating(iv::PathKey(rated)), 3);
+        CHECK_EQ(app.window.CurrentSettings().keepRating, 4);
+        UseDialog(app.window, [&](HWND dialog) {
+            const HWND list = GetDlgItem(dialog, IDC_KEEP_RATING);
+            CHECK(SendMessageW(list, CB_GETCOUNT, 0, 0) == 6 && ItemText(dialog, IDC_KEEP_RATING) == L"★4以上");
+            SendMessageW(list, CB_SETCURSEL, 5, 0);
+            CHECK(ItemText(dialog, IDC_KEEP_RATING) == L"★5");
+            SendMessageW(list, CB_SETCURSEL, 3, 0);
+            Click(dialog, IDOK);
+        });
+        CHECK_EQ(app.window.CurrentSettings().keepRating, 3);
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 評価を保存する
+    }
+    *now += 20 * 86400;
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Copies()->Idle() && copied(app, rated) && !copied(app, other); })); // 評価を読む前に消し始めない
+}
+
 TEST(PickedFoldersOpenTogetherAndParentIsKept)
 {
     const Album album(3), other(1);
@@ -1666,7 +1718,7 @@ TEST(CopyingCanBeTurnedOff)
     UseDialog(app.window, [&](HWND dialog) {
         SetItem(dialog, IDC_CAPACITY, L"0"); // 変えられなくなった項目の間違いは、妨げない
         Click(dialog, IDC_COPY);
-        for (const int id : {IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_SHRINK}) CHECK(!Enabled(dialog, id));
+        for (const int id : {IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_DAYS, IDC_KEEP_RATING, IDC_SHRINK}) CHECK(!Enabled(dialog, id));
         CHECK(Enabled(dialog, IDC_MEMORY) && Enabled(dialog, IDC_COPY) && Enabled(dialog, IDOK));
         Click(dialog, IDOK);
     });
@@ -1891,7 +1943,7 @@ TEST(SettingsWorkByKeyboardAndAutomation)
         ++opened;
         const int thick = iv::ScaleForDpi(3, GetDpiForWindow(dialog));
         // Tab で、画面の並びどおりに移る。選んでいる部品は、太い枠で囲む
-        for (const int id : {IDC_MEMORY, IDC_MEMORY_SLIDER, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_CAPACITY_SLIDER, IDC_DAYS, IDC_DAYS_SLIDER, IDC_SHRINK,
+        for (const int id : {IDC_MEMORY, IDC_MEMORY_SLIDER, IDC_COPY, IDC_FOLDER, IDC_BROWSE, IDC_CAPACITY, IDC_CAPACITY_SLIDER, IDC_DAYS, IDC_DAYS_SLIDER, IDC_KEEP_RATING, IDC_SHRINK,
                              IDC_HISTORY_DAYS, IDC_HISTORY_DAYS_SLIDER, IDOK, IDCANCEL, IDC_MEMORY}) {
             const HWND control = GetDlgItem(dialog, id);
             if (!CHECK(WaitUntil([&] { return FocusOf(dialog) == control && FocusRing(dialog, control) >= thick; }))) {
@@ -3193,6 +3245,34 @@ TEST(RatingsAreShownAndSaved)
     Local app(options);
     CHECK(app.Until([&] { return app.window.Folders().Count() == 3; }));
     CHECK(RatingOf(app.window, album.Path(2)) == 3 && RatingOf(app.window, album.Path(3)) == 4); // 一覧から外しても、再起動しても残る
+}
+
+TEST(PageKeysChangeRatingWhileViewing)
+{
+    const Album album(2);
+    Local app;
+    ListFolders(app, album, 2);
+    Press(app, VK_NEXT); // 一覧では、タイルの移動に使う
+    Press(app, VK_PRIOR);
+    CHECK_EQ(app.window.Records().Rated().size(), 0u);
+    Choose(app.window.Tiles(), {0});
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const auto rating = [&] { return RatingOf(app.window, album.Path(1)); };
+    Press(app, VK_NEXT);
+    CHECK(rating() == 5 && app.window.View().Note() == L"★5" && Title(app.window) == L"1 ★★★★★ - ImageViewer");
+    Press(app, VK_NEXT);
+    CHECK(rating() == 4 && app.window.View().Note() == L"★4");
+    Press(app, VK_PRIOR);
+    Press(app, VK_PRIOR);
+    CHECK(rating() == 0 && app.window.View().Note() == L"評価なし");
+    MSG repeated{app.window.View().Handle(), WM_KEYDOWN, VK_PRIOR, 1 | (1 << 30)}; // 押し続けている間に届くもの
+    CHECK(app.window.PreTranslate(repeated) && rating() == 0);
+    CHECK(app.Until([&] { return app.window.View().Note().empty(); })); // しばらくすると消える
+    Press(app, VK_PRIOR);
+    CHECK(rating() == 1 && app.window.View().Note() == L"★1");
+    Press(app, VK_DOWN); // 次のフォルダーの評価と間違えない
+    CHECK(app.window.View().Note().empty() && RatingOf(app.window, album.Path(2)) == 0);
 }
 
 TEST(EdgeButtonUnregistersViewedFolder)

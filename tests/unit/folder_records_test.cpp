@@ -1,4 +1,5 @@
 #include "core/folder_records.h"
+#include "core/rating.h"
 #include "test.h"
 
 #include <algorithm>
@@ -258,4 +259,14 @@ TEST(ManyRecordsAreSortedAndExpired)
     CHECK_EQ(history.size(), 10000u);
     CHECK(std::ranges::is_sorted(history, std::ranges::greater(), &FolderRecord::viewedAt));
     CHECK_EQ(records.RemoveExpired(86400 + 5000, 1, [](const std::string&) { return false; }), 4999u);
+}
+
+TEST(RatingStepsThroughNone)
+{
+    for (int rating = 0; rating < iv::kMaxRating; ++rating) {
+        CHECK_EQ(iv::StepRating(rating, 1), rating + 1);
+        CHECK_EQ(iv::StepRating(rating + 1, -1), rating);
+    }
+    CHECK_EQ(iv::StepRating(iv::kMaxRating, 1), 0);
+    CHECK_EQ(iv::StepRating(0, -1), iv::kMaxRating);
 }

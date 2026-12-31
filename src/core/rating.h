@@ -4,6 +4,9 @@ namespace iv {
 
 inline constexpr int kMaxRating = 5; // 評価は 1〜5。0 は「なし」
 
+// 1つ上(delta が 1)か下(-1)の評価。「なし」と★5は隣り合う
+constexpr int StepRating(int rating, int delta) { return (rating + delta + kMaxRating + 1) % (kMaxRating + 1); }
+
 // 評価の組。絞り込みと、評価から追加で使う
 class RatingSet {
 public:

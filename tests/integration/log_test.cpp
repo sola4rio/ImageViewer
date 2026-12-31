@@ -37,6 +37,19 @@ std::string Text(const fs::path& path)
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
+// line を書き終えたか。Log は終了のときに0.5秒しか待たないので、すべて書けたことを確かめるテストでは、閉じる前に待つ
+bool Written(const fs::path& folder, const std::string& line)
+{
+    return std::ranges::any_of(Logs(folder), [&](const fs::path& path) {
+        // 読んでいる間も、古いログを消せるように開く
+        const UniqueHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+        std::string text(10000, '\0');
+        DWORD bytes = 0;
+        if (!file || !ReadFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &bytes, nullptr)) return false;
+        return std::string_view(text.data(), bytes).ends_with(line);
+    });
+}
+
 size_t CountOf(std::string_view text, std::string_view part)
 {
     size_t count = 0;
@@ -84,6 +97,7 @@ TEST(EachStartMakesNewLogAndRemovesOldOnes)
     for (int i = 0; i < 5; ++i) {
         const Log log(OptionsFor(temp.Path(), {10 << 20, 3}));
         LogEvent("start " + std::to_string(i));
+        CHECK(WaitUntil([&] { return Written(temp.Path(), "start " + std::to_string(i) + "\n"); }));
     }
     const std::vector<fs::path> files = Logs(temp.Path());
     CHECK_EQ(files.size(), 4u);
@@ -97,6 +111,7 @@ TEST(FullLogContinuesInNextFile)
     {
         const Log log(OptionsFor(temp.Path(), {2000, 4}));
         for (int i = 0; i < 1000; ++i) LogEvent("entry " + std::to_string(i));
+        CHECK(WaitUntil([&] { return Written(temp.Path(), "entry 999\n"); }));
     }
     const std::vector<fs::path> files = Logs(temp.Path());
     CHECK_EQ(files.size(), 4u);
