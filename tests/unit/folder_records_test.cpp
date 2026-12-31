@@ -143,6 +143,20 @@ TEST(MarksAreToggledAndOutliveHistory)
     CHECK_EQ(records.Count(), 0u);
 }
 
+TEST(ClearingMarksKeepsTheRestOfTheRecord)
+{
+    FolderRecords records(Lower);
+    for (const char* name : {"1.jpg", "2.jpg"}) records.ToggleMark("C:\\A", {name, 10, 100});
+    records.ToggleMark("C:\\B", {"1.jpg", 10, 100});
+    records.SetRating("C:\\A", 4);
+    records.SetViewed("C:\\A", 500, "2.jpg");
+    CHECK_EQ(records.ClearMarks("c:\\a"), 2u);
+    CHECK(records.Marks("c:\\a").empty() && records.Marks("c:\\b").size() == 1);
+    CHECK(records.Rating("c:\\a") == 4 && records.ViewedAt("c:\\a") == 500);
+    CHECK_EQ(records.ClearMarks("c:\\a"), 0u);
+    CHECK(records.ClearMarks("c:\\none") == 0 && !records.Find("c:\\none"));
+}
+
 TEST(MergeKeepsMarksOfBoth)
 {
     FolderRecords records(Lower);
