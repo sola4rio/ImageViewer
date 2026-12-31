@@ -1,6 +1,7 @@
 #include "core/utf8.h"
 #include "platform/folder_reader.h"
 #include "platform/log.h"
+#include "platform/pdf_document.h"
 #include "platform/state_store.h"
 #include "ui/main_window.h"
 #include "ui/resource.h"
@@ -138,7 +139,9 @@ int Run(int show)
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int show)
 {
     try {
-        return Run(show);
+        const int result = Run(show);
+        iv::EndProcessAfterPdf(result);
+        return result;
     } catch (const std::exception& e) {
         iv::LogFailure(e.what(), 0);
         MessageBoxW(nullptr, iv::LoadText(IDS_START_FAILED).c_str(), iv::LoadText(IDS_APP_NAME).c_str(), MB_OK | MB_ICONERROR);

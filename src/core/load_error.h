@@ -16,6 +16,8 @@ enum class LoadError {
     NotFolder,      // フォルダーではない
     NoImages,       // 対象の画像がない
     BadImage,       // 画像が壊れている
+    BadPdf,         // PDF が壊れている
+    PasswordNeeded, // パスワード付きの PDF
     TooLarge,       // 大きすぎる
     OutOfMemory,
     Cancelled,      // 利用者が中止した
@@ -38,6 +40,8 @@ constexpr const char* ErrorName(LoadError error)
     case LoadError::NotFolder: return "NotFolder";
     case LoadError::NoImages: return "NoImages";
     case LoadError::BadImage: return "BadImage";
+    case LoadError::BadPdf: return "BadPdf";
+    case LoadError::PasswordNeeded: return "PasswordNeeded";
     case LoadError::TooLarge: return "TooLarge";
     case LoadError::OutOfMemory: return "OutOfMemory";
     case LoadError::Cancelled: return "Cancelled";

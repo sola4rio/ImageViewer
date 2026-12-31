@@ -7,9 +7,12 @@
 namespace iv {
 
 struct PlanPage {
-    uint64_t fileBytes = 0;
+    static constexpr size_t kOwnFile = SIZE_MAX;
+
+    uint64_t fileBytes = 0;     // 元ファイルを共有するページにも、全体の大きさを入れる
     uint64_t decodedBytes = 0; // 展開後の大きさ。0 なら未確認
     bool notDownloaded = false; // 読むとダウンロードが始まる
+    size_t sharedWith = kOwnFile; // 同じ PDF の最初のページ。元ファイルは、1回だけ数える
 };
 
 struct PlanFolder {

@@ -5,6 +5,7 @@
 #include "core/library.h"
 #include "core/memory_budget.h"
 #include "core/notice.h"
+#include "core/open_tally.h"
 #include "core/settings.h"
 #include "core/reload_queue.h"
 #include "core/viewer_state.h"
@@ -53,7 +54,7 @@ public:
         std::wstring stateFolder; // 一覧を保存する場所。空なら保存しない
         std::chrono::milliseconds saveDelay = std::chrono::seconds(5); // 最後に見た位置を保存するまで
         std::chrono::milliseconds slowDelay = std::chrono::seconds(10); // 「応答がありません」と知らせるまで
-        PageLoader::ReadFolderFunction readFolder = ReadFolder;
+        PageLoader::ReadFolderFunction readFolder; // 空なら、保存場所から読む
         Preloader::Functions pageFunctions;
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
         CopyStore::Options copies; // folder が空なら複製しない
@@ -79,6 +80,8 @@ public:
         std::function<bool(HWND, const DeletionSummary&)> confirmDelete; // 印を付けた画像を消すか。空なら確認画面を出す
         std::function<DeletionPlan(const std::wstring&, const std::vector<FileMark>&, const std::stop_token&)> planDeletion = PlanDeletion;
         std::function<DeletionResult(const std::wstring&, const std::vector<FileMark>&, DeleteMethod, const std::function<void()>&, const std::stop_token&)> deleteFiles = DeleteFiles;
+        std::chrono::milliseconds completedTime = std::chrono::seconds(3); // 開き終えたことを知らせておく時間。0 なら知らせない
+        std::chrono::milliseconds troubleTime = std::chrono::seconds(10);  // その中に、読めないものがあったとき
     };
 
     MainWindow() : MainWindow(Options{}) {}
@@ -184,6 +187,12 @@ private:
     void StartChecks();
     void StopReading(size_t index);
     void CancelLoading();
+    void CancelOpening();
+    OpenTally::Progress Opening() const;
+    void FinishOpening();
+    void Complete(size_t loaded, size_t failed, bool reloaded);
+    void ClearCompletion();
+    std::wstring CompletionText() const;
     void StartSignIn();
     void RefreshPage(size_t page, bool samePage, bool updated);
     void ResetWaiting();
@@ -261,6 +270,10 @@ private:
     uint64_t DetailCost() const;
     void UpdateDetailCost();
     void ShowState();
+    void ShowLoading();
+    std::optional<Preloader::Progress> LoadingProgress() const;
+    void OnProgress();
+    std::wstring PageLabel() const;
     void UpdateBar();
     void UpdatePosition();
 
@@ -275,6 +288,7 @@ private:
         std::deque<std::wstring> rest;
         LoadError error = LoadError::None;
         std::vector<uint64_t> added, listed; // 一覧に加えた番号と、すでにあった番号
+        OpenTally tally;
     };
 
     Library library_;
@@ -283,6 +297,15 @@ private:
     std::vector<Batch> batches_;
     std::vector<uint64_t> listed_; // すでに一覧にあると知らせているフォルダー。昇順
     uint64_t lastBatch_ = 0;
+    struct Completion {
+        size_t loaded = 0, failed = 0;
+        bool reloaded = false; // 開いたのではなく、読み直した
+    };
+    Completion opened_; // 開き終えた分。ほかにも開いている間、ためておく
+    std::optional<Completion> completion_; // 終わったことを知らせている
+    std::chrono::milliseconds completedTime_, troubleTime_;
+    bool openingTimer_ = false;
+    OpenTally::Progress opening_; // 帯に出している進み具合
     uint64_t showing_ = 0; // 最初の1件が見つかったら表示する Batch の番号
     std::deque<LoadedFolder> arrived_; // 処理を待っている結果
     ReloadQueue reloads_;
@@ -369,6 +392,8 @@ private:
     bool loadingTimer_ = false;
     bool loadingShown_ = false; // 「読み込み中」を表示している
     bool waiting_ = false, slow_ = false; // 読み込みを待っている。長い間、応答がない
+    bool progressTimer_ = false;
+    uint64_t progressDone_ = 0, slowDone_ = 0; // 割合の表示と、応答の確認で、最後に見た読めた量
     bool noticeTimer_ = false, reloadShown_ = false; // 再読み込みが、すぐには終わらない
     bool checkingTimer_ = false, checkingShown_ = false; // 複製を表示した後の確認が、すぐには終わらない
     bool exiting_ = false; // 終了の確認画面を出している

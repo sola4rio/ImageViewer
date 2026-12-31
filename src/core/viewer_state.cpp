@@ -92,4 +92,9 @@ std::string ViewerState::PageName() const
     return pages_ ? (*pages_)[navigator_.Index()].name : std::string();
 }
 
+std::string ViewerState::PageId() const
+{
+    return pages_ ? PagePosition((*pages_)[navigator_.Index()]) : std::string();
+}
+
 } // namespace iv

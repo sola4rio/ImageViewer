@@ -46,30 +46,43 @@ LoadError Guard(Function&& function) noexcept
     return LoadError::ReadFailed;
 }
 
-// 画像を含むサブフォルダーを、見つけるたびに post へ渡す。1件もなければ、その理由を返す。
+// 拡大した PDF のページ
+Image RenderPdf(const PageRequest& page, const PageLoader::LoadPdfFunction& load, const std::stop_token& stop)
+{
+    const PdfDocument document(page.pdf ? page.pdf : std::make_shared<const PdfSource>(load(page.path, page.direct, stop)));
+    if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "RenderPdf: stopped");
+    return document.Render(page.pdfPage, Fit(document.PageSize(page.pdfPage), page.area));
+}
+
+// 画像を含むサブフォルダーを、見つけるたびに、残りの数と一緒に post へ渡す。1件もなければ、その理由を返す。
+// unread は、読めなかった数。
 template <class Post>
-LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFolderFunction& read, const std::stop_token& stop, Post&& post)
+LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFolderFunction& read, const std::stop_token& stop, size_t& unread, Post&& post)
 {
     LoadError reason = LoadError::NoImages;
     bool found = false;
-    for (const std::wstring& name : ReadSubfolders(path, stop)) {
+    const std::vector<std::wstring> names = ReadSubfolders(path, stop);
+    size_t remaining = names.size();
+    for (const std::wstring& name : names) {
+        --remaining;
         if (stop.stop_requested()) return LoadError::ReadFailed;
         std::wstring folder = JoinPath(path, name);
         PageList pages;
         const LoadError error = Guard([&] { pages = std::make_shared<const std::vector<PageInfo>>(read(folder, stop)); });
         if (error == LoadError::OutOfMemory) throw std::bad_alloc();
+        if (error != LoadError::None) ++unread;
         if (error != LoadError::None && reason == LoadError::NoImages) reason = error; // 読めないものは飛ばす
         if (error != LoadError::None || pages->empty()) continue;
         found = true;
-        post(std::move(folder), std::move(pages));
+        post(std::move(folder), std::move(pages), remaining);
     }
     return found ? LoadError::None : reason;
 }
 
 } // namespace
 
-PageLoader::PageLoader(std::function<void()> notify, LoadImageFunction load, ReadFolderFunction readFolder)
-    : mailbox_(std::make_shared<Mailbox>()), load_(std::move(load)), readFolder_(std::move(readFolder))
+PageLoader::PageLoader(std::function<void()> notify, LoadImageFunction load, ReadFolderFunction readFolder, LoadPdfFunction loadPdf)
+    : mailbox_(std::make_shared<Mailbox>()), load_(std::move(load)), readFolder_(std::move(readFolder)), loadPdf_(std::move(loadPdf))
 {
     mailbox_->notify = std::move(notify);
 }
@@ -90,8 +103,8 @@ void PageLoader::OpenFolder(uint64_t id, std::wstring path, FolderOptions option
             result.readConcurrency = ReadConcurrency(path);
             result.external = IsExternalLocation(path);
             if (!options.subfolders || !result.pages->empty()) return;
-            const LoadError reason = ReadEachSubfolder(path, read, stop, [&](std::wstring folder, PageList pages) {
-                mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency, result.external}, stop);
+            const LoadError reason = ReadEachSubfolder(path, read, stop, result.unread, [&](std::wstring folder, PageList pages, size_t remaining) {
+                mailbox->Post(mailbox->folders, {id, LoadError::None, std::move(folder), false, std::move(pages), result.readConcurrency, result.external, remaining, result.unread}, stop);
             });
             if (reason != LoadError::None) throw LoadFailure(reason, "ReadEachSubfolder");
         });
@@ -102,11 +115,11 @@ void PageLoader::OpenFolder(uint64_t id, std::wstring path, FolderOptions option
 
 void PageLoader::RequestPages(std::vector<PageRequest> pages)
 {
-    pages_.Submit([mailbox = mailbox_, load = load_, pages = std::move(pages)](const std::stop_token& stop) {
+    pages_.Submit([mailbox = mailbox_, load = load_, loadPdf = loadPdf_, pages = std::move(pages)](const std::stop_token& stop) {
         for (const PageRequest& page : pages) {
             if (stop.stop_requested()) return;
             LoadedPage result{page.id};
-            result.error = Guard([&] { result.image = page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
+            result.error = Guard([&] { result.image = page.pdfPage ? RenderPdf(page, loadPdf, stop) : page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
             mailbox->Post(mailbox->pages, std::move(result), stop);
         }
     });

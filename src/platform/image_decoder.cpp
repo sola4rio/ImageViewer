@@ -119,6 +119,12 @@ ComPtr<IWICBitmapSource> ToDisplayFormat(IWICImagingFactory* factory, IWICBitmap
 
 FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop)
 {
+    std::atomic<uint64_t> done = 0;
+    return ReadFileBytes(path, stop, done);
+}
+
+FileBytes ReadFileBytes(const std::wstring& path, const std::stop_token& stop, std::atomic<uint64_t>& progress)
+{
     const auto fail = [&path](const char* api, DWORD code) {
         LogFailure(api, code, path.c_str());
         throw LoadFailure(ClassifyError(code, GetLocationKind(path)), api);
@@ -145,6 +151,7 @@ FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop)
         if (!ReadFile(file.Get(), data.data() + done, want, &read, nullptr)) fail("ReadFile", GetLastError());
         if (read == 0) fail("ReadFile", ERROR_HANDLE_EOF);
         done += read;
+        progress = done;
     }
     return data;
 }

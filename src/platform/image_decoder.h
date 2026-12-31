@@ -3,6 +3,7 @@
 #include "platform/file_bytes.h"
 #include "core/layout.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -32,6 +33,7 @@ Image DecodeImageTo(std::span<const uint8_t> file, Size target);
 Size MeasureImage(std::span<const uint8_t> file);
 
 FileBytes ReadImageFile(const std::wstring& path, const std::stop_token& stop);
+FileBytes ReadFileBytes(const std::wstring& path, const std::stop_token& stop, std::atomic<uint64_t>& done); // done に、読めた量を書く
 Image LoadImageFile(const std::wstring& path, Size area, const std::stop_token& stop);
 
 } // namespace iv

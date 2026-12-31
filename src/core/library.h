@@ -20,7 +20,7 @@ enum class FolderStatus { Reading, Ready, Failed };
 struct FolderEntry {
     uint64_t id = 0;  // 並べ替えても変わらず、使い回さない
     std::string path; // UTF-8
-    std::string lastViewed; // 最後に見たファイルの名前。まだ見ていなければ空
+    std::string lastViewed; // 最後に見た位置(PagePosition)。まだ見ていなければ空
     FolderStatus status = FolderStatus::Reading;
     LoadError error = LoadError::None;
     PageList pages; // Ready 以外では null。Ready で error があれば、確認に失敗し、前の内容を残している
@@ -71,7 +71,7 @@ public:
     void SetFromCopy(size_t index) { entries_[index].fromCopy = true; }
     // 中身の変わっていないページの情報を引き継いで、ページを差し替える。diff は今のページとの違い
     void UpdatePages(size_t index, PageList pages, const FolderDiff& diff);
-    void SetLastViewed(size_t index, std::string name);
+    void SetLastViewed(size_t index, std::string position);
     // 最後に見たページ。なくなっていれば次のページ、それもなければ最初
     size_t Representative(size_t index) const { return plans_[index].representative; }
 

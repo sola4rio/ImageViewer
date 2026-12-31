@@ -16,6 +16,8 @@ public:
         bool centered = false; // 画面の中央に、ボタンだけを置く
         std::vector<int> commands; // 出すボタン。左から順
         bool signInEnabled = true;
+        int progress = -1; // 1000分率。負なら、進み具合の棒を出さない
+        bool done = false; // 終わったことの知らせ。緑にする
         bool operator==(const Content&) const = default;
     };
 
@@ -23,6 +25,7 @@ public:
 
     // 変わったら true
     bool Show(Content content);
+    const Content& Shown() const { return content_; }
     bool Visible() const { return !content_.text.empty() || !content_.commands.empty(); }
     bool Centered() const { return content_.centered; }
     // 中央に置くときに必要な大きさ。帯では、高さだけを使う
@@ -41,9 +44,11 @@ private:
     void Arrange();
     int WidthOf(const std::wstring& text) const;
     COLORREF Background() const;
+    void DrawGauge(HDC dc) const;
     void DrawFocusFrame(HDC dc) const;
 
     Content content_;
+    RECT gauge_{}; // 進み具合の棒の位置
     HWND label_ = nullptr; // 子なので、一緒に破棄される
     std::vector<HWND> buttons_;
     UniqueFont font_;

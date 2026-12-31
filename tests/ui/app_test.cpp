@@ -3,10 +3,12 @@
 #include "core/copy_index.h"
 #include "core/utf8.h"
 #include "sample_image.h"
+#include "sample_pdf.h"
 #include "temp_folder.h"
 #include "test.h"
 #include "ui/main_window.h"
 #include "ui/resource.h"
+#include "ui/theme.h"
 
 #include <dbt.h>
 
@@ -186,10 +188,16 @@ namespace {
 
 // 同じプロセスでウィンドウを動かし、内部の状態を確かめる。
 struct Local {
-    explicit Local(const iv::MainWindow::Options& options = {}) : window(options)
+    // announce でなければ、数秒で消える完了の知らせを出さない。ほかの知らせを調べるテストの邪魔になるため
+    explicit Local(const iv::MainWindow::Options& options = {}, bool announce = false) : window(announce ? options : Quiet(options))
     {
         window.View().SetPaintObserver([this](bool image) { ++(image ? images : texts); });
         ShowWindow(window.Handle(), SW_SHOWNOACTIVATE);
+    }
+    static iv::MainWindow::Options Quiet(iv::MainWindow::Options options)
+    {
+        options.completedTime = options.troubleTime = std::chrono::milliseconds(0);
+        return options;
     }
     bool Until(const std::function<bool()>& condition)
     {
@@ -1226,6 +1234,131 @@ TEST(TileButtonReloads)
     app.Key(VK_F5); // 選択中のフォルダー
     CHECK(app.Until([&] { return app.window.FindThumbnail(0) != nullptr; }));
     CHECK(app.window.Folders().At(1).error == iv::LoadError::NotFound);
+}
+
+namespace {
+
+// 番号が allowed までのフォルダーだけを読めるようにする
+struct Gate {
+    std::shared_ptr<std::atomic<int>> allowed = std::make_shared<std::atomic<int>>(0);
+
+    iv::MainWindow::Options Options() const
+    {
+        iv::MainWindow::Options options;
+        options.completedTime = options.troubleTime = std::chrono::minutes(1);
+        options.readFolder = [allowed = allowed](const std::wstring& path, const std::stop_token& stop) {
+            const int number = _wtoi(iv::FolderName(path).c_str());
+            WaitUntil([&] { return stop.stop_requested() || number <= *allowed; });
+            return iv::ReadFolder(path, stop);
+        };
+        return options;
+    }
+};
+
+COLORREF NoticeColor(iv::MainWindow& window)
+{
+    const iv::UniqueMemoryDc dc(CreateCompatibleDC(nullptr));
+    const HDC screen = GetDC(nullptr);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, 8, 8);
+    ReleaseDC(nullptr, screen);
+    const HGDIOBJ previous = SelectObject(dc.Get(), bitmap);
+    SendMessageW(window.Notices().Handle(), WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc.Get()), 0);
+    const COLORREF color = GetPixel(dc.Get(), 1, 1);
+    SelectObject(dc.Get(), previous);
+    DeleteObject(bitmap);
+    return color;
+}
+
+} // namespace
+
+TEST(OpeningFoldersShowsProgressAndCompletion)
+{
+    const Album album(4);
+    const Gate gate;
+    Local app(gate.Options(), true);
+    iv::MainWindow& window = app.window;
+    *gate.allowed = 2;
+    window.OpenFolders({album.Path(1), album.Path(2), album.Path(3), album.Path(4)});
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(window) == L"フォルダーを読み込み中 2/4"; })); // 最初のフォルダーは、もう見られる
+    CHECK(NoticeButton(window, IDC_CANCEL_LOADING) && window.Notices().Shown().progress == 500 && !window.Notices().Shown().done);
+    const COLORREF normal = NoticeColor(window);
+    app.Key(VK_F11); // 全画面では、画像を隠さない
+    CHECK(app.Until([&] { return !window.Notices().Visible(); }));
+    app.Key(VK_F11);
+    CHECK(app.Until([&] { return NoticeLine(window) == L"フォルダーを読み込み中 2/4"; }));
+    window.ShowList();
+    CHECK(NoticeLine(window) == L"フォルダーを読み込み中 2/4");
+    *gate.allowed = 4;
+    CHECK(app.Until([&] { return NoticeLine(window) == L"4件のフォルダーを読み込みました"; }));
+    CHECK(window.Folders().Count() == 4 && window.Notices().Shown().done && !NoticeButton(window, IDC_CANCEL_LOADING) && window.Notices().Shown().progress < 0);
+    CHECK(NoticeColor(window) == (iv::HighContrast() ? GetSysColor(COLOR_HIGHLIGHT) : iv::kDoneBackground) && NoticeColor(window) != normal);
+
+    *gate.allowed = 1; // すべて再読み込みも、同じように知らせる
+    window.ReloadAll();
+    CHECK(app.Until([&] { return NoticeLine(window).starts_with(L"1/4 完了"); }));
+    CHECK(window.Notices().Shown().progress == 250);
+    *gate.allowed = 4;
+    CHECK(app.Until([&] { return NoticeLine(window) == L"4件のフォルダーを再読み込みしました" && window.Notices().Shown().done; }));
+    std::filesystem::rename(album.Path(4), album.Path(9));
+    window.ReloadAll();
+    CHECK(app.Until([&] { return NoticeLine(window) == L"3件を再読み込みしました。1件は読み込めませんでした" && !window.Notices().Shown().done; }));
+}
+
+TEST(OpeningSubfoldersShowsProgress)
+{
+    const Album album(5);
+    const Gate gate;
+    iv::MainWindow::Options options = gate.Options();
+    options.completedTime = std::chrono::milliseconds(500);
+    Local app(options, true);
+    *gate.allowed = 2;
+    app.window.OpenFolder(album.root.Path().wstring());
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"フォルダーを読み込み中 2/5"; }));
+    *gate.allowed = 5;
+    CHECK(app.Until([&] { return NoticeLine(app.window) == L"5件のフォルダーを読み込みました"; }));
+    CHECK(app.Until([&] { return !app.window.Notices().Visible(); })); // しばらくすると消える
+    CHECK_EQ(app.window.Folders().Count(), 5u);
+}
+
+TEST(OpeningCanBeCancelled)
+{
+    const Album album(4);
+    const Gate gate;
+    Local app(gate.Options(), true);
+    iv::MainWindow& window = app.window;
+    const std::vector<std::wstring> paths{album.Path(1), album.Path(2), album.Path(3), album.Path(4)};
+    window.OpenFolders(paths); // 1件も読めないうちに、一覧へ戻って中止する
+    window.ShowList();
+    CHECK(app.Until([&] { return NoticeLine(window) == L"フォルダーを読み込み中 0/4"; }));
+    SendMessageW(NoticeButton(window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(!window.Notices().Visible() && window.Settled() && window.Folders().Count() == 0);
+
+    *gate.allowed = 2;
+    window.OpenFolders(paths);
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && NoticeLine(window) == L"フォルダーを読み込み中 2/4"; }));
+    SendMessageW(NoticeButton(window, IDC_CANCEL_LOADING), BM_CLICK, 0, 0);
+    CHECK(!window.Notices().Visible());
+    *gate.allowed = 4;
+    CHECK(app.Until([&] { return window.Settled(); }));
+    CHECK(Names(window) == L"1 2 " && app.Shows("1.jpg") && !window.Notices().Visible()); // 読み終えた分は残る
+}
+
+TEST(UnreadableFoldersAreCountedAfterOpening)
+{
+    const Album album(3);
+    iv::MainWindow::Options options;
+    options.completedTime = options.troubleTime = std::chrono::milliseconds(500);
+    Local app(options, true);
+    iv::MainWindow& window = app.window;
+    window.OpenFolders({album.Path(1), album.Path(2), album.Path(9)});
+    CHECK(app.Until([&] { return NoticeLine(window) == L"2件を読み込みました。1件は読み込めませんでした"; }));
+    CHECK(!window.Notices().Shown().done && window.Folders().Count() == 3);
+    CHECK(app.Until([&] { return !window.Notices().Visible(); }));
+    window.OpenFolders({album.Path(2), album.Path(3), album.Path(1)}); // 登録済みの知らせは、その後に出す
+    CHECK(app.Until([&] { return NoticeLine(window) == L"1件のフォルダーを読み込みました"; }));
+    CHECK(app.Until([&] { return NoticeLine(window) == L"2件のフォルダーは、すでに一覧にあります"; }));
+    window.OpenFolders({album.Path(2), album.Path(3)}); // 読み込んだものがなければ、完了は知らせない
+    CHECK(app.Until([&] { return window.Settled() && NoticeLine(window) == L"2件のフォルダーは、すでに一覧にあります"; }));
 }
 
 TEST(ReloadAllShowsProgressAndStops)
@@ -4324,4 +4457,156 @@ TEST(UnseenPageIsNotMarked)
         app.window.PreTranslate(message);
     }
     CHECK(!loading || marks() == 1);
+}
+
+TEST(PdfPagesTurnLikeImages)
+{
+    const TempFolder folder, data;
+    folder.Write(L"1.jpg", MakeJpeg(300, 200));
+    folder.Write(L"2.pdf", MakePdf({3}));
+    folder.Write(L"3.pdf", MakePdf({2, true}));
+    folder.Write(L"4.pdf", std::vector<uint8_t>(100));
+    {
+        const App app(IV_APP_PATH, data);
+        app.Drop(folder.Path().wstring());
+        CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+        CHECK(app.PageText() == L"1/6");
+        for (const wchar_t* text : {L"2.pdf(1 / 3 ページ)", L"2.pdf(2 / 3 ページ)", L"2.pdf(3 / 3 ページ)", L"パスワード付きの PDF は表示できません\n3.pdf", L"PDF を開けません\n4.pdf"}) {
+            app.Key(VK_RIGHT);
+            CHECK(WaitUntil([&] { return app.ViewText() == text; }));
+        }
+        for (int i = 0; i < 3; ++i) app.Key(VK_LEFT);
+        CHECK(WaitUntil([&] { return app.ViewText() == L"2.pdf(2 / 3 ページ)"; }));
+        CHECK_EQ(app.Close(), 0);
+    }
+    const App app(IV_APP_PATH, data); // 最後に見たページから始まる
+    CHECK(WaitUntil([&] { return app.ListShown() && SendMessageW(app.Tiles(), LVM_GETITEMCOUNT, 0, 0) == 1; }));
+    app.Key(VK_RETURN);
+    CHECK(WaitUntil([&] { return app.ViewText() == L"2.pdf(2 / 3 ページ)"; }));
+    CHECK_EQ(app.Close(), 0);
+}
+
+TEST(PdfPageFillsScreenAndZoomsSharply)
+{
+    const TempFolder folder;
+    folder.Write(L"1.pdf", MakePdf({2}));
+    folder.Write(L"2.jpg", MakeJpeg(300, 200));
+    Local app;
+    iv::ImageView& view = app.window.View();
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return app.Shows("1.pdf"); }));
+    const iv::Size area = view.Area();
+    CHECK(app.window.FindImage(0)->size == iv::Fit({16384, 10923}, area)); // 元の大きさによらず、画面いっぱい
+    view.ZoomBy(10);
+    CHECK(app.Until([&] { return view.ZoomState().Percent() == 400 && !view.WantedDetail(); }));
+    CHECK(view.DetailBytes() > iv::DecodedBytes(area));
+    view.ZoomBy(-10);
+
+    // 印は、まだ付けられない。1ページのつもりで、全体を消さないため
+    app.Key(VK_DELETE);
+    app.Key(VK_END);
+    CHECK(app.Until([&] { return app.Shows("2.jpg"); }));
+    app.Key(VK_DELETE);
+    CHECK(app.Until([&] { return view.Mark() == L"削除の印"; }));
+    app.Key(VK_HOME);
+    CHECK(app.Until([&] { return app.Shows("1.pdf"); }));
+    CHECK(view.Mark().empty());
+}
+
+TEST(PdfIsShownFromCopyWhileDisconnected)
+{
+    const TempFolder folder, data;
+    folder.Write(L"1.pdf", MakePdf({5, false, 300000}));
+    const auto connected = std::make_shared<std::atomic<bool>>(true);
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.copies.folder = (data.Path() / L"copies").wstring();
+    options.copies.freeSpace = [](const std::wstring&) { return std::optional<uint64_t>(100ull << 30); };
+    options.copies.roomTimeout = std::chrono::seconds(20);
+    options.readFolder = [connected](const std::wstring& path, const std::stop_token& stop) {
+        if (!*connected) throw iv::LoadFailure(iv::LoadError::Unreachable, "test");
+        auto pages = iv::ReadFolder(path, stop);
+        for (iv::PageInfo& page : pages) page.direct = false, page.notDownloaded = true; // 内蔵ドライブでも、複製の対象にする
+        return pages;
+    };
+    {
+        Local app(options);
+        app.window.OpenFolder(folder.Path().wstring());
+        CHECK(app.Until([&] { return app.Shows("1.pdf") && app.window.Settled(); }));
+        app.Key(VK_RIGHT);
+        CHECK(app.Until([&] { return app.window.Copies()->Idle() && app.window.Copies()->Count() == 1; }));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0); // 見ていた位置を保存する
+    }
+    *connected = false;
+    std::filesystem::remove(folder.Path() / L"1.pdf");
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 1 && app.window.Folders().At(0).fromCopy; }));
+    app.Key(VK_RETURN);
+    const auto shows = [&](size_t page) { return app.window.State().Position().Index() == page && app.Shows("1.pdf"); };
+    CHECK(app.Until([&] { return shows(1); })); // 前に見ていたページ
+    app.Key(VK_END);
+    CHECK(app.Until([&] { return shows(4); }));
+    app.window.View().ZoomBy(10);
+    CHECK(app.Until([&] { return app.window.View().ZoomState().Percent() == 400 && !app.window.View().WantedDetail(); }));
+    CHECK(app.Until([&] { return NoticeLine(app.window).ends_with(L"(複製を表示中)"); }));
+}
+
+TEST(LargePdfShowsReadProgress)
+{
+    const TempFolder folder;
+    const std::vector<uint8_t> file = MakePdf({3});
+    folder.Write(L"1.pdf", file);
+    const auto done = std::make_shared<std::atomic<uint64_t>>(0);
+    const auto stopped = std::make_shared<std::atomic<bool>>(false);
+    iv::MainWindow::Options options;
+    options.slowDelay = std::chrono::milliseconds(400);
+    options.readFolder = [](const std::wstring& path, const std::stop_token& stop) {
+        auto pages = iv::ReadFolder(path, stop);
+        for (iv::PageInfo& page : pages) page.direct = false; // NAS にあるものとする
+        return pages;
+    };
+    options.pageFunctions.readPdf = [=](const std::wstring&, const std::stop_token& stop, std::atomic<uint64_t>& progress) {
+        while (*done < file.size() && !stop.stop_requested()) {
+            progress = done->load();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (stop.stop_requested()) {
+            *stopped = true;
+            throw iv::LoadFailure(iv::LoadError::ReadFailed, "test");
+        }
+        return iv::FileBytes(file.begin(), file.end());
+    };
+    Local app(options);
+    const auto text = [&] {
+        wchar_t buffer[200]{};
+        GetWindowTextW(app.window.View().Handle(), buffer, 200);
+        return std::wstring(buffer);
+    };
+    app.window.OpenFolder(folder.Path().wstring());
+    CHECK(app.Until([&] { return text() == L"読み込み中 0%"; }));
+    CHECK(app.Until([&] { return text().starts_with(L"保存場所から応答がありません"); })); // 進まない
+    *done = file.size() / 2;
+    CHECK(app.Until([&] { return text() == L"読み込み中 49%" || text() == L"読み込み中 50%"; })); // 応答が戻った
+
+    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_CANCEL_LOADING, 0);
+    CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Error && *stopped; }));
+    *done = file.size();
+    app.Key(VK_F5);
+    CHECK(app.Until([&] { return app.Shows("1.pdf"); }));
+}
+
+// 不具合: 画像を表示した後に PDF を開くと、終了するときに、Windows の PDF の部品が異常終了した
+TEST(PdfAfterImagesClosesCleanly)
+{
+    const TempFolder images, pdfs, data;
+    images.Write(L"1.jpg", MakeJpeg(300, 200));
+    pdfs.Write(L"1.pdf", MakePdf({3}));
+    const App app(IV_APP_PATH, data);
+    app.Drop(images.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+    app.Drop(pdfs.Path().wstring());
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.pdf(1 / 3 ページ)"; }));
+    app.Key(VK_RIGHT);
+    CHECK(WaitUntil([&] { return app.ViewText() == L"1.pdf(2 / 3 ページ)"; }));
+    CHECK_EQ(app.Close(), 0);
 }

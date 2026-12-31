@@ -147,7 +147,10 @@ void Library::SetReading(size_t index)
 void Library::SetPages(size_t index, PageList pages)
 {
     std::vector<PlanPage> planned(pages->size());
-    std::ranges::transform(*pages, planned.begin(), [](const PageInfo& p) { return PlanPage{p.bytes, 0, p.notDownloaded}; });
+    for (size_t i = 0; i < planned.size(); ++i) {
+        const PageInfo& p = (*pages)[i];
+        planned[i] = {p.direct || p.error != LoadError::None ? 0 : p.bytes, 0, p.notDownloaded, p.pdfPage ? FirstOfFile(p, i) : PlanPage::kOwnFile};
+    }
     std::vector<Size> sources(pages->size());
 
     Clear(index);
@@ -173,9 +176,9 @@ void Library::SetError(size_t index, LoadError error)
     entries_[index].error = error;
 }
 
-void Library::SetLastViewed(size_t index, std::string name)
+void Library::SetLastViewed(size_t index, std::string position)
 {
-    entries_[index].lastViewed = std::move(name);
+    entries_[index].lastViewed = std::move(position);
     UpdateRepresentative(index);
 }
 
@@ -185,11 +188,7 @@ void Library::UpdateRepresentative(size_t index)
     size_t& representative = plans_[index].representative;
     representative = 0;
     if (!entry.pages || entry.lastViewed.empty()) return;
-    const std::vector<PageInfo>& pages = *entry.pages;
-    auto it = std::ranges::find(pages, entry.lastViewed, &PageInfo::name);
-    if (it == pages.end())
-        it = std::ranges::find_if(pages, [&](const PageInfo& p) { return compare_(p.name, entry.lastViewed) > 0; });
-    if (it != pages.end()) representative = static_cast<size_t>(it - pages.begin());
+    representative = FindPosition(*entry.pages, entry.lastViewed, compare_);
 }
 
 void Library::SetArea(Size area)

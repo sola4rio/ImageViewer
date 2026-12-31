@@ -29,6 +29,8 @@ enum class NoticeText {
     DeleteFinished,
     LinkRefused,      // リンクに削除の印を付けようとした
     AlreadyListed,    // 追加しようとしたフォルダーが、すでに一覧にある
+    Opening,          // 複数のフォルダーを開いている
+    Completed,        // 複数のフォルダーを、開き終えたか読み直し終えた
 };
 
 // 画面に重ねて出す帯の内容。文もボタンもなければ、帯を出さない。
@@ -41,6 +43,7 @@ struct Notice {
     bool settings = false; // 設定画面を開くボタンを出す
     bool unfilter = false; // 絞り込みを解除するボタンを出す
     bool dismiss = false; // 登録済みのフォルダーを読み直すボタンと、知らせを閉じるボタンを出す
+    bool done = false; // すべて成功した。緑の帯にする
     bool operator==(const Notice&) const = default;
     bool Empty() const { return text == NoticeText::None && !reload && !signIn && !cancel && !settings && !unfilter && !dismiss; }
 };
@@ -49,6 +52,9 @@ struct Notice {
 enum class StorageState { Ok, LowSpace, CopyUnavailable, SaveFailed };
 
 enum class ExportState { None, Running, Done, Failed };
+
+// 複数のフォルダーを開き終えたか、読み直し終えた。Partly は、読めないものがあった
+enum class CompletionState { None, Done, Partly };
 
 // 印を付けた画像の削除。Asking は、確認画面を出している間
 enum class DeletionState { None, Checking, Asking, Running, Stopping, Finished, LinkRefused };
@@ -75,6 +81,8 @@ struct NoticeState {
     ExportState exported = ExportState::None; // 評価の書き出し
     DeletionState deletion = DeletionState::None;
     bool alreadyListed = false; // 登録済みのフォルダーを追加しようとした。閉じるまで続く
+    bool opening = false;       // 複数のフォルダーを開いていて、すぐには終わらない
+    CompletionState completion = CompletionState::None;
 };
 
 Notice MakeNotice(const NoticeState& state);

@@ -40,6 +40,8 @@ public:
     int Direction() const { return direction_; }
     // ページがないときは空
     std::string PageName() const;
+    // 最後に見た位置として保存する文字列。ページがないときは空
+    std::string PageId() const;
 
 private:
     bool AfterMove(size_t before);

@@ -26,7 +26,7 @@ struct FileMark {
 struct FolderRecord {
     std::string path;       // UTF-8
     uint64_t viewedAt = 0;  // 最後に見た日時。1970年からの秒(UTC)。0 なら見ていない
-    std::string lastViewed; // 最後に見たファイルの名前
+    std::string lastViewed; // 最後に見た位置(PagePosition)
     bool stretch = false;   // 小さい画像を引き伸ばす
     int rating = 0;         // 評価(1〜5)。0 なら付けていない
     std::vector<FileMark> marks; // 削除の印。名前の順
