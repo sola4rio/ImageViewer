@@ -191,6 +191,11 @@ private:
     void ShowEdges();
     void RemoveSelected(const std::vector<size_t>& indices);
     void ReloadFolders(const std::vector<size_t>& indices, bool urgent);
+    struct Batch;
+    void AnnounceListed(Batch& batch);
+    void ForgetListed(std::vector<uint64_t> ids);
+    void ReloadListed();
+    std::wstring ListedText() const;
     std::optional<size_t> MoveTiles(const std::vector<size_t>& indices, size_t before);
     void SetListMode(bool list);
     void RefreshTiles(size_t selected, bool keep = false);
@@ -267,12 +272,14 @@ private:
         std::wstring current; // 読んでいるもの
         std::deque<std::wstring> rest;
         LoadError error = LoadError::None;
+        std::vector<uint64_t> added, listed; // 一覧に加えた番号と、すでにあった番号
     };
 
     Library library_;
     uint64_t current_ = 0; // 閲覧中のフォルダーの番号。0 ならない
     bool listMode_ = true;
     std::vector<Batch> batches_;
+    std::vector<uint64_t> listed_; // すでに一覧にあると知らせているフォルダー。昇順
     uint64_t lastBatch_ = 0;
     uint64_t showing_ = 0; // 最初の1件が見つかったら表示する Batch の番号
     std::deque<LoadedFolder> arrived_; // 処理を待っている結果

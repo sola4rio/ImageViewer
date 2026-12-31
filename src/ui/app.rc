@@ -163,6 +163,8 @@ BEGIN
     IDS_MENU_ADD_RATED "評価から追加(&A)..."
     IDS_FILTERED "絞り込み中: {0}"
     IDS_NO_MATCH "当てはまるフォルダーがありません"
+    IDS_ALREADY_LISTED "「{0}」はすでに一覧にあります"
+    IDS_ALREADY_LISTED_MANY "{0}件のフォルダーは、すでに一覧にあります"
     IDS_FILTER_LOCKED "並べ替えは、並び順が「手動」で、絞り込んでいないときに使えます"
     IDS_CLEAR_FILTER "絞り込みを解除"
     IDS_RATING_SHORT "★{0}"
