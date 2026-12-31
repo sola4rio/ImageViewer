@@ -255,7 +255,7 @@ std::optional<POINT> CursorOver(HWND window)
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), completedTime_(options.completedTime), troubleTime_(options.troubleTime), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), updateBox_(std::make_shared<UpdateBox>()), versionText_(options.version), findVersion_(options.findVersion), openUpdate_(options.openUpdate), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), completedTime_(options.completedTime), troubleTime_(options.troubleTime), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), markFullscreen_(options.markFullscreen), taskbarCreated_(RegisterWindowMessageW(L"TaskbarCreated")), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), chooseFilter_(options.chooseFilter), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), confirmClearMarks_(options.confirmClearMarks), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), updateBox_(std::make_shared<UpdateBox>()), versionText_(options.version), findVersion_(options.findVersion), openUpdate_(options.openUpdate), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
@@ -484,7 +484,9 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
         loader_.reset();
         PostQuitMessage(0);
         return 0;
-    default: return std::nullopt;
+    default:
+        if (taskbarCreated_ && message == taskbarCreated_ && beforeFullscreen_) markFullscreen_(hwnd_, true); // エクスプローラーが再起動した
+        return std::nullopt;
     }
 }
 
@@ -3147,9 +3149,11 @@ void MainWindow::SetFullscreen(bool fullscreen)
         barVisible_ = false;
         SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE);
         CoverMonitor();
+        markFullscreen_(hwnd_, true);
         SetTimer(hwnd_, kFullscreenTimer, kFullscreenIntervalMs, nullptr);
     } else {
         KillTimer(hwnd_, kFullscreenTimer);
+        markFullscreen_(hwnd_, false);
         const WINDOWPLACEMENT placement = *beforeFullscreen_;
         beforeFullscreen_.reset();
         barVisible_ = true;

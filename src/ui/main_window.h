@@ -32,6 +32,7 @@
 #include "ui/notice_bar.h"
 #include "ui/ratings_dialog.h"
 #include "ui/settings_dialog.h"
+#include "ui/taskbar.h"
 #include "ui/window.h"
 #include "version.h"
 
@@ -60,6 +61,7 @@ public:
         std::function<SignInResult(HWND, const std::wstring&)> signIn = SignIn;
         CopyStore::Options copies; // folder が空なら複製しない
         std::function<std::vector<Size>()> monitorSizes = MonitorSizes;
+        std::function<void(HWND, bool)> markFullscreen = MarkFullscreen;
         std::function<std::optional<POINT>(HWND)> cursor = CursorOver;
         std::function<std::vector<std::wstring>(HWND, const std::wstring&)> pickFolders = PickFolders;
         std::function<bool(const std::wstring&)> folderExists = FolderExists; // ワーカーから呼ぶ
@@ -332,6 +334,8 @@ private:
     FolderRecords records_{PathKey};
     std::function<uint64_t()> now_;
     std::function<std::vector<Size>()> monitorSizes_;
+    std::function<void(HWND, bool)> markFullscreen_;
+    UINT taskbarCreated_ = 0; // タスクバーが作り直されたときに届くメッセージ
     std::function<std::optional<POINT>(HWND)> cursor_;
     std::chrono::milliseconds viewDelay_;
     bool viewTimer_ = false, viewed_ = false; // 「見た」と数えるのを待っている。もう数えた

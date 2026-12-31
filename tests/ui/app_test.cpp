@@ -136,6 +136,36 @@ TEST(FullscreenKeys)
     CHECK_EQ(app.Close(), 0);
 }
 
+// タスクバーが手前に出て、画像の一部を隠さない
+TEST(FullscreenCoversTaskbar)
+{
+    const HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!taskbar || !IsWindowVisible(taskbar)) return; // タスクバーのない環境
+    const TempFolder folder;
+    FillFolder(folder);
+    for (const bool maximized : {false, true}) {
+        const TempFolder data;
+        const App app(IV_APP_PATH, data);
+        app.Drop(folder.Path().wstring());
+        CHECK(WaitUntil([&] { return app.ViewText() == L"1.jpg"; }));
+        SetForegroundWindow(app.Main());
+        if (maximized) {
+            ShowWindow(app.Main(), SW_MAXIMIZE);
+            CHECK(WaitUntil([&] { return IsZoomed(app.Main()); }));
+        }
+        const RECT bar = WindowRect(taskbar);
+        const POINT middle{(bar.left + bar.right) / 2, (bar.top + bar.bottom) / 2};
+        const auto covered = [&] { return GetAncestor(WindowFromPoint(middle), GA_ROOT) == app.Main(); };
+        app.Key(VK_F11);
+        CHECK(WaitUntil(covered));
+        const auto begin = std::chrono::steady_clock::now(); // タスクバーは、少し後から出てくることがある
+        CHECK(!WaitUntil([&] { return !covered() || std::chrono::steady_clock::now() - begin > std::chrono::seconds(2); }) || covered());
+        app.Key(VK_F11);
+        CHECK(WaitUntil([&] { return !covered(); })); // 解除したら、タスクバーを使える
+        CHECK_EQ(app.Close(), 0);
+    }
+}
+
 TEST(FailuresAreShownAndRecoverable)
 {
     const TempFolder folder, empty;
@@ -203,6 +233,24 @@ TEST(PreloadedPagesNeverShowLoading)
     }
     CHECK_EQ(app.texts, 0);
     CHECK(app.window.Preload().PeakBytes() <= app.window.MemoryLimit());
+}
+
+TEST(TaskbarIsToldAboutFullscreen)
+{
+    std::vector<bool> told;
+    iv::MainWindow::Options options;
+    options.markFullscreen = [&told](HWND, bool fullscreen) { told.push_back(fullscreen); };
+    Local app(options);
+    const HWND window = app.window.Handle();
+    const UINT created = RegisterWindowMessageW(L"TaskbarCreated");
+    SendMessageW(window, created, 0, 0);
+    CHECK(told.empty()); // 全画面でなければ、伝えることがない
+    SendMessageW(window, WM_COMMAND, IDC_FULLSCREEN, 0);
+    CHECK(told == std::vector{true});
+    SendMessageW(window, created, 0, 0); // タスクバーが作り直されたら、伝え直す
+    CHECK(told == (std::vector{true, true}));
+    SendMessageW(window, WM_COMMAND, IDC_FULLSCREEN, 0);
+    CHECK(told == (std::vector{true, true, false}));
 }
 
 TEST(ZoomShowsDetailAndResets)
@@ -4614,11 +4662,16 @@ TEST(NewVersionIsAnnouncedUntilPostponed)
     CHECK(app.Until([&] { return !window.Notices().Visible(); }));
     app.Key(VK_F11);
     CHECK(app.Until([&] { return NoticeLine(window) == kUpdateLine; }));
+    const auto press = [&](int command, WPARAM key) { // 別のアプリが前に出てフォーカスが失われても、ボタンに届ける
+        const HWND button = NoticeButton(window, command);
+        if (GetFocus() != button) SetFocus(button);
+        PostMessageW(button, WM_KEYDOWN, key, 1);
+    };
     app.Key(VK_TAB); // キーボードだけでも選べる
     CHECK(app.Until([&] { return GetFocus() == NoticeButton(window, IDC_UPDATE_START); }));
-    PostMessageW(GetFocus(), WM_KEYDOWN, VK_TAB, 1);
+    press(IDC_UPDATE_START, VK_TAB);
     CHECK(app.Until([&] { return GetFocus() == NoticeButton(window, IDC_UPDATE_LATER); }));
-    PostMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 1);
+    press(IDC_UPDATE_LATER, VK_RETURN);
     CHECK(app.Until([&] { return !window.Notices().Visible() && GetFocus() == window.View().Handle(); }));
     CHECK(server.state->opened == 0 && server.state->checks == 1);
     UseDialog(window, [&](HWND dialog) { // 「後で」を押した後も、設定画面からは更新できる
