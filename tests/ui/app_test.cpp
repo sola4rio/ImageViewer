@@ -2041,7 +2041,7 @@ TEST(HistoryIsDeleted)
             Click(dialog, IDCANCEL);
         }, IDC_HISTORY);
         app.Key(VK_RIGHT);
-        CHECK(app.Until([&] { return app.Shows("2.jpg") && !std::filesystem::exists(damaged); }));
+        CHECK(app.Until([&] { return app.Shows("2.jpg") && Gone(damaged); }));
         app.window.ShowList();
         CHECK_EQ(app.window.Records().Count(), 0u); // 閲覧中だったフォルダーを、離れるときに戻さない
         OpenFirst(app);
