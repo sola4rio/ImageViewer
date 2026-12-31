@@ -67,6 +67,8 @@ constexpr UINT_PTR kExportTimer = 16; // 「書き出し中」を出すまでと
 constexpr UINT kExportedMs = 5000;
 constexpr UINT_PTR kDeletionTimer = 17; // 削除の進み具合を示す間隔と、終わった知らせを消すまで
 constexpr UINT kDeletionIntervalMs = 100, kDeletedMs = 5000, kDeletionTroubleMs = 30000; // 消せなかった理由は、長めに出す
+constexpr UINT_PTR kRatingTimer = 18; // 変えた評価を、画像の上に示しておく間
+constexpr UINT kRatingShownMs = 1000;
 constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
 constexpr std::chrono::minutes kLongestExpiryDelay{1}; // 先読みが落ち着かなくても、起動からこの時間で消す
 constexpr int kCenteredNoticeOffset = 56; // 96 DPI 基準。画面の中央に出した文との間隔
@@ -524,6 +526,11 @@ bool MainWindow::HandleKey(const MSG& message)
     case VK_DOWN: MoveFolder(1); return true;
     case VK_HOME: AfterMove(state_.MoveToFirst()); return true;
     case VK_END: AfterMove(state_.MoveToLast()); return true;
+    case VK_PRIOR:
+    case VK_NEXT:
+        if (const std::optional<size_t> index = CurrentIndex(); index && !repeated && GetKeyState(VK_SHIFT) >= 0) // 押し続けて、何周もしないようにする
+            Rate(StepRating(records_.Rating(library_.At(*index).key), message.wParam == VK_PRIOR ? 1 : -1));
+        return true;
     case VK_DELETE:
         if (!repeated && GetKeyState(VK_SHIFT) >= 0) ToggleMark(); // Shift+Delete は、ほかのアプリでは完全な削除なので使わない
         return true;
@@ -1397,6 +1404,7 @@ void MainWindow::ApplyFolder()
 {
     const std::optional<size_t> index = CurrentIndex();
     if (!index) return;
+    HideRating(); // 前のフォルダーの評価
     const FolderEntry& entry = library_.At(*index);
     pageRequest_ = detailRequest_ = 0;
     openRequest_ = state_.BeginOpen(entry.path);
@@ -1846,6 +1854,7 @@ void MainWindow::Rate(int rating)
     if (editing_ || (store_ && !stateLoaded_)) return; // 前の記録を、まだ読んでいない
     const std::vector<size_t> indices = Targets();
     if (indices.empty()) return;
+    const bool changed = records_.Rating(library_.At(indices.front()).key) != rating;
     recordsChanged_ = true;
     SaveSoon(); // 途中で止まっても、付けた分は保存する
     std::vector<std::pair<std::string, int>> ratings;
@@ -1856,6 +1865,10 @@ void MainWindow::Rate(int rating)
     if (copies_) copies_->SetRatings(ratings);
     if (!listMode_) {
         UpdateTitle();
+        if (changed) { // 全画面では、タイトルが見えない
+            view_->SetNote(rating ? FormatText(IDS_RATING_SHORT, {std::to_wstring(rating)}) : LoadText(IDS_NOT_RATED));
+            SetTimer(hwnd_, kRatingTimer, kRatingShownMs, nullptr);
+        }
     } else if (filter_.Empty()) {
         for (const size_t index : indices) tiles_->Redraw(index);
     } else { // 当てはまらなくなったものは隠し、一覧から外したときと同じ位置を選ぶ
@@ -1863,6 +1876,12 @@ void MainWindow::Rate(int rating)
         RefreshTiles(indices.back() + 1 - indices.size(), true);
         Replan();
     }
+}
+
+void MainWindow::HideRating()
+{
+    KillTimer(hwnd_, kRatingTimer);
+    view_->SetNote({});
 }
 
 // 評価を付けたすべてのフォルダーを、CSV に書き出す(docs/behavior.md 5.6)。保存先は応答しないことがあるので、裏で書く。
@@ -2457,6 +2476,8 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kOrderLockedTimer);
         orderLocked_ = false;
         UpdateNotice();
+    } else if (timer == kRatingTimer) {
+        HideRating();
     } else if (timer == kExportTimer) {
         KillTimer(hwnd_, kExportTimer);
         if (export_ == ExportState::Done) export_ = ExportState::None;

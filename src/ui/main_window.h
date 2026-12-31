@@ -92,6 +92,7 @@ public:
     void SetOrder(FolderOrder order);
     // 表示中か、一覧で選んだすべてのフォルダーに評価を付ける。0 なら消す
     void Rate(int rating);
+    void HideRating();
     // 表示中の画像に削除の印を付けるか、外す
     void ToggleMark();
     // 表示中か、一覧で選んだすべてのフォルダーの、印を付けた画像を消す。確認画面を出す

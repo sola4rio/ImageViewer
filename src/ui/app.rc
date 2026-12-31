@@ -164,6 +164,7 @@ BEGIN
     IDS_CLEAR_FILTER "絞り込みを解除"
     IDS_RATING_SHORT "★{0}"
     IDS_RATING_NONE "なし"
+    IDS_NOT_RATED "評価なし"
     IDS_FILTER_TITLE "絞り込み"
     IDS_FILTER_LABEL "一覧に表示する評価を選んでください。1つも選ばなければ、すべて表示します。"
     IDS_ADD_RATED_TITLE "評価から追加"
