@@ -3275,6 +3275,76 @@ TEST(PageKeysChangeRatingWhileViewing)
     CHECK(app.window.View().Note().empty() && RatingOf(app.window, album.Path(2)) == 0);
 }
 
+TEST(EdgeButtonUnregistersViewedFolder)
+{
+    const Album album(4);
+    std::optional<POINT> cursor;
+    iv::MainWindow::Options options;
+    options.cursor = [&cursor](HWND) { return cursor; };
+    Local app(options);
+    ListFolders(app, album, 4);
+    iv::MainWindow& window = app.window;
+    const HWND button = window.Unregister().Handle();
+    const auto visible = [&] { return IsWindowVisible(button) != FALSE; };
+    const auto toRight = [&] {
+        const RECT r = WindowRect(window.Handle());
+        cursor = POINT{r.right - 1, (r.top + r.bottom) / 2};
+    };
+    const auto press = [&](UINT message, int x) { SendMessageW(button, message, message == WM_LBUTTONUP ? 0 : MK_LBUTTON, MAKELPARAM(x, 100)); };
+    const auto click = [&] {
+        press(WM_LBUTTONDOWN, 5);
+        press(WM_LBUTTONUP, 5);
+        app.Until([] { return true; });
+    };
+    const auto viewing = [&](const wchar_t* name) { return app.Shows("1.jpg") && Title(window) == std::wstring(name) + L" - ImageViewer"; };
+    const auto waitForClick = [&] { // ダブルクリックとみなす間は、受け付けない
+        const ULONGLONG begin = GetTickCount64();
+        CHECK(app.Until([&] { return GetTickCount64() - begin > GetDoubleClickTime(); }));
+    };
+
+    window.OpenFolder(album.Path(3));
+    CHECK(app.Until([&] { return viewing(L"3"); }));
+    toRight();
+    SendMessageW(window.Handle(), WM_COMMAND, IDC_UNREGISTER, 0); // 全画面でなければ、働かない
+    CHECK(window.Folders().Count() == 4 && !visible());
+    SendMessageW(window.Handle(), WM_COMMAND, IDC_FULLSCREEN, 0);
+    CHECK(!visible());
+    toRight();
+    CHECK(app.Until(visible));
+    RECT client{};
+    GetClientRect(window.Handle(), &client);
+    const RECT place = WindowRect(button);
+    CHECK(place.right - place.left == iv::ScaleForDpi(72, GetDpiForWindow(window.Handle())) && place.bottom - place.top == client.bottom);
+    CHECK(WindowRect(window.View().Handle()).right == place.right); // 画像の大きさは変えない
+
+    press(WM_LBUTTONDOWN, 5);
+    press(WM_MOUSEMOVE, -5);
+    cursor.reset();
+    press(WM_LBUTTONUP, -5); // 外へ動かして離すと、取り消す
+    app.Until([] { return true; });
+    CHECK(window.Folders().Count() == 4 && viewing(L"3"));
+    CHECK(app.Until([&] { return !visible(); })); // 離れると隠れる
+
+    toRight();
+    CHECK(app.Until(visible));
+    click();
+    click(); // ダブルクリックしても、1つだけ外す
+    CHECK(app.Until([&] { return viewing(L"4"); }));
+    CHECK(window.Folders().Count() == 3 && window.Unregister().Pressed() == false);
+    waitForClick();
+    click(); // 最後のフォルダーなら、前へ
+    CHECK(app.Until([&] { return viewing(L"2"); }));
+    CHECK(GetWindowLongPtrW(window.Handle(), GWL_STYLE) & WS_POPUP); // 全画面のまま
+    waitForClick();
+    click();
+    CHECK(app.Until([&] { return viewing(L"1") && window.Folders().Count() == 1; }));
+    waitForClick();
+    click(); // 残りがなければ、全画面を解除して一覧へ
+    CHECK(app.Until([&] { return window.ListShown() && window.Folders().Count() == 0; }));
+    CHECK(!visible() && !(GetWindowLongPtrW(window.Handle(), GWL_STYLE) & WS_POPUP));
+    for (int i = 1; i <= 4; ++i) CHECK(std::filesystem::exists(album.Path(i))); // 元のフォルダーは残す
+}
+
 TEST(FilterLimitsListAndMoves)
 {
     const Album album(6);

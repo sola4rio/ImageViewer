@@ -37,8 +37,8 @@ constexpr UINT kExportedMessage = WM_APP + 8;  // 同じく ExportBox が持つ
 constexpr UINT kDeletionMessage = WM_APP + 9;  // 同じく DeletionJob が持つ
 constexpr UINT_PTR kLoadingTimer = 1; // 間に合わなければ「読み込み中」を出す
 constexpr UINT kLoadingDelayMs = 50; // タイマーの誤差と画面の更新を待つ時間を足しても、100 ms 以内に表示する
-constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーを出すか確かめる
-constexpr UINT kFullscreenIntervalMs = 100;
+constexpr UINT_PTR kFullscreenTimer = 2; // 全画面で、バーと登録解除ボタンを出すか確かめる
+constexpr UINT kFullscreenIntervalMs = 50; // 描く時間を足しても、100 ms 以内に出す
 constexpr UINT_PTR kSettleTimer = 3; // めくりが止まったことを知る
 constexpr UINT kSettleDelayMs = 200;
 constexpr UINT_PTR kReplanTimer = 4; // 計画の作り直しを、100ms 分まとめる
@@ -231,16 +231,24 @@ struct MainWindow::StartCheck {
     std::atomic<bool> done = false, exists = false; // done を最後に書く
 };
 
+std::optional<POINT> CursorOver(HWND window)
+{
+    POINT cursor{};
+    if (!GetCursorPos(&cursor) || GetAncestor(WindowFromPoint(cursor), GA_ROOT) != window) return std::nullopt;
+    return cursor;
+}
+
 MainWindow::MainWindow(const Options& options)
     : library_(PathKey, CompareNatural), saveDelay_(options.saveDelay), signInBox_(std::make_shared<SignInBox>()),
       signIn_(options.signIn), defaultMemory_(options.memoryLimit ? options.memoryLimit : DefaultMemoryLimit(GetMemoryStatus().installed)),
-      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
+      defaultCopyFolder_(options.copies.folder), editSettings_(options.editSettings), pickFolders_(options.pickFolders), folderExists_(options.folderExists), now_(options.now), monitorSizes_(options.monitorSizes), cursor_(options.cursor), viewDelay_(options.viewDelay), confirmExit_(options.confirmExit), showHistory_(options.showHistory), confirmClear_(options.confirmClear), confirmClearCopies_(options.confirmClearCopies), confirmRemove_(options.confirmRemove), confirmReset_(options.confirmReset), chooseRatings_(options.chooseRatings), exportBox_(std::make_shared<ExportBox>()), pickCsvFile_(options.pickCsvFile), exportFile_(options.exportFile), confirmDelete_(options.confirmDelete), planDeletion_(options.planDeletion), deleteFiles_(options.deleteFiles), slowDelay_(options.slowDelay),
       budget_(defaultMemory_, options.restoreDelay)
 {
     const UINT dpi = GetDpiForSystem();
     Create(L"ImageViewerMain", LoadText(IDS_APP_NAME).c_str(), kStyle, WS_EX_CONTROLPARENT, nullptr,
            ScaleForDpi(kInitialSize.cx, dpi), ScaleForDpi(kInitialSize.cy, dpi));
     view_ = std::make_unique<ImageView>(hwnd_);
+    edge_ = std::make_unique<EdgeButton>(hwnd_, IDC_UNREGISTER);
     bar_ = std::make_unique<BottomBar>(hwnd_);
     notice_ = std::make_unique<NoticeBar>(hwnd_);
     if (!options.copies.folder.empty()) {
@@ -428,6 +436,7 @@ std::optional<LRESULT> MainWindow::HandleMessage(UINT message, WPARAM wParam, LP
     case WM_THEMECHANGED:
         if (bar_) bar_->Rebuild();
         if (notice_) notice_->Rebuild();
+        if (edge_) edge_->Rebuild();
         if (tiles_) tiles_->Rebuild();
         if (view_) InvalidateRect(view_->Handle(), nullptr, FALSE);
         return 0;
@@ -570,6 +579,7 @@ void MainWindow::OnCommand(int command)
     case IDC_REMOVE_TILES:
         if (listMode_) RemoveSelected(tiles_->SelectedAll());
         break;
+    case IDC_UNREGISTER: RemoveViewing(); break;
     case IDC_FULLSCREEN: SetFullscreen(!beforeFullscreen_); break;
     case IDC_ZOOM_IN: view_->ZoomBy(1); break;
     case IDC_ZOOM_OUT: view_->ZoomBy(-1); break;
@@ -1481,6 +1491,22 @@ void MainWindow::RemoveSelected(const std::vector<size_t>& indices)
     RemoveFolders(now);
 }
 
+// 全画面で表示中のフォルダーを一覧から外し、次のフォルダーを表示する。最後なら前、残りがなければ一覧に戻る(docs/behavior.md 3.4)。
+void MainWindow::RemoveViewing()
+{
+    const std::optional<size_t> index = CurrentIndex();
+    if (editing_ || !beforeFullscreen_ || listMode_ || !index) return;
+    const uint64_t id = current_;
+    const std::optional<size_t> next = NextFolder(1);
+    if (const std::optional<size_t> shown = next ? next : NextFolder(-1)) {
+        ShowFolder(*shown);
+    } else {
+        SetFullscreen(false);
+        ShowList();
+    }
+    if (const std::optional<size_t> left = library_.IndexOf(id)) RemoveFolders({*left});
+}
+
 // indices は昇順
 void MainWindow::RemoveFolders(const std::vector<size_t>& indices)
 {
@@ -1551,6 +1577,7 @@ void MainWindow::SetListMode(bool list)
     ShowWindow(shown, SW_SHOWNA);
     ShowWindow(hidden, SW_HIDE);
     if (focused && GetActiveWindow() == hwnd_) SetFocus(shown);
+    if (list && std::exchange(edgeVisible_, false)) Layout();
     UpdateNotice();
 }
 
@@ -2495,19 +2522,25 @@ void MainWindow::OnTimer(UINT_PTR timer)
         KillTimer(hwnd_, kRecoverTimer);
         Recover();
     } else if (timer == kFullscreenTimer && beforeFullscreen_) {
-        POINT cursor{};
-        RECT window{};
-        GetCursorPos(&cursor);
-        GetWindowRect(hwnd_, &window);
-        const bool nearBottom = cursor.x >= window.left && cursor.x < window.right && cursor.y < window.bottom &&
-                                cursor.y >= window.bottom - bar_->Height() &&
-                                GetAncestor(WindowFromPoint(cursor), GA_ROOT) == hwnd_;
-        const bool visible = autoHide_.Update(nearBottom || bar_->HasFocus(), std::chrono::steady_clock::now());
-        if (visible != barVisible_) {
-            barVisible_ = visible;
-            Layout();
-        }
+        ShowEdges();
     }
+}
+
+// 全画面で、マウスを寄せた端に、下部バーか登録解除ボタンを出す。
+void MainWindow::ShowEdges()
+{
+    RECT window{};
+    GetWindowRect(hwnd_, &window);
+    const std::optional<POINT> cursor = cursor_(hwnd_);
+    const Size area{static_cast<uint32_t>(window.right - window.left), static_cast<uint32_t>(window.bottom - window.top)};
+    const ScreenEdge edge = cursor ? EdgeAt(cursor->x - window.left, cursor->y - window.top, area, bar_->Height(), edge_->Width()) : ScreenEdge::None;
+    const auto now = std::chrono::steady_clock::now();
+    const bool bar = autoHide_.Update(edge == ScreenEdge::Bottom || bar_->HasFocus(), now);
+    const bool button = edgeHide_.Update(edge == ScreenEdge::Right || edge_->Pressed(), now) && !listMode_ && CurrentIndex();
+    if (bar == barVisible_ && button == edgeVisible_) return;
+    barVisible_ = bar;
+    edgeVisible_ = button;
+    Layout();
 }
 
 void MainWindow::AfterMove(bool moved)
@@ -2709,6 +2742,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
         }
         beforeFullscreen_ = placement;
         autoHide_.Reset();
+        edgeHide_.Reset();
         barVisible_ = false;
         SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE);
         CoverMonitor();
@@ -2718,6 +2752,7 @@ void MainWindow::SetFullscreen(bool fullscreen)
         const WINDOWPLACEMENT placement = *beforeFullscreen_;
         beforeFullscreen_.reset();
         barVisible_ = true;
+        edgeVisible_ = false;
         SetWindowLongPtrW(hwnd_, GWL_STYLE, kStyle | WS_VISIBLE);
         SetWindowPlacement(hwnd_, &placement);
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -2769,6 +2804,7 @@ void MainWindow::Layout()
         const int below = viewHeight / 2 + ScaleForDpi(kCenteredNoticeOffset, GetDpiForWindow(hwnd_));
         place = {(client.right - width) / 2, std::max(0, std::min(below, viewHeight - static_cast<int>(notice.cy))), (client.right - width) / 2 + width, 0};
     }
+    edge_->Place(client.right, client.bottom - (barVisible_ ? barHeight : 0), edgeVisible_); // 帯とバーは、この上に重ねる
     SetWindowPos(notice_->Handle(), HWND_TOP, place.left, place.top, place.right - place.left, notice.cy,
                  SWP_NOACTIVATE | (notice_->Visible() ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     // 全画面では画像の上に重ねる。画像の大きさは変えない。
