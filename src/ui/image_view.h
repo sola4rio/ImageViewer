@@ -26,6 +26,9 @@ public:
     void ShowText(const std::wstring& text);
     // 左上の隅に目印を出す。空なら消す。読み上げソフトにも伝える
     void SetMark(const std::wstring& mark);
+    // 印の右(印がなければ左上)に、しばらく示す文。空なら消す
+    void SetNote(const std::wstring& note);
+    const std::wstring& Note() const { return note_; }
     const std::wstring& Mark() const { return mark_; }
     // 次に表示しそうな画像を、GPU へ転送しておく。渡さなかったものは手放す。
     void Prepare(std::vector<ImagePtr> images);
@@ -73,7 +76,7 @@ private:
     std::vector<ImagePtr> prepared_;
     std::wstring text_;
     size_t index_ = 0, count_ = 0;
-    std::wstring name_, mark_;
+    std::wstring name_, mark_, note_;
     Zoom zoom_;
     std::optional<POINT> drag_; // 動かしている間の、前回の位置
     std::unique_ptr<Graphics> graphics_;

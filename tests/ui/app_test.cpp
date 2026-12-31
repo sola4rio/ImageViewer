@@ -3195,6 +3195,34 @@ TEST(RatingsAreShownAndSaved)
     CHECK(RatingOf(app.window, album.Path(2)) == 3 && RatingOf(app.window, album.Path(3)) == 4); // 一覧から外しても、再起動しても残る
 }
 
+TEST(PageKeysChangeRatingWhileViewing)
+{
+    const Album album(2);
+    Local app;
+    ListFolders(app, album, 2);
+    Press(app, VK_NEXT); // 一覧では、タイルの移動に使う
+    Press(app, VK_PRIOR);
+    CHECK_EQ(app.window.Records().Rated().size(), 0u);
+    Choose(app.window.Tiles(), {0});
+    Press(app, VK_RETURN);
+    CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
+    const auto rating = [&] { return RatingOf(app.window, album.Path(1)); };
+    Press(app, VK_NEXT);
+    CHECK(rating() == 5 && app.window.View().Note() == L"★5" && Title(app.window) == L"1 ★★★★★ - ImageViewer");
+    Press(app, VK_NEXT);
+    CHECK(rating() == 4 && app.window.View().Note() == L"★4");
+    Press(app, VK_PRIOR);
+    Press(app, VK_PRIOR);
+    CHECK(rating() == 0 && app.window.View().Note() == L"評価なし");
+    MSG repeated{app.window.View().Handle(), WM_KEYDOWN, VK_PRIOR, 1 | (1 << 30)}; // 押し続けている間に届くもの
+    CHECK(app.window.PreTranslate(repeated) && rating() == 0);
+    CHECK(app.Until([&] { return app.window.View().Note().empty(); })); // しばらくすると消える
+    Press(app, VK_PRIOR);
+    CHECK(rating() == 1 && app.window.View().Note() == L"★1");
+    Press(app, VK_DOWN); // 次のフォルダーの評価と間違えない
+    CHECK(app.window.View().Note().empty() && RatingOf(app.window, album.Path(2)) == 0);
+}
+
 TEST(FilterLimitsListAndMoves)
 {
     const Album album(6);
