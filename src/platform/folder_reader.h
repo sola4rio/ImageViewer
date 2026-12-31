@@ -14,7 +14,7 @@ namespace iv {
 std::wstring ExtendedPath(const std::wstring& path);
 std::wstring JoinPath(const std::wstring& folder, const std::wstring& name);
 
-// 対象の画像を自然順で返す。失敗したら LoadFailure を投げる。
+// 対象の画像と、PDF の全ページを自然順で返す。失敗したら LoadFailure を投げる。UI スレッドで呼ばない。
 std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop);
 // 直下のサブフォルダーの名前を自然順で返す。隠しフォルダーは除く。
 std::vector<std::wstring> ReadSubfolders(const std::wstring& path, const std::stop_token& stop);

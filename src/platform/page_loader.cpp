@@ -46,6 +46,14 @@ LoadError Guard(Function&& function) noexcept
     return LoadError::ReadFailed;
 }
 
+// 拡大した PDF のページ
+Image RenderPdf(const PageRequest& page, const std::stop_token& stop)
+{
+    const PdfDocument document(page.pdf ? page.pdf : std::make_shared<const PdfSource>(LoadPdf(page.path, page.direct, stop)));
+    if (stop.stop_requested()) throw LoadFailure(LoadError::ReadFailed, "RenderPdf: stopped");
+    return document.Render(page.pdfPage, Fit(document.PageSize(page.pdfPage), page.area));
+}
+
 // 画像を含むサブフォルダーを、見つけるたびに post へ渡す。1件もなければ、その理由を返す。
 template <class Post>
 LoadError ReadEachSubfolder(const std::wstring& path, const PageLoader::ReadFolderFunction& read, const std::stop_token& stop, Post&& post)
@@ -106,7 +114,7 @@ void PageLoader::RequestPages(std::vector<PageRequest> pages)
         for (const PageRequest& page : pages) {
             if (stop.stop_requested()) return;
             LoadedPage result{page.id};
-            result.error = Guard([&] { result.image = page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
+            result.error = Guard([&] { result.image = page.pdfPage ? RenderPdf(page, stop) : page.file ? DecodeImage(*page.file, page.area) : load(page.path, page.area, stop); });
             mailbox->Post(mailbox->pages, std::move(result), stop);
         }
     });

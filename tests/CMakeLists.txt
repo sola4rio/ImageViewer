@@ -27,7 +27,7 @@ iv_add_tests(unit
     LIBRARIES iv_core)
 
 iv_add_tests(integration
-    SOURCES integration/main.cpp integration/folder_test.cpp integration/decoder_test.cpp integration/loader_test.cpp integration/preloader_test.cpp
+    SOURCES integration/main.cpp integration/folder_test.cpp integration/decoder_test.cpp integration/loader_test.cpp integration/preloader_test.cpp integration/pdf_test.cpp
             integration/state_store_test.cpp integration/copy_store_test.cpp integration/copy_folder_test.cpp integration/file_deleter_test.cpp integration/log_test.cpp integration/date_time_test.cpp integration/group_runner_test.cpp integration/thumbnail_test.cpp integration/version_test.cpp
     LIBRARIES iv_platform advapi32 version)
 target_compile_definitions(integration PRIVATE IV_APP_PATH=L"$<TARGET_FILE:ImageViewer>" IV_PROJECT_VERSION="${PROJECT_VERSION}")

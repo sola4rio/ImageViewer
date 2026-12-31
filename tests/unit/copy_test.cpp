@@ -115,3 +115,23 @@ TEST(CopyingStopsAndResumesByFreeSpace)
     CHECK(gate.Update(6 * kGb));
     CHECK(gate.Update(5 * kGb));
 }
+
+TEST(CopyIndexKeepsPdfPages)
+{
+    CopyIndex index = Sample();
+    index.copies.clear();
+    for (uint32_t page = 1; page <= 3; ++page) index.pages.push_back({"資料.pdf", 30, false, 7, false, page, 3});
+    index.pages.push_back({"資料2.pdf", 40, false, 8, false, 1, 1});
+    const std::string text = FormatIndex(index);
+    const ParsedIndex parsed = ParseIndex(text);
+    CHECK(parsed.status == StateStatus::Ok && parsed.index.pages.size() == 6);
+    if (parsed.index.pages.size() != 6) return;
+    for (size_t i = 0; i < 6; ++i) {
+        const PageInfo &a = index.pages[i], &b = parsed.index.pages[i];
+        CHECK(a.name == b.name && a.bytes == b.bytes && a.pdfPage == b.pdfPage && a.pdfPages == b.pdfPages);
+    }
+    // 行が抜けた記録は使わない
+    std::string missing = text;
+    missing.replace(missing.find("資料.pdf|2"), std::string_view("資料.pdf|2").size(), "資料.pdf|9");
+    CHECK(ParseIndex(missing).status == StateStatus::Damaged);
+}

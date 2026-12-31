@@ -37,6 +37,12 @@ foreach ($case in @(1920, 1080, 0), @(3840, 2160, 0), @(1920, 1080, 256), @(3840
     Invoke-Step "hold $($case[0])x$($case[1]), $name" $perf @('hold', $Images, $case[0], $case[1], $case[2])
 }
 Invoke-Step 'jump, zoom, pan' $perf @('zoom', $Images)
+$pdf = Join-Path $Root 'testdata\pdf'
+Invoke-Step 'PDF, local, 1920x1080: open, turn, jump' $perf @('pdf', $pdf, 1920, 1080)
+Invoke-Step 'PDF, local, 3840x2160: open, turn, jump' $perf @('pdf', $pdf, 3840, 2160)
+Invoke-Step 'PDF, read into memory: open, turn, jump' $perf @('pdf', $pdf, 1920, 1080, 'external')
+Invoke-Step 'PDF: jump, zoom, pan' $perf @('zoom', $pdf)
+Invoke-Step 'PDF: open, flip, close x100' $perf @('cycles', $pdf)
 Invoke-Step 'stretch small images' $perf @('stretch', 3840, 2160)
 Invoke-Step 'mark and delete 500 images' $perf @('delete', '500')
 Invoke-Step 'clear the marks of 30 folders' $perf @('clearmarks', '31')

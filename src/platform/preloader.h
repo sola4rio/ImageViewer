@@ -4,10 +4,13 @@
 #include "core/page_list.h"
 #include "core/preload_plan.h"
 #include "platform/image_decoder.h"
+#include "platform/pdf_document.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -38,6 +41,9 @@ public:
         std::function<Size(std::span<const uint8_t>)> measure = MeasureImage;
         std::function<Image(std::span<const uint8_t>, Size)> decode = DecodeImageTo;
 
+        // PDF の中身。読めた量を done に書く。直接開く PDF には使わない
+        std::function<FileBytes(const std::wstring&, const std::stop_token&, std::atomic<uint64_t>& done)> readPdf = ReadFileBytes;
+
         // 手元の複製。CopyStore がつなぐ。使わないときは空
         std::function<FindCopyFunction(const std::wstring& folder)> copies; // 複製しないフォルダーなら空を返す
         std::function<Copy(const std::wstring& folder, const PageInfo&, const std::stop_token&)> readCopy;
@@ -49,6 +55,10 @@ public:
         enum class Kind { Measured, Decoded, Failed, OutOfMemory } kind;
         PageKey key;
         Size size; // Measured のとき、向きを反映した元の大きさ
+    };
+
+    struct Progress {
+        uint64_t done = 0, total = 0;
     };
 
     // notify はワーカースレッドから呼ぶ。TakeEvents で受け取るまで、次は呼ばない。
@@ -75,12 +85,16 @@ public:
     void Retry(PageKey key);
     // フォルダーのすべての失敗を取り消す。接続先も、もう一度試す。
     void RetryFolder(uint64_t id);
-    // フォルダーの読み込みをいったん打ち切り、key のページを「中止」にする。その後、計画を渡し直す。
+    // フォルダーの読み込みをいったん打ち切り、key のページを「中止」にする。PDF なら全ページ。その後、計画を渡し直す。
     void Interrupt(PageKey key);
 
     // なければ null。大きさや画質が計画と違っていても、差し替えるまでは今あるものを返す。
     std::shared_ptr<const Image> Find(PageKey key) const;
     std::shared_ptr<const FileBytes> FindFile(PageKey key) const;
+    // 読み込み済みの PDF。なければ null
+    std::shared_ptr<const PdfSource> FindPdf(PageKey key) const;
+    // PDF を読んでいる途中なら、その進み具合
+    std::optional<Progress> ReadProgress(PageKey key) const;
     LoadError Error(PageKey key) const;
     std::vector<Event> TakeEvents();
 

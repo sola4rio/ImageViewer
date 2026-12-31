@@ -61,7 +61,8 @@ TEST(ReadFolderListsImagesInOrder)
     const TempFolder folder;
     for (const wchar_t* name : {L"10.jpg", L"2.JPG", L"1.png", L"表紙.gif", L"memo.txt", L"doc.pdf"}) folder.Write(name);
     std::filesystem::create_directory(folder.Path() / L"sub.jpg");
-    const std::vector<std::string> expected{"1.png", "2.JPG", "10.jpg", ToUtf8(L"表紙.gif")};
+    // 開けない PDF も、1ページ分のエラーとして並べる(docs/behavior.md 2.1)
+    const std::vector<std::string> expected{"1.png", "2.JPG", "10.jpg", "doc.pdf", ToUtf8(L"表紙.gif")};
     CHECK(Names(folder.Path().wstring()) == expected);
     CHECK(Names(folder.Path().wstring() + L"\\") == expected);
 }

@@ -6,6 +6,7 @@
 #include "platform/group_runner.h"
 #include "platform/image_decoder.h"
 #include "platform/latest_runner.h"
+#include "platform/pdf_document.h"
 
 #include <cstdint>
 #include <functional>
@@ -20,6 +21,9 @@ struct PageRequest {
     std::wstring path;
     Size area;
     std::shared_ptr<const FileBytes> file; // 読み込み済みなら、これを使う
+    uint32_t pdfPage = 0; // PDF の中でのページ番号。画像なら 0
+    bool direct = false;  // 直接開いてよい PDF
+    std::shared_ptr<const PdfSource> pdf;
 };
 
 struct LoadedPage {

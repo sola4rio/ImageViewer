@@ -208,3 +208,29 @@ TEST(HiddenFoldersAreNotPlanned)
     CHECK(within(BuildListPlan(folders, {0, 4, 0}, kPage, kPlenty, 2)));
     CHECK(BuildListPlan(folders, {0, 0, 0}, kPage, kPlenty, 0).items.empty());
 }
+
+namespace {
+// 30MB の PDF が1つ
+PlanFolder PdfFolder(size_t pages)
+{
+    return {std::vector<PlanPage>(pages, PlanPage{30 * kMb, kPage, false, 0}), 0};
+}
+} // namespace
+
+TEST(SharedFileIsCountedOnce)
+{
+    // 元ファイルの枠は1つ分。それでも全ページを残せる
+    const Plan plan = BuildPlan({PdfFolder(20)}, {0, 0, 1}, kPage, {1000 * kMb, 1000 * kMb, 30 * kMb});
+    CHECK_EQ(plan.items.size(), 20u);
+    CHECK(std::ranges::all_of(plan.items, &PlanItem::keepFile));
+    // 隣の PDF の分は、もうない
+    const Plan two = BuildPlan({PdfFolder(3), PdfFolder(3)}, {0, 0, 1}, kPage, {1000 * kMb, 1000 * kMb, 59 * kMb});
+    CHECK(Find(two, 0, 2)->keepFile && !Find(two, 1, 0)->keepFile && Find(two, 1, 1) == nullptr);
+}
+
+TEST(CurrentPdfIsKeptBeyondBudget)
+{
+    const Plan plan = BuildPlan({PdfFolder(5)}, {0, 2, 1}, kPage, {1000 * kMb, 1000 * kMb, 10 * kMb});
+    CHECK_EQ(plan.items.size(), 5u);
+    CHECK(std::ranges::all_of(plan.items, &PlanItem::keepFile));
+}

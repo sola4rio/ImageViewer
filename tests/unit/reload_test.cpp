@@ -343,3 +343,23 @@ TEST(NoticeExplainsLockedOrder)
     state.screen = Screen::Page;
     CHECK(MakeNotice(state).Empty());
 }
+
+TEST(PdfPagesAreComparedByNumber)
+{
+    const auto list = [](uint32_t pages, uint64_t bytes, bool image) {
+        std::vector<PageInfo> result;
+        if (image) result.push_back({"0.jpg", 1});
+        for (uint32_t page = 1; page <= pages; ++page) result.push_back({"a.pdf", bytes, false, 5, false, page, pages});
+        return result;
+    };
+    CHECK(CompareFolders(list(3, 10, false), list(3, 10, false)).same);
+    const FolderDiff moved = CompareFolders(list(3, 10, false), list(3, 10, true));
+    CHECK(!moved.same && moved.previous == (std::vector<size_t>{FolderDiff::kNone, 0, 1, 2}));
+    const FolderDiff changed = CompareFolders(list(3, 10, false), list(4, 11, false));
+    CHECK(changed.previous == std::vector<size_t>(4, FolderDiff::kNone));
+
+    // 開けなかった PDF を開けるようになった
+    auto broken = list(1, 10, false);
+    broken[0].error = LoadError::InUse;
+    CHECK(!CompareFolders(broken, list(1, 10, false)).same);
+}

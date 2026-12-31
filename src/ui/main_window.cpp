@@ -67,6 +67,8 @@ constexpr UINT_PTR kExportTimer = 16; // 「書き出し中」を出すまでと
 constexpr UINT kExportedMs = 5000;
 constexpr UINT_PTR kDeletionTimer = 17; // 削除の進み具合を示す間隔と、終わった知らせを消すまで
 constexpr UINT kDeletionIntervalMs = 100, kDeletedMs = 5000, kDeletionTroubleMs = 30000; // 消せなかった理由は、長めに出す
+constexpr UINT_PTR kProgressTimer = 19; // PDF を読んでいる間、割合を更新する
+constexpr UINT kProgressMs = 200;
 constexpr UINT_PTR kRatingTimer = 18; // 変えた評価を、画像の上に示しておく間
 constexpr UINT kRatingShownMs = 1000;
 constexpr std::chrono::hours kExpiryInterval{24}; // 期限の過ぎた履歴を消す間隔
@@ -91,6 +93,8 @@ UINT ErrorText(LoadError error, bool page)
     case LoadError::NotFolder: return IDS_ERROR_NOT_FOLDER;
     case LoadError::NoImages: return IDS_ERROR_NO_IMAGES;
     case LoadError::BadImage: return IDS_ERROR_BAD_IMAGE;
+    case LoadError::BadPdf: return IDS_ERROR_BAD_PDF;
+    case LoadError::PasswordNeeded: return IDS_ERROR_PASSWORD;
     case LoadError::TooLarge: return IDS_ERROR_TOO_LARGE;
     case LoadError::OutOfMemory: return IDS_ERROR_OUT_OF_MEMORY;
     case LoadError::Cancelled: return IDS_ERROR_CANCELLED;
@@ -910,7 +914,7 @@ void MainWindow::LogPage(size_t index, size_t page) const
     const FolderEntry& entry = library_.At(index);
     const LoadError error = preloader_->Error({entry.id, page});
     if (error != LoadError::None && entry.pages && page < entry.pages->size())
-        LogEvent(std::string("image: ") + ErrorName(error) + " " + entry.path + "\\" + (*entry.pages)[page].name);
+        LogEvent(std::string("image: ") + ErrorName(error) + " " + entry.path + "\\" + PagePosition((*entry.pages)[page]));
 }
 
 // 保存場所で確かめた一覧を、複製の記録に伝える。preloader_ に渡す前に呼ぶ。
@@ -1153,7 +1157,7 @@ void MainWindow::ApplyChanges(size_t index, const PageList& pages, int readConcu
     const FolderDiff diff = CompareFolders(*library_.At(index).pages, *pages);
     const bool copied = library_.At(index).fromCopy;
     const bool viewing = id == current_ && !listMode_ && state_.Pages();
-    const std::string shown = viewing ? state_.PageName() : std::string();
+    const std::string shown = viewing ? state_.PageId() : std::string();
     const size_t before = library_.Representative(index);
     if (diff.same && !copied) { // 複製で表示していたら、分かった並列数で読み直す
         library_.SetCheckResult(index, LoadError::None);
@@ -1181,7 +1185,7 @@ void MainWindow::ApplyChanges(size_t index, const PageList& pages, int readConcu
         if (listMode_) UpdateThumbnails();
         ReplanSoon();
     } else if (!diff.same || copied || state_.CurrentScreen() != Screen::Page) {
-        RefreshPage(after, (*pages)[after].name == shown, updated);
+        RefreshPage(after, PagePosition((*pages)[after]) == shown, updated);
     }
 }
 
@@ -1355,6 +1359,7 @@ void MainWindow::ResetWaiting()
 {
     KillTimer(hwnd_, kSlowTimer);
     waiting_ = slow_ = loadingShown_ = false;
+    progressDone_ = slowDone_ = 0;
 }
 
 void MainWindow::UpdateNotice()
@@ -1727,7 +1732,7 @@ void MainWindow::OnThumbnails()
 void MainWindow::RememberPosition()
 {
     const std::optional<size_t> index = CurrentIndex();
-    if (index && !listMode_ && state_.Pages()) library_.SetLastViewed(*index, state_.PageName());
+    if (index && !listMode_ && state_.Pages()) library_.SetLastViewed(*index, state_.PageId());
     RecordView();
 }
 
@@ -1736,7 +1741,7 @@ void MainWindow::RecordView()
 {
     const std::optional<size_t> index = CurrentIndex();
     if (!viewed_ || !index || listMode_ || !state_.Pages()) return;
-    records_.SetViewed(library_.At(*index).path, now_(), state_.PageName());
+    records_.SetViewed(library_.At(*index).path, now_(), state_.PageId());
     recordsChanged_ = true;
     if (copies_) copies_->KeepViewing(library_.At(*index).path); // 開いたままめくっている間も、複製の期限を延ばす
 }
@@ -2070,7 +2075,8 @@ void MainWindow::EndExport(ExportState state)
 bool MainWindow::CanMark() const
 {
     const Screen screen = state_.CurrentScreen();
-    return !listMode_ && CurrentIndex() && state_.Pages() && (screen == Screen::Page || screen == Screen::Error) && !DeletionBusy() && (!store_ || stateLoaded_);
+    return !listMode_ && CurrentIndex() && state_.Pages() && (screen == Screen::Page || screen == Screen::Error) && !DeletionBusy() && (!store_ || stateLoaded_) &&
+           !(*state_.Pages())[state_.Position().Index()].pdfPage; // 1ページのつもりで、PDF 全体を消さないように
 }
 
 // 対象のフォルダーに、消すか外すことのできる印があるか
@@ -2507,7 +2513,7 @@ void MainWindow::SaveState()
     for (const size_t i : library_.ManualOrder()) { // 並べ替えていても、手動の順で保存する
         const FolderEntry& entry = library_.At(i);
         const bool viewing = i == current && !listMode_ && state_.Pages();
-        state.folders.push_back({entry.path, viewing ? state_.PageName() : entry.lastViewed});
+        state.folders.push_back({entry.path, viewing ? state_.PageId() : entry.lastViewed});
     }
     const size_t selected = listMode_ ? tiles_->Selected() : current.value_or(0);
     if (selected < library_.Count()) state.current = library_.At(selected).manual;
@@ -2591,7 +2597,14 @@ void MainWindow::OnTimer(UINT_PTR timer)
         SaveState();
     } else if (timer == kMemoryTimer) {
         WatchMemory();
+    } else if (timer == kProgressTimer) {
+        OnProgress();
     } else if (timer == kSlowTimer) {
+        // 大きな PDF を読んでいる間は、進んでいる限り、応答があるものとする
+        if (const auto progress = LoadingProgress(); progress && progress->done != slowDone_) {
+            slowDone_ = progress->done;
+            return;
+        }
         KillTimer(hwnd_, kSlowTimer);
         slow_ = true;
         if (!listMode_ && state_.CurrentScreen() == Screen::Loading) ShowState();
@@ -2699,7 +2712,7 @@ void MainWindow::ShowPage()
         view_->SetStretch(Stretched());
         KillTimer(hwnd_, kLoadingTimer);
         loadingTimer_ = false;
-        view_->ShowImage(std::move(image), ToWide(state_.PageName()));
+        view_->ShowImage(std::move(image), PageLabel());
         UpdateMark();
         if (!viewed_ && !viewTimer_ && !forgotten_) viewTimer_ = SetTimer(hwnd_, kViewTimer, static_cast<UINT>(viewDelay_.count()), nullptr) != 0;
         ResetWaiting();
@@ -2796,8 +2809,9 @@ void MainWindow::RequestDetail()
     } else if (!detailRequest_ || detailSize_ != *wanted) {
         const uint64_t request = ++lastDetailRequest_;
         const size_t page = state_.Position().Index();
+        const PageInfo& info = (*state_.Pages())[page];
         loader_->RequestPages({{request, JoinPath(ToWide(state_.Folder()), ToWide(state_.PageName())), *wanted,
-                                preloader_->FindFile({current_, page})}});
+                                preloader_->FindFile({current_, page}), info.pdfPage, info.direct, preloader_->FindPdf({current_, page})}});
         detailSize_ = *wanted; // 要求が失敗したら、次の機会にやり直す
         detailRequest_ = request;
     }
@@ -2823,11 +2837,11 @@ void MainWindow::ShowState()
     loadingShown_ = loading;
     switch (state_.CurrentScreen()) {
     case Screen::Welcome: view_->ShowText(LoadText(IDS_WELCOME)); break;
-    case Screen::Loading: view_->ShowText(LoadText(slow_ ? IDS_NO_RESPONSE : IDS_LOADING)); break;
+    case Screen::Loading: ShowLoading(); break;
     case Screen::Error: {
-        const std::string name = state_.PageName();
+        const std::wstring name = PageLabel();
         std::wstring text = LoadText(ErrorText(state_.Error(), !name.empty()));
-        if (!name.empty()) text += L"\n" + ToWide(name);
+        if (!name.empty()) text += L"\n" + name;
         view_->ShowText(text);
         break;
     }
@@ -2835,6 +2849,48 @@ void MainWindow::ShowState()
     }
     UpdateMark();
     UpdateNotice();
+}
+
+// 「読み込み中」の表示。全体を読み終えるまで待つ PDF では、読めた割合を添える
+void MainWindow::ShowLoading()
+{
+    const std::optional<Preloader::Progress> progress = LoadingProgress();
+    if (progress && !progressTimer_) progressTimer_ = SetTimer(hwnd_, kProgressTimer, kProgressMs, nullptr) != 0;
+    if (slow_) view_->ShowText(LoadText(IDS_NO_RESPONSE));
+    else if (progress && progress->total) view_->ShowText(FormatText(IDS_LOADING_PERCENT, {std::to_wstring(std::min<uint64_t>(100, progress->done * 100 / progress->total))}));
+    else view_->ShowText(LoadText(IDS_LOADING));
+}
+
+std::optional<Preloader::Progress> MainWindow::LoadingProgress() const
+{
+    if (listMode_ || !state_.Pages() || state_.CurrentScreen() != Screen::Loading) return std::nullopt;
+    return preloader_->ReadProgress({current_, state_.Position().Index()});
+}
+
+void MainWindow::OnProgress()
+{
+    const std::optional<Preloader::Progress> progress = LoadingProgress();
+    if (!progress || !loadingShown_) {
+        KillTimer(hwnd_, kProgressTimer);
+        progressTimer_ = false;
+        return;
+    }
+    if (progress->done == progressDone_) return;
+    progressDone_ = progress->done;
+    if (std::exchange(slow_, false)) { // 応答が戻った。また止まったら、知らせ直す
+        SetTimer(hwnd_, kSlowTimer, static_cast<UINT>(slowDelay_.count()), nullptr);
+        UpdateNotice();
+    }
+    ShowLoading();
+}
+
+// 利用者に示すページの名前。PDF なら、その中での位置を添える
+std::wstring MainWindow::PageLabel() const
+{
+    if (!state_.Pages()) return {};
+    const PageInfo& page = (*state_.Pages())[state_.Position().Index()];
+    if (page.pdfPages < 2) return ToWide(page.name);
+    return FormatText(IDS_PDF_PAGE, {ToWide(page.name), std::to_wstring(page.pdfPage), std::to_wstring(page.pdfPages)});
 }
 
 void MainWindow::UpdateBar()

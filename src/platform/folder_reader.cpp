@@ -1,13 +1,16 @@
 #include "platform/folder_reader.h"
 
 #include "core/image_format.h"
+#include "core/reload_queue.h"
 #include "core/utf8.h"
 #include "platform/handles.h"
 #include "platform/latest_runner.h"
 #include "platform/natural_order.h"
+#include "platform/pdf_document.h"
 #include "platform/win_error.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace iv {
 
@@ -56,6 +59,23 @@ void ForEachEntry(const std::wstring& path, const std::stop_token& stop, Visit&&
     if (const DWORD code = GetLastError(); code != ERROR_NO_MORE_FILES) fail("FindNextFileW", code);
 }
 
+// PDF を開いて、ページ数を調べる。開けないものは、理由を1ページ分のエラーとして残す。保存場所そのものが使えなければ、全体の失敗とする。
+void CountPages(const std::wstring& folder, std::vector<FileEntry>& files, const std::stop_token& stop)
+{
+    std::optional<bool> external; // PDF がなければ調べない
+    for (FileEntry& file : files) {
+        if (!IsPdf(file.name)) continue;
+        if (!external) external = IsExternalLocation(folder);
+        file.direct = !*external && !file.notDownloaded;
+        try {
+            file.pdfPages = CountPdfPages(JoinPath(folder, ToWide(file.name)), stop);
+        } catch (const LoadFailure& e) {
+            if (stop.stop_requested() || IsConnectionError(e.Reason())) throw;
+            file.error = e.Reason();
+        }
+    }
+}
+
 } // namespace
 
 std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token& stop)
@@ -64,13 +84,14 @@ std::vector<PageInfo> ReadFolder(const std::wstring& path, const std::stop_token
     ForEachEntry(path, stop, [&files](const WIN32_FIND_DATAW& data) {
         if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return;
         std::string name = ToUtf8(data.cFileName);
-        if (!IsSupportedImage(name)) return;
+        if (!IsSupportedImage(name) && !IsPdf(name)) return;
         constexpr DWORD kRecall = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
         const uint64_t bytes = uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
         files.push_back({std::move(name), false, bytes, (data.dwFileAttributes & kRecall) != 0,
                          uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime,
                          (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(data.dwReserved0)});
     });
+    CountPages(path, files, stop);
     return BuildPageList(std::move(files), CompareNatural);
 }
 

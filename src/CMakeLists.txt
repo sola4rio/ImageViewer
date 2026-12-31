@@ -46,13 +46,14 @@ add_library(iv_platform STATIC
     platform/log.cpp platform/log.h
     platform/natural_order.cpp platform/natural_order.h
     platform/page_loader.cpp platform/page_loader.h
+    platform/pdf_document.cpp platform/pdf_document.h
     platform/preloader.cpp platform/preloader.h
     platform/sign_in.cpp platform/sign_in.h
     platform/state_store.cpp platform/state_store.h
     platform/text_file.cpp platform/text_file.h
     platform/thumbnail.cpp platform/thumbnail.h
     platform/win_error.cpp platform/win_error.h)
-target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32 shlwapi)
+target_link_libraries(iv_platform PUBLIC iv_core mpr windowscodecs ole32 shell32 shlwapi shcore windowsapp)
 
 configure_file(ui/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h)
 add_library(iv_ui STATIC

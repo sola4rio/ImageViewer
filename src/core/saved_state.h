@@ -10,7 +10,7 @@ namespace iv {
 // 次回の起動でも保つ、フォルダーの一覧。
 struct SavedFolder {
     std::string path;       // UTF-8
-    std::string lastViewed; // 最後に見たファイルの名前。なければ空
+    std::string lastViewed; // 最後に見た位置(PagePosition)。なければ空
     bool operator==(const SavedFolder&) const = default;
 };
 
