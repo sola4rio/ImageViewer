@@ -604,7 +604,17 @@ void MoveCopies(int count)
         settings.copyFolder = ToUtf8((data.Path() / L"new").wstring());
         return std::optional(settings);
     };
-    const auto folders = [&] { return std::distance(fs::directory_iterator(before), fs::directory_iterator()); };
+    // 削除中のフォルダーを数えると、数十ミリ秒待たされることがある。UI スレッドで数えると、アプリの停止と区別できない
+    std::atomic<ptrdiff_t> left = count / 500;
+    const std::jthread counter([&](const std::stop_token& stop) {
+        while (!stop.stop_requested()) {
+            std::error_code error;
+            ptrdiff_t found = 0;
+            for (fs::directory_iterator it(before, error); !error && it != fs::directory_iterator(); it.increment(error)) ++found;
+            if (!error) left = found;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
     for (const bool cancel : {true, false}) {
         auto session = std::make_unique<Session>(options);
         MainWindow& window = session->Window();
@@ -613,7 +623,7 @@ void MoveCopies(int count)
         {
             const StallWatch stall(window.Handle());
             if (cancel) SendMessageW(window.Handle(), WM_COMMAND, IDC_SETTINGS, 0);
-            const bool reached = session->Until([&] { return cancel ? folders() < count / 500 - 5 : folders() == 0 && window.CurrentSettings().oldFolders.empty(); });
+            const bool reached = session->Until([&] { return cancel ? left < count / 500 - 5 : left == 0 && window.CurrentSettings().oldFolders.empty(); });
             Judge("longest UI stall", stall.Longest(), 50, "ms");
             Expect(cancel ? "clearing starts" : "clearing continues after restart and ends", reached);
         }
@@ -621,7 +631,7 @@ void MoveCopies(int count)
         const auto closing = Clock::now();
         session.reset();
         Judge(cancel ? "close during clearing" : "close", Ms(Clock::now() - closing), 1000, "ms");
-        if (cancel) Expect("clearing stops halfway", folders() > 0);
+        if (cancel) Expect("clearing stops halfway", !fs::is_empty(before)); // 閉じた後なので、直接確かめる
     }
 }
 
