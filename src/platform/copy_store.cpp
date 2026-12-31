@@ -98,6 +98,7 @@ struct CopyStore::Shared {
         std::wstring directory;
         bool eligible = false, external = false; // 今回の起動で一覧を確かめた。すべてのページが対象
         uint64_t accessed = 0, bytes = 0;
+        bool viewed = false; // accessed は、見たか複製し始めた日時。false なら、一覧を確かめただけの仮の値
         PageList pages;
         std::unordered_map<std::string, CopyRecord> copies; // 元のファイルの名前ごと
 
@@ -143,6 +144,7 @@ struct CopyStore::Shared {
     std::unordered_map<std::string, std::shared_ptr<Folder>> folders; // PathKey ごと
     std::unordered_set<std::string> paused; // 全削除の後、まだ開き直していないフォルダー。複製も記録も作らない
     std::vector<std::string> loadedKeys;
+    std::unordered_set<std::string> viewedEarly; // 記録を読み終える前に見たフォルダー
     std::optional<Settings> settings; // まだ反映していないもの
     std::vector<std::wstring> cleared;
     std::deque<Task> tasks;
@@ -186,6 +188,11 @@ struct CopyStore::Shared {
     {
         tasks.push_back(std::move(task));
         wake.notify_all();
+    }
+    void OnViewed(const std::string& key) // mutex を持って呼ぶ
+    {
+        if (!loaded) viewedEarly.insert(key); // まだ、どのフォルダーの記録があるか分からない
+        else if (const auto folder = Find(key)) Push({Task::Kind::Access, folder});
     }
     void OnLoaded(const std::string& key, const PageInfo& page, std::shared_ptr<const FileBytes> bytes)
     {
@@ -283,6 +290,7 @@ struct CopyStore::Shared {
         folder->path = index.path;
         folder->directory = directory;
         folder->accessed = index.accessed;
+        folder->viewed = true;
         folder->bytes = bytes;
         folder->copies = std::move(copies);
         folder->pages = folder->savedPages = std::make_shared<const std::vector<PageInfo>>(std::move(index.pages));
@@ -292,7 +300,8 @@ struct CopyStore::Shared {
         {
             const std::scoped_lock lock(mutex);
             if (const std::shared_ptr<Folder> opened = Find(key)) { // 読み終える前に、保存場所で確かめた一覧がある
-                opened->accessed = std::max(opened->accessed, folder->accessed);
+                opened->accessed = opened->viewed ? std::max(opened->accessed, folder->accessed) : folder->accessed;
+                opened->viewed = true;
                 opened->bytes = folder->bytes;
                 opened->copies = std::move(folder->copies);
                 opened->savedPages = folder->savedPages;
@@ -412,6 +421,7 @@ struct CopyStore::Shared {
         const uint64_t now = options.now();
         {
             const std::scoped_lock lock(mutex);
+            folder.viewed = true;
             if (folder.accessed <= now && now - folder.accessed < kAccessSeconds) return;
             folder.accessed = now;
         }
@@ -445,7 +455,11 @@ struct CopyStore::Shared {
         }
         const FileBytes& data = shrunk.bytes.empty() ? bytes : shrunk.bytes;
         if (!MakeRoom(folder, data.size())) return;
-        SaveAccess(*folder);
+        const auto empty = [&] {
+            const std::scoped_lock lock(mutex);
+            return folder->copies.empty();
+        };
+        if (empty()) SaveAccess(*folder); // 見る前の先読みでも、最初の複製から期限を数える。2枚目からは延ばさない
 
         const CopyRecord record{folder->next, page.name, page.bytes, page.modified, data.size(), shrunk.original};
         // 先に記録する。書いている途中で止まっても、記録にないファイルは残らない。
@@ -838,6 +852,8 @@ struct CopyStore::Shared {
         lock.lock();
         loaded = true;
         counting = false;
+        for (const std::string& key : std::exchange(viewedEarly, {}))
+            if (const auto folder = Find(key)) Push({Task::Kind::Access, folder});
         while (!closing) {
             const Clock::time_point now = Clock::now();
             const bool stopped = options.enabled && status != Status::Ok;
@@ -1017,7 +1033,14 @@ void CopyStore::Touch(const std::string& path)
     const std::string key = PathKey(path);
     const std::scoped_lock lock(shared_->mutex);
     shared_->paused.erase(key); // 開き直したので、また複製する
-    if (const auto folder = shared_->Find(key)) shared_->Push({Shared::Task::Kind::Access, folder});
+    shared_->OnViewed(key);
+}
+
+void CopyStore::KeepViewing(const std::string& path)
+{
+    const std::string key = PathKey(path);
+    const std::scoped_lock lock(shared_->mutex);
+    shared_->OnViewed(key);
 }
 
 CopyStore::Status CopyStore::State() const

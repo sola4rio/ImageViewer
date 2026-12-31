@@ -80,8 +80,10 @@ public:
     PageList Listing(const std::string& path) const;
     // 新しく読んだ記録のフォルダー。PathKey の形で返す
     std::vector<std::string> TakeLoaded();
-    // 利用者がフォルダーを見た。期限と、消す順番に使う
+    // 利用者がフォルダーを開いた。最後に見た日時を、期限と、消す順番に使う
     void Touch(const std::string& path);
+    // 開いたまま見続けている。日時だけを新しくし、全削除の後の複製は再開しない
+    void KeepViewing(const std::string& path);
 
     Status State() const; // 新しい複製を作らない設定なら Ok
     uint64_t Bytes() const;

@@ -1885,6 +1885,29 @@ TEST(OnlyShownFoldersCountAsViewed)
     CHECK_EQ(app.window.Records().Count(), 0u);
 }
 
+// 開いたまま何日も使っても、めくっている間は、見ているフォルダーの複製が期限切れにならない
+TEST(PagingExtendsRetentionOfCopies)
+{
+    const Nas nas(1);
+    const TempFolder data;
+    const auto now = std::make_shared<std::atomic<uint64_t>>(1000 * 86400);
+    iv::MainWindow::Options options = WithCopies(nas, data);
+    options.copies.now = [now] { return now->load(); };
+    options.viewDelay = std::chrono::milliseconds(10);
+    options.saveDelay = std::chrono::milliseconds(20);
+    Local app(options);
+    app.window.OpenFolders(nas.Paths(1));
+    CHECK(app.Until([&] { return app.Shows("1.jpg") && app.window.Settled() && app.window.Copies()->Idle() && app.window.Copies()->Count() == 3; }));
+    CHECK(app.Until([&] { return app.window.Records().Count() == 1; })); // 「見た」と数えた
+    *now += 20 * 86400;
+    app.Key(VK_RIGHT);
+    CHECK(app.Until([&] {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(data.Path() / L"copies"))
+            if (entry.path().filename() == L"index.txt" && FileText(entry.path()).find("access\t" + std::to_string(now->load())) != std::string::npos) return true;
+        return false;
+    }));
+}
+
 TEST(OrderAndRecordsSurviveRestart)
 {
     const TempFolder data;
