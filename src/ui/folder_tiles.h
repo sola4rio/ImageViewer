@@ -81,6 +81,7 @@ private:
 
     std::optional<LRESULT> OnMessage(UINT message, WPARAM wParam, LPARAM lParam);
     std::optional<LRESULT> OnNotify(const NMHDR& header, LPARAM lParam);
+    static LRESULT CALLBACK ListProc(HWND list, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR tiles);
     LRESULT OnDraw(const NMLVCUSTOMDRAW& draw);
     void DrawTile(HDC dc, size_t index);
     void DrawInsertionMark(HDC dc) const;
@@ -108,6 +109,7 @@ private:
     ListPosition reported_;
     bool reportPending_ = false;
     bool selecting_ = false; // Select の途中
+    bool naming_ = false; // 読み上げなどに、名前を尋ねられている
     std::vector<uint64_t> ids_; // 今リストに出しているもの。メモリが足りずに控えられなければ空
     std::vector<size_t> dragging_; // 並べ替えているタイル。昇順
     std::optional<size_t> insertion_;

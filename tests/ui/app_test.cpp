@@ -24,6 +24,7 @@
 #include <new>
 #include <numeric>
 #include <thread>
+#include <utility>
 
 // 確保の失敗を再現する。0 になった確保を1回だけ失敗させる。負なら何もしない。
 // 16 バイト以下は除く。Debug の標準ライブラリが、例外を出せない場所で使うため。
@@ -710,6 +711,46 @@ TEST(LastTileIsFullyVisible)
     CHECK((GetWindowLongW(tiles.List(), GWL_STYLE) & WS_VSCROLL) == 0); // 16件なら、ちょうど1画面に収まる
     CHECK(room(15) >= -1);
 }
+
+// 不具合: 右端の列に長い名前があると、右に余白と横のスクロールバーが出た
+TEST(ListNeverScrollsSideways)
+{
+    const std::wstring longName = L" 現場写真" + std::wstring(120, L'長');
+    for (const bool longNames : {false, true}) {
+        const Album album(21);
+        if (longNames)
+            for (int i = 1; i <= 21; ++i) std::filesystem::rename(album.Path(i), album.Path(i) + longName);
+        Local app;
+        app.window.OpenFolder(album.root.Path().wstring());
+        CHECK(app.Until([&] { return app.window.Folders().Count() == 21 && app.Shows("1.jpg"); }));
+        app.window.ShowList();
+        const HWND list = app.window.Tiles().List();
+        const std::wstring name = longNames ? L"4" + longName : L"4"; // 読み上げには、省略しない名前を渡す
+        CHECK(app.Until([&] { // 画像ができると、状態の文が消える
+            std::wstring spoken(300, L'\0');
+            ListView_GetItemText(list, 3, 0, spoken.data(), 300);
+            return spoken.c_str() == name;
+        }));
+        const auto check = [&] {
+            app.Until([&] { return !GetUpdateRect(list, nullptr, FALSE); });
+            CHECK((GetWindowLongW(list, GWL_STYLE) & WS_HSCROLL) == 0);
+            CHECK_EQ(app.window.Tiles().CellRect(0).left, 0L);
+        };
+        for (const int width : {1100, 1101, 1102, 1103, 1400, 900, 1700, 700, 1100}) {
+            SetWindowPos(app.window.Handle(), nullptr, 0, 0, width, 800, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            check();
+            app.Key(VK_END);
+            check();
+            app.Key(VK_HOME);
+            check();
+        }
+        while (app.window.Folders().Count() > 2) {
+            app.window.RemoveFolder(app.window.Folders().Count() - 1);
+            check();
+        }
+    }
+}
+
 namespace {
 
 // 応答や失敗を差し替えられる保存場所。\\nas\名前 を、一時フォルダーの同じ名前のフォルダーに読み替える。
@@ -2829,11 +2870,17 @@ TEST(AllocationFailureInHistoryIsRecovered)
         history();
         failAt = -1;
         history(); // もう一度追加すれば、残りがそろう
+        bool reloaded = false;
         CHECK(app.Until([&] {
             const iv::Library& folders = app.window.Folders();
             if (folders.Count() != 3 || ListView_GetItemCount(app.window.Tiles().List()) != 3) return false;
-            for (size_t f = 0; f < 3; ++f)
-                if (folders.At(f).status != iv::FolderStatus::Ready) return false;
+            for (size_t f = 0; f < 3; ++f) {
+                if (folders.At(f).status == iv::FolderStatus::Ready) continue;
+                // 読み始めるところで足りなければ、理由と「再読み込み」が出る。1回押せば読める
+                if (folders.At(f).error == iv::LoadError::OutOfMemory && !std::exchange(reloaded, true))
+                    SendMessageW(app.window.Handle(), WM_COMMAND, IDC_RELOAD_ALL, 0);
+                return false;
+            }
             return true;
         }));
     }

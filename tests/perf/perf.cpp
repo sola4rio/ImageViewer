@@ -716,9 +716,10 @@ void Folders(const std::vector<std::wstring>& folders)
             filled.reset();
             begin = Clock::now();
             PostMessageW(window.Handle(), WM_COMMAND, IDC_LIST, 0);
-            wait("list pictures", [&] { return filled.has_value(); });
+            // 途中でタイルを1つだけ描くこともあるので、全体を描き終えるまでを測る
+            wait("list pictures", [&] { return filled.has_value() && window.ListShown() && !GetUpdateRect(tiles.List(), nullptr, FALSE); });
             open.push_back(Ms(*drawn - begin));
-            pictures.push_back(Ms(*filled - begin));
+            pictures.push_back(Ms(std::max(*filled, *last) - begin));
         };
         const auto inList = [&](std::vector<double>& times, auto action) {
             wait("idle list", [&] { return !GetUpdateRect(tiles.List(), nullptr, FALSE); });
