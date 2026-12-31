@@ -68,6 +68,8 @@ public:
     // 印を付けるか、付いていれば外す。付けたら true
     bool ToggleMark(std::string_view path, FileMark mark);
     void RemoveMarks(const std::string& key, const std::vector<std::string>& names);
+    // すべての印を外し、外した数を返す
+    size_t ClearMarks(const std::string& key);
     // pages にないファイルの印を外し、外した数を返す
     size_t KeepMarks(const std::string& key, const std::vector<PageInfo>& pages);
     // 評価を付けたもの。一覧になくても含む

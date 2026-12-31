@@ -3034,7 +3034,7 @@ TEST(ViewMenuFollowsState)
     CHECK(app.Until([&] { return app.window.Folders().Count() == 2 && app.Shows("1.jpg"); }));
     CHECK(MenuItemsByKey(app.window, view) ==
           Lines({L"(前のページ\t←)", L"次のページ\t→", L"(先頭のページ\tHome)", L"末尾のページ\tEnd", L"(前のフォルダー\t↑)", L"次のフォルダー\t↓",
-                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"小さい画像を引き伸ばす", L"評価", L"削除の印\tDelete", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+                 L"拡大\tCtrl+ホイール", L"(縮小\tCtrl+ホイール)", L"小さい画像を引き伸ばす", L"評価", L"削除の印\tDelete", L"(印を付けた画像を削除...)", L"(削除の印をすべて外す...)", L"再読み込み\tF5", L"全画面\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
     const auto command = [&](int id) { SendMessageW(app.window.Handle(), WM_COMMAND, static_cast<WPARAM>(id), 0); };
     command(IDC_LAST);
     CHECK(app.Until([&] { return app.Shows("3.jpg"); }));
@@ -3048,7 +3048,7 @@ TEST(ViewMenuFollowsState)
     const Lines items = MenuItemsByClick(app.window, view, {10, 10});
     command(IDC_FULLSCREEN);
     CHECK(items == Lines({L"前のページ\t←", L"(次のページ\t→)", L"先頭のページ\tHome", L"(末尾のページ\tEnd)", L"前のフォルダー\t↑", L"(次のフォルダー\t↓)",
-                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"小さい画像を引き伸ばす", L"評価", L"削除の印\tDelete", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
+                          L"拡大\tCtrl+ホイール", L"縮小\tCtrl+ホイール", L"小さい画像を引き伸ばす", L"評価", L"削除の印\tDelete", L"(印を付けた画像を削除...)", L"(削除の印をすべて外す...)", L"再読み込み\tF5", L"全画面を解除\tF11", L"一覧に戻る\tEsc", L"設定...\tCtrl+,"}));
     command(IDC_FIRST);
     CHECK(app.Until([&] { return app.Shows("1.jpg"); }));
     command(IDC_PREVIOUS_FOLDER);
@@ -3069,7 +3069,7 @@ TEST(TileMenuCoversSelection)
         const RECT cell = tiles.CellRect(index);
         return POINT{(cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2};
     };
-    const Lines one{L"開く\tEnter", L"評価", L"最初のページに戻す", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"最初のページに戻す", L"(印を付けた画像を削除...)", L"再読み込み\tF5", L"一覧から外す\tDelete"},
+    const Lines one{L"開く\tEnter", L"評価", L"最初のページに戻す", L"(印を付けた画像を削除...)", L"(削除の印をすべて外す...)", L"再読み込み\tF5", L"一覧から外す\tDelete"}, several{L"(開く\tEnter)", L"評価", L"最初のページに戻す", L"(印を付けた画像を削除...)", L"(削除の印をすべて外す...)", L"再読み込み\tF5", L"一覧から外す\tDelete"},
         blank{L"フォルダーを開く...", L"評価から追加...", L"並べ替え", L"絞り込み...", L"すべて再読み込み\tCtrl+F5", L"すべて最初のページに戻す...", L"(評価をCSVに出力...)", L"全画面\tF11", L"設定...\tCtrl+,"};
     Choose(tiles, {1, 2});
     CHECK(MenuItemsByClick(app.window, tiles.List(), at(1)) == several);
@@ -3836,6 +3836,71 @@ TEST(MarkedImagesOfTilesAreDeletedTogether)
     CHECK(Exists(album, 2, 1) && !Exists(album, 2, 2) && Exists(album, 2, 3) && Exists(album, 2, 4) && app.window.Folders().At(1).pages->size() == 3);
     CHECK(MarkCount(app.window, album.Path(1)) == 0 && MarkCount(app.window, album.Path(2)) == 0);
     CHECK(MarkCount(app.window, album.Path(4)) == 1 && Exists(album, 4, 1)); // 選んでいないフォルダーは、そのまま
+}
+
+TEST(MarksAreClearedByFolder)
+{
+    const TempFolder data;
+    const Album album(3); // 3、4、5枚
+    iv::MainWindow::Options options;
+    options.stateFolder = data.Path().wstring();
+    options.saveDelay = std::chrono::milliseconds(50);
+    std::vector<size_t> asked;
+    bool agree = false;
+    options.confirmClearMarks = [&](HWND, size_t count) {
+        asked.push_back(count);
+        return agree;
+    };
+    const auto counts = [&](const Local& app) { return std::vector{MarkCount(app.window, album.Path(1)), MarkCount(app.window, album.Path(2)), MarkCount(app.window, album.Path(3))}; };
+    using Counts = std::vector<size_t>;
+    {
+        Local app(options);
+        const auto clear = [&] { SendMessageW(app.window.Handle(), WM_COMMAND, IDC_CLEAR_MARKS, 0); };
+        ListFolders(app, album, 3);
+        CHECK(app.Until([&] { return app.window.Settled(); }));
+        const auto open = [&](int folder) {
+            app.window.OpenFolder(album.Path(folder));
+            CHECK(app.Until([&] { return app.window.State().CurrentScreen() == iv::Screen::Page && app.window.Settled(); }));
+        };
+        open(1);
+        clear(); // 印がなければ、何も尋ねない
+        CHECK(asked.empty());
+        for (const size_t page : {0, 1}) MarkPage(app, page);
+        open(2);
+        MarkPage(app, 0);
+        open(3);
+        for (const size_t page : {0, 2, 3}) MarkPage(app, page);
+
+        // 閲覧中は、表示中のフォルダーだけ
+        clear();
+        CHECK(asked == Counts{3} && counts(app) == (Counts{2, 1, 3}) && ViewLine(app.window) == L"4.jpg (削除の印)"); // 断れば、何も変えない
+        agree = true;
+        clear();
+        CHECK(asked == (Counts{3, 3}) && counts(app) == (Counts{2, 1, 0}));
+        CHECK(ViewLine(app.window) == L"4.jpg" && app.Shows("4.jpg")); // 同じ画像に留まる
+
+        // 1件だけなら、尋ねない
+        agree = false;
+        app.window.ShowList();
+        Choose(app.window.Tiles(), {1, 2});
+        clear();
+        CHECK(asked.size() == 2 && counts(app) == (Counts{2, 0, 0}) && TileText(app.window, 1).find(L"削除の印") == std::wstring::npos);
+        CHECK(TileText(app.window, 0).find(L"削除の印 2") != std::wstring::npos);
+
+        // 選んだフォルダーをまとめて
+        open(2);
+        for (const size_t page : {0, 1}) MarkPage(app, page);
+        app.window.ShowList();
+        agree = true;
+        Choose(app.window.Tiles(), {0, 1});
+        clear();
+        CHECK(asked.back() == 4 && counts(app) == (Counts{0, 0, 0}));
+        SendMessageW(app.window.Handle(), WM_CLOSE, 0, 0);
+    }
+    Local app(options);
+    CHECK(app.Until([&] { return app.window.Folders().Count() == 3 && app.window.Settled(); }));
+    CHECK(counts(app) == (Counts{0, 0, 0})); // 再起動しても、外れたまま
+    for (int folder = 1; folder <= 3; ++folder) CHECK(Exists(album, folder, 1) && Exists(album, folder, 3)); // 画像は消さない
 }
 
 TEST(NothingIsDeletedWhileUnreachable)
