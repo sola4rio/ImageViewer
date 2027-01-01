@@ -1,0 +1,87 @@
+# vX.Y.Z のタグで、ビルド、テスト、ZIP 化を行い、下書きのリリースを作る。公開と署名は人が行う(docs/install-guide.md)。
+# PR でこのファイルか関係するスクリプトを変えたときと、手動で実行したときは、下書きの直前までを試す。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/release.yml', 'scripts/release.ps1']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: @@RUNNER@@ # 開発PCのビルド環境と合わせる
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || '' }} # 空なら試し
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main に含まれるかを調べる
+      # 時間のかかるビルドの前に、間違いを見つける
+      - name: Check the tag
+        run: |
+          if ($env:TAG) {
+            git merge-base --is-ancestor HEAD origin/main
+            if ($LASTEXITCODE -ne 0) { throw 'The tag is not on main.' }
+          }
+          scripts/release.ps1 -Tag $env:TAG -CheckOnly
+      - name: Build and test
+        run: |
+          @@BUILD_COMMAND@@
+          if ($LASTEXITCODE -ne 0) { throw 'The build or a test failed.' }
+      - name: Create the files
+        run: scripts/release.ps1 -Tag $env:TAG -Binary '@@BINARY@@' -Symbols '@@SYMBOLS@@' -OutputFolder build/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            build/dist/dist
+            build/dist/notes.md
+          if-no-files-found: error
+          retention-days: 7
+      # 配布物とは分ける。期限があるので、公開する前に手元へ保管する(docs/install-guide.md)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: symbols
+          path: build/dist/symbols
+          if-no-files-found: error
+          retention-days: 90
+
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # リリースの作成だけに使う
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Check the files
+        run: |
+          ls -lR
+          cd dist && sha256sum --check --strict ./*.sha256
+      - name: Create the draft
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # 公開済みのものも下書きも、差し替えない
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::A release for $TAG already exists."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --verify-tag --title "@@NAME@@ ${TAG#v}" --notes-file notes.md dist/*
